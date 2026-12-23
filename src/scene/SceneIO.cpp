@@ -15,9 +15,11 @@ using SceneJson::json;
 
 namespace {
 
-constexpr int kVersion = 2;
+constexpr int kVersion = 3;
 
 const char* const kBodies[] = {"static", "dynamic"};
+const char* const kLights[] = {"point", "spot", "directional"};
+const char* const kModes[]  = {"fixed", "follow", "firstPerson", "thirdPerson"};
 
 template <typename T>
 void read(const json& j, const char* key, T& out) {
@@ -58,6 +60,8 @@ struct MapKey {
 constexpr MapKey kMaps[] = {{"colorMap", TextureSlot::Color}, {"normalMap", TextureSlot::Normal}, {"metallicRoughnessMap", TextureSlot::MetallicRoughness}};
 
 const char* bodyName(int i) { return kBodies[i]; }
+const char* lightName(int i) { return kLights[i]; }
+const char* modeName(int i) { return kModes[i]; }
 const char* shapeName(int i) { return primitiveName(static_cast<PrimitiveType>(i)); }
 
 }  // namespace
@@ -91,9 +95,10 @@ struct Context {
 template <typename C> constexpr const char* kKey = nullptr;
 template <> constexpr const char* kKey<MeshRenderer>     = "mesh";
 template <> constexpr const char* kKey<Surface>          = "material";
-template <> constexpr const char* kKey<PointLight>       = "light";
+template <> constexpr const char* kKey<Light>       = "light";
 template <> constexpr const char* kKey<RigidBody>        = "rigidBody";
 template <> constexpr const char* kKey<PlayerController> = "player";
+template <> constexpr const char* kKey<GameCamera>       = "camera";
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
     if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
@@ -149,11 +154,22 @@ void read(const json& j, Surface& c, Context& ctx) {
     SceneJson::read(j, "tiling", c.tiling, 0.01f, 1000.0f);
 }
 
-json toJson(const PointLight& c, const std::filesystem::path&) {
-    return {{"color", SceneJson::toJson(c.color)}, {"intensity", c.intensity}, {"range", c.range}};
+json toJson(const Light& c, const std::filesystem::path&) {
+    json j = {{"type", lightName(static_cast<int>(c.type))}, {"color", SceneJson::toJson(c.color)}, {"intensity", c.intensity}};
+    if (c.type != Light::Type::Directional) j["range"] = c.range;
+    if (c.type == Light::Type::Spot) {
+        j["angle"]    = c.angle;
+        j["softness"] = c.softness;
+    }
+    j["shadows"] = c.shadows;
+    return j;
 }
 
-void read(const json& j, PointLight& c, Context&) {
+void read(const json& j, Light& c, Context&) {
+    readEnum(j, "type", c.type, lightName);
+    SceneJson::read(j, "angle", c.angle, 1.0f, 170.0f);
+    SceneJson::read(j, "softness", c.softness, 0.0f, 1.0f);
+    read(j, "shadows", c.shadows);
     SceneJson::read(j, "color", c.color);
     SceneJson::read(j, "intensity", c.intensity, 0.0f, 1000.0f);
     SceneJson::read(j, "range", c.range, 0.1f, 1000.0f);
@@ -175,6 +191,44 @@ json toJson(const PlayerController& c, const std::filesystem::path&) { return {{
 void read(const json& j, PlayerController& c, Context&) {
     SceneJson::read(j, "moveSpeed", c.moveSpeed, 0.0f, 100.0f);
     SceneJson::read(j, "jumpHeight", c.jumpHeight, 0.0f, 100.0f);
+}
+
+json toJson(const GameCamera& c, const std::filesystem::path&) {
+    using Mode = GameCamera::Mode;
+    json j     = {{"mode", modeName(static_cast<int>(c.mode))}};
+    if (c.target) j["target"] = c.target;
+    if (c.mode != Mode::Fixed) j["offset"] = SceneJson::toJson(c.offset);
+    if (c.mode == Mode::ThirdPerson) j["distance"] = c.distance;
+    j["fov"]  = c.fov;
+    j["near"] = c.nearPlane;
+    j["far"]  = c.farPlane;
+    j["automatic"] = c.automatic;
+    j["startTime"] = c.startTime;
+    j["duration"]  = c.duration;
+    j["blend"]     = c.blend;
+    return j;
+}
+
+void read(const json& j, GameCamera& c, Context&) {
+    GameCamera::Mode mode = c.mode;
+    readEnum(j, "mode", mode, modeName);
+    if (mode != c.mode) c.setMode(mode);
+    if (const auto it = j.find("target"); it != j.end()) c.target = it->is_null() ? 0 : it->get<EntityId>();
+    SceneJson::read(j, "offset", c.offset);
+    SceneJson::read(j, "distance", c.distance, 0.1f, 1000.0f);
+    SceneJson::read(j, "fov", c.fov, 1.0f, 170.0f);
+    SceneJson::read(j, "near", c.nearPlane, 0.001f, 100.0f);
+    SceneJson::read(j, "far", c.farPlane, 0.1f, 100000.0f);
+    read(j, "automatic", c.automatic);
+    SceneJson::read(j, "startTime", c.startTime, 0.0f, 100000.0f);
+    SceneJson::read(j, "duration", c.duration, 0.0f, 100000.0f);
+    SceneJson::read(j, "blend", c.blend, 0.0f, 1000.0f);
+}
+
+// Before version 3, lights had no shadows.
+json upgradeV2(json j) {
+    if (const auto it = j.find("light"); it != j.end() && it->is_object() && !it->contains("shadows")) (*it)["shadows"] = false;
+    return j;
 }
 
 // Version 1 files had one flat list of properties, and an entity was either a mesh or a light.
@@ -257,7 +311,8 @@ json SceneJson::toJson(const Environment& env) {
             {"sunColor", toJson(env.sunColor)}, {"sunIntensity", env.sunIntensity},
             {"ambient", env.ambient},           {"shadows", env.shadows},
             {"background", toJson(env.background)}, {"gravity", env.gravity},
-            {"groundCollision", env.groundCollision}};
+            {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"fog", env.fog},
+            {"fogColor", toJson(env.fogColor)}};
 }
 
 void SceneJson::read(const json& j, Environment& env) {
@@ -270,6 +325,9 @@ void SceneJson::read(const json& j, Environment& env) {
     read(j, "background", env.background);
     read(j, "gravity", env.gravity, -1000.0f, 1000.0f);
     ::read(j, "groundCollision", env.groundCollision);
+    read(j, "exposure", env.exposure, 0.0f, 100.0f);
+    read(j, "fog", env.fog, 0.0f, 10.0f);
+    read(j, "fogColor", env.fogColor);
 }
 
 bool saveScene(const std::string& path, const SceneState& state, const Camera& camera, std::string& message) {
@@ -281,7 +339,11 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
                             {"distance", camera.distance}};
         j["environment"] = SceneJson::toJson(state.environment);
         j["entities"]    = json::array();
-        for (const EntityData& e : state.entities) j["entities"].push_back(SceneJson::toJson(e, file.parent_path()));
+        for (const EntityData& e : state.entities) {
+            json entity = {{"id", e.id}};
+            entity.update(SceneJson::toJson(e, file.parent_path()));
+            j["entities"].push_back(std::move(entity));
+        }
         const std::string text = j.dump(2, ' ', false, json::error_handler_t::replace);
 
         // Write a temporary file first, so a failed save cannot destroy the previous version.
@@ -315,7 +377,10 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         std::string warning;
         for (const json& item : j.at("entities")) {
             EntityData e;
-            SceneJson::read(version < 2 ? upgradeV1(item) : item, e, file.parent_path(), warning);
+            json upgraded;
+            if (version < 3) upgraded = upgradeV2(version < 2 ? upgradeV1(item) : item);
+            SceneJson::read(version < 3 ? upgraded : item, e, file.parent_path(), warning);
+            ::read(item, "id", e.id);
             loaded.entities.push_back(std::move(e));
         }
 

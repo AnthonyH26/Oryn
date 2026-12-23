@@ -40,14 +40,18 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 ## Features
 
 - **Entity component system**: a scene is an [EnTT](https://github.com/skypjack/entt) registry. Every entity has a name and
-  a transform, and any combination of *Mesh*, *Material*, *Light*, *Physics* and *Player*; see [below](#entities-and-components).
+  a transform, and any combination of *Mesh*, *Material*, *Light*, *Physics*, *Player* and *Camera*; see [below](#entities-and-components).
 - **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
-  `VulkanEngine.exe scenes\demo.scene` opens one directly. Files made before the component system (version 1) still open;
-  saving writes version 2, which older builds of the engine cannot read.
+  `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 and 2) still open;
+  saving writes version 3, which older builds of the engine cannot read.
 - **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
 - **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
-- **Player**: any entity with a *Player* component is moved with WASD, jumps with Space, and is followed by the camera.
-- **Lighting**: sun with soft shadows, up to 16 point lights (no shadows), roughness / metallic / glow materials.
+- **Player**: any entity with a *Player* component is moved with WASD and jumps with Space. Without a camera in the scene, the view orbits it.
+- **Cameras**: *Fixed*, *Follow*, *First person* or *Third person*. Add one with *Camera* in the Hierarchy, and *Look through* it in the
+  Inspector. In first and third person, click into the game to look around with the mouse; Esc frees it. See [below](#cameras-and-cutscenes).
+- **Lighting**: sun with soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
+  Up to 32 lights in view, of which those with shadows share 16 shadow maps (a point light takes 6, the others 1); lights beyond
+  that shine without shadows.
 - **Model import**: glTF 2.0 (`.glb`, `.gltf`; preferred) and `.obj` with `.mtl`, including materials and textures. A file
   becomes one object. Models and textures are referenced by the scene, not copied.
   Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) textures.
@@ -68,9 +72,10 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 | `Transform` | `position`, `rotation`, `scale` | Always present, like the name |
 | `MeshRenderer` | `mesh` | A primitive or a model |
 | `Surface` | `material` | Without one, a mesh uses the materials of its model, or plain grey |
-| `PointLight` | `light` | |
+| `Light` | `light` | Point, spot or directional. The last two shine along the entity's -Z axis |
 | `RigidBody` | `rigidBody` | Shaped like the mesh; without one, an invisible box of the entity's scale |
 | `PlayerController` | `player` | Always moves as a dynamic body |
+| `GameCamera` | `camera` | Shows the game while playing. Looks along the entity's -Z axis |
 
 Scene files and the agent tools use the same JSON: `{"name": "Lantern", "position": [0, 2, 0], "mesh": {"shape": "Sphere"}, "light": {"intensity": 9}}`.
 
@@ -78,6 +83,20 @@ Systems (renderer, physics, picking) read the registry through EnTT views. Entit
 `Scene`, which also keeps their order. Undo, play mode and files work on `EntityData`, a plain copy of an entity. `entt::entity`
 handles change when a scene is restored; the `id` that agents see does not, and is never reused while the program runs.
 Entities have no parents yet. The steps for adding a component are at the top of `src/scene/Components.h`.
+
+## Cameras and cutscenes
+
+While playing, the camera that *started last* is used. Each has a start time, how long it lasts (0 = until another one starts), and
+the time to glide to it from the previous camera (0 = cut). When one has run out, the camera before it returns. For example:
+
+| Camera | View | Starts at | Lasts | Glide |
+|---|---|---|---|---|
+| Eyes | First person | 0 | 0 | 1 |
+| Shot 1 | Fixed | 0 | 3 | 0 |
+| Shot 2 | Fixed | 3 | 4 | 2 |
+
+This opens on *Shot 1*, moves over to *Shot 2*, and glides into the eyes of the player after 7 seconds. The list at the top of the
+viewport switches cameras by hand while playing. The player can already move during a cutscene. The logic is in `src/scene/CameraDirector.*`.
 
 ## Plugins and AI agents
 
@@ -95,7 +114,7 @@ Agents then work in the same live scene as you: every change they make is visibl
 |---|---|
 | `get_scene`, `screenshot`, `list_assets`, `preview_asset` | Look at the scene and the assets. The only ones available in *Read-only* mode |
 | `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches |
-| `set_camera`, `select_entity` | Show something to the user |
+| `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
 | `set_asset_folder` | Choose where to look for assets |
 | `undo`, `redo`, `new_scene`, `open_scene`, `save_scene` | History and files |
@@ -108,7 +127,7 @@ To add a plugin, derive from `Plugin` (`src/plugins/Plugin.h`) and register it i
 
 ## Tests
 
-Headless tests cover undo, entities and components, model and texture import, compressed files, the asset folder and its cache, scene files, physics, the agent tools and the MCP server:
+Headless tests cover undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -126,9 +145,10 @@ ctest --test-dir build -C Debug -j4
 | `src/assets/` | glTF / OBJ / image import, decompression, previews and their cache, `AssetDatabase` (watches the asset folder) |
 | `src/render/MeshLibrary.*`, `TextureLibrary.*` | Models and textures in use, loaded once each |
 | `src/render/GpuTextures.*` | Texture upload, mipmaps |
-| `src/render/Renderer.*` | Pipelines (solid, transparent, outline, lines, sun shadow map), per-frame UBO, draws scene + UI |
+| `src/render/Renderer.*` | Pipelines (solid, transparent, outline, lines, shadow maps), frustum culling, per-frame UBO, draws scene + UI |
 | `src/scene/Components.*` | The components, and `EntityData`, an entity as a plain value |
 | `src/scene/Scene.*`, `Camera.*` | Registry, entity order, environment, orbit camera, picking rays |
+| `src/scene/CameraDirector.*` | Which camera shows the game, and how it moves |
 | `src/scene/SceneIO.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
 | `src/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
 | `src/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |

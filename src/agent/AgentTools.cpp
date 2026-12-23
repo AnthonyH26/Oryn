@@ -4,6 +4,7 @@
 #include "assets/AssetDatabase.h"
 #include "render/MeshLibrary.h"
 #include "scene/Camera.h"
+#include "scene/CameraDirector.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
 
@@ -173,24 +174,40 @@ json entityProperties() {
                  {"normalMap", text("Tangent-space normal map, +Y up as in glTF. \"\" removes it")},
                  {"metallicRoughnessMap", text("glTF layout: green = roughness, blue = metallic; multiplied with those values, which become 1 unless given. \"\" removes it")},
                  {"tiling", number("Texture repetitions, default 1", 0.01, 1000)}})},
-            {"light", component("Point light",
-                {{"color", vector3("sRGB, 0 to 1")},
-                 {"intensity", number("Default 4", 0, 1000)},
-                 {"range", number("Reach in metres, default 8", 0.1, 1000)}})},
+            {"light", component("Light at the entity",
+                {{"type", choice("Default point. spot (a cone) and directional (evenly, like a second sun) shine along the entity's -Z: rotation [-90,0,0] is straight down, [0,0,0] towards -Z", {"point", "spot", "directional"})},
+                 {"color", vector3("sRGB, 0 to 1")},
+                 {"intensity", number("Default 4; for directional, 1 is as bright as the sun", 0, 1000)},
+                 {"range", number("Reach in metres, default 8; not for directional", 0.1, 1000)},
+                 {"angle", number("Spot only: whole cone in degrees, default 50", 1, 170)},
+                 {"softness", number("Spot only: 0 sharp edge, 1 fades from the centre, default 0.3", 0, 1)},
+                 {"shadows", flag("Default true. There are 16 shadow maps for the lights in view: point uses 6, the others 1")}})},
             {"rigidBody", component("Collides while playing, in the shape of the mesh; without a mesh, as an invisible box of size `scale`",
                 {{"type", choice("static never moves, dynamic falls and can be pushed", {"static", "dynamic"})},
                  {"mass", number("Kilograms", 0.01, 100000)},
                  {"friction", number("Surface friction", 0, 2)},
                  {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)}})},
-            {"player", component("Controlled with WASD and Space while playing; the camera follows it",
-                {{"moveSpeed", number("m/s, default 5", 0, 100)}, {"jumpHeight", number("Metres, default 1.2", 0, 100)}})}};
+            {"player", component("Controlled with WASD and Space while playing. Seen by an orbiting view unless the scene has a camera",
+                {{"moveSpeed", number("m/s, default 5", 0, 100)}, {"jumpHeight", number("Metres, default 1.2", 0, 100)}})},
+            {"camera", component("Shows the game while playing. For a cutscene, use several fixed cameras with startTime and duration; the camera that started last is used",
+                {{"mode", choice("fixed (default): at the entity, looking along its -Z. follow: target + offset, looking at the target. firstPerson: at target + offset, turned with the mouse, target hidden. thirdPerson: orbits target + offset. The entity's rotation is where the last two look at first", {"fixed", "follow", "firstPerson", "thirdPerson"})},
+                 {"target", {{"type", {"string", "integer", "null"}}, {"description", "Name or id of the entity to follow or, if fixed, to keep turning towards. null: the player, or nothing if fixed"}}},
+                 {"offset", vector3("From the target, in world directions. Set by mode if omitted")},
+                 {"distance", number("thirdPerson only, default 5", 0.1, 1000)},
+                 {"fov", number("Vertical field of view in degrees, default 60", 1, 170)},
+                 {"near", number("Default 0.05", 0.001, 100)},
+                 {"far", number("Default 500", 0.1, 100000)},
+                 {"automatic", flag("Default true: takes over by itself at startTime. false: only through view_camera")},
+                 {"startTime", number("Seconds after the start of the game, default 0", 0, 100000)},
+                 {"duration", number("Seconds until the camera before it returns; 0 (default) = until another one starts", 0, 100000)},
+                 {"blend", number("Seconds to glide here from the previous camera; 0 (default) = cut", 0, 1000)}})}};
 }
 
 }  // namespace
 
 const char* AgentTools::instructions() {
     return "Controls a running 3D game engine whose editor a person may be using at the same time; they see every change live.\n"
-           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, light, rigidBody, player), which can be combined freely. Start with get_scene. After visual changes, call screenshot to check the result.\n"
+           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, light, rigidBody, player, camera), which can be combined freely. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
            "\"stop\" to restore the scene. The scene cannot be edited while playing.\n"
@@ -221,7 +238,7 @@ json AgentTools::definitions() {
         tool("create_entities", "Create entities",
              "Adds entities made of the given components; {} adds one with defaults. Omitted properties get defaults; without a position, a free spot on the ground is used. "
              "Anything with a mesh also gets a material and a rigidBody (dynamic, but static for Plane) unless that is null. A player without a mesh gets an "
-             "upright cylinder of 0.6 x 1 x 0.6 m unless mesh is null. At most 16 lights are rendered.",
+             "upright cylinder of 0.6 x 1 x 0.6 m unless mesh is null. At most 32 lights are visible at once.",
              {{"entities", {{"type", "array"}, {"items", createItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
         tool("update_entities", "Update entities", "Changes the given properties of existing entities and leaves the others alone. Giving a component that an entity lacks adds it; null removes it.",
              {{"updates", {{"type", "array"}, {"items", updateItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"updates"}),
@@ -236,13 +253,20 @@ json AgentTools::definitions() {
               {"shadows", flag("Sun shadows")},
               {"background", vector3("Background colour, sRGB, 0 to 1")},
               {"gravity", number("m/s^2 downwards, default 9.81", -1000, 1000)},
-              {"groundCollision", flag("Invisible endless floor at y = 0")}}, none),
-        tool("set_camera", "Set camera", "Moves the user's viewport camera, which orbits a target point.",
+              {"groundCollision", flag("Invisible endless floor at y = 0")},
+              {"exposure", number("Brightness of the picture, default 1", 0, 100)},
+              {"fog", number("Density per metre, default 0 = none; 0.03 is light", 0, 10)},
+              {"fogColor", vector3("sRGB; use the background colour to let things fade into it")}}, none),
+        tool("set_camera", "Set camera", "Moves the user's viewport camera, which orbits a target point. While playing in first or third person, yaw and pitch turn the view.",
              {{"focus", {{"type", {"string", "integer"}}, {"description", "Entity to frame; target and distance override it"}}},
               {"target", vector3("Point to look at")},
               {"yaw", number("Degrees: 0 looks from +Z towards -Z, 90 from +X towards -X", -36000, 36000)},
               {"pitch", number("Degrees above the target", -89, 89)},
               {"distance", number("Metres from the target", 0.2, 200)}}, none),
+        tool("view_camera", "View through camera",
+             "Shows the scene through one of its cameras, for example before a screenshot. While playing, switches to it. Without a camera, returns to "
+             "the user's view or, while playing, to the cameras' start times.",
+             {{"camera", entityRef()}, {"blend", number("While playing: seconds to glide there; the camera's own if omitted", 0, 1000)}}, none),
         tool("select_entity", "Select entity", "Highlights an entity in the editor to point it out to the user. Without an entity, clears the selection.",
              {{"entity", entityRef()}}, none),
         tool("control_play", "Control play mode", "Runs the game in real time for the user. Stopping restores the scene as it was before playing.",
@@ -318,6 +342,13 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         summary                = e == entt::null ? "cleared the selection" : "selected " + host_.scene().name(e);
         return {{"selected", e == entt::null ? json() : json(host_.scene().name(e))}};
     }
+    if (name == "view_camera") {
+        const entt::entity e = args.contains("camera") ? findEntity(args["camera"]) : entt::entity{entt::null};
+        if (e != entt::null && !host_.scene().has<GameCamera>(e)) throw std::runtime_error("\"" + host_.scene().name(e) + "\" has no camera component");
+        host_.viewCamera(e, args.value("blend", -1.0f));
+        summary = e == entt::null ? "stopped choosing the camera" : "looked through " + host_.scene().name(e);
+        return {{"camera", e == entt::null ? json() : json(host_.scene().name(e))}};
+    }
     if (name == "control_play") {
         const std::string action = args.value("action", "");
         if (action == "play") host_.play();
@@ -369,6 +400,8 @@ json AgentTools::getScene() const {
     const Camera& cam   = host_.camera();
     json          j     = state();
     j["selected"]       = scene.selected != entt::null ? json(scene.name(scene.selected)) : json();
+    const entt::entity viewed = host_.viewedCamera();
+    j["viewedCamera"]   = viewed != entt::null ? json(scene.name(viewed)) : json();
     j["camera"]         = {{"target", SceneJson::toJson(cam.target)}, {"yaw", glm::degrees(cam.yaw)},
                            {"pitch", glm::degrees(cam.pitch)},        {"distance", cam.distance}};
     j["environment"]    = SceneJson::toJson(scene.environment);
@@ -395,6 +428,14 @@ entt::entity AgentTools::findEntity(const json& ref) const {
     }
     if (found == entt::null) throw std::runtime_error("there is no entity named \"" + name + "\"");
     return found;
+}
+
+json AgentTools::resolveTarget(json item) const {
+    const auto camera = item.find("camera");
+    if (camera == item.end() || !camera->is_object()) return item;
+    const auto target = camera->find("target");
+    if (target != camera->end() && !target->is_null()) *target = host_.scene().id(findEntity(*target));
+    return item;
 }
 
 void AgentTools::requireEditable() const {
@@ -455,9 +496,9 @@ json AgentTools::createEntities(const json& args, std::string& summary) {
         const entt::entity selected = scene.selected;  // leave the user's selection alone
         for (size_t i = 0; i < items.size(); ++i) {
             try {
-                const json& item = items[i];
-                checkKeys(item, schema);
-                auto given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
+                checkKeys(items[i], schema);
+                const json item  = resolveTarget(items[i]);
+                auto       given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
 
                 EntityData  parsed;  // to know which defaults to start from
                 std::string warning;
@@ -474,7 +515,11 @@ json AgentTools::createEntities(const json& args, std::string& summary) {
                 } else if (given("player")) {
                     e = scene.addPlayer(host_.freeSpot(0.6f) + glm::vec3(0, 0.5f, 0));
                 } else if (given("light")) {
-                    e = scene.addLight({host_.camera().target.x, 2.5f, host_.camera().target.z});
+                    e = scene.addLight({host_.camera().target.x, 2.5f, host_.camera().target.z}, parsed.get<Light>()->type);
+                } else if (given("camera")) {
+                    Transform t;
+                    t.position = {0, 2, 5};
+                    e          = scene.addCamera(parsed.get<GameCamera>()->mode, t);
                 } else {
                     e = scene.addEmpty(host_.freeSpot(0.92f) + glm::vec3(0, 0.5f, 0));
                 }
@@ -505,8 +550,8 @@ json AgentTools::updateEntities(const json& args, std::string& summary) {
     transaction(host_, [&](Scene& scene) {
         for (size_t i = 0; i < items.size(); ++i) {
             try {
-                const json& item = items[i];
-                checkKeys(item, schema);
+                checkKeys(items[i], schema);
+                const json item = resolveTarget(items[i]);
                 if (!item.contains("entity")) throw std::runtime_error("\"entity\" is missing");
                 const entt::entity e = findEntity(item["entity"]);
                 apply(scene, e, item, dir);
@@ -544,6 +589,12 @@ json AgentTools::deleteEntities(const json& args, std::string& summary) {
 }
 
 json AgentTools::setCamera(const json& args, std::string& summary) {
+    const entt::entity viewed = host_.viewedCamera();
+    if (viewed != entt::null) {
+        const bool look = host_.isPlaying() && CameraDirector::mouseLook(host_.scene(), host_.scene().id(viewed));
+        if (!look) throw std::runtime_error("the view belongs to the camera \"" + host_.scene().name(viewed) + "\"; change that entity, or call view_camera without a camera first");
+        for (const char* key : {"focus", "target", "distance"}) if (args.contains(key)) throw std::runtime_error("only yaw and pitch can be set while the player's camera is in use");
+    }
     Camera cam = host_.camera();
     if (args.contains("focus")) {
         const Transform& e = host_.scene().transform(findEntity(args["focus"]));
@@ -592,7 +643,8 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     char buffer[48];
     std::snprintf(buffer, sizeof(buffer), "simulated %.2f s", static_cast<double>(seconds));
     summary = buffer;
-    return {{"play", "paused"}, {"moved", moved}};
+    const entt::entity viewed = host_.viewedCamera();
+    return {{"play", "paused"}, {"viewedCamera", viewed == entt::null ? json() : json(scene.name(viewed))}, {"moved", moved}};
 }
 
 json AgentTools::saveScene(const json& args, std::string& summary) {

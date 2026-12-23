@@ -2,6 +2,7 @@
 
 #include "physics/PhysicsWorld.h"
 
+#include <entt/entity/fwd.hpp>
 #include <glm/glm.hpp>
 
 #include <cstdint>
@@ -48,6 +49,11 @@ public:
     virtual void pause()           = 0;
     virtual void stop()            = 0;  // restores the scene
     virtual void step(float seconds, const PlayerInput& input) = 0;  // plays if needed, advances, stays paused
+
+    // The camera of the scene that the user sees through, or null. Setting it while stopped only shows its view; while
+    // playing, it overrules the start times of the cameras until set to null. A negative blend uses the camera's own.
+    virtual entt::entity viewedCamera() const = 0;
+    virtual void         viewCamera(entt::entity camera, float blendSeconds) = 0;
 
     virtual glm::vec3 freeSpot(float radius) const = 0;  // unoccupied ground near the camera's focus
     virtual void      capture(bool fullWindow, CaptureCallback done) = 0;  // calls back within a few frames

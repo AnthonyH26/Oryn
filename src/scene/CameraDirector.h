@@ -1,0 +1,53 @@
+#pragma once
+
+#include "scene/Camera.h"
+#include "scene/Scene.h"
+
+#include <glm/gtc/quaternion.hpp>
+
+#include <vector>
+
+struct CameraPose {
+    glm::vec3 position{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    float     fov = 60.0f;  // degrees
+    float     nearPlane = 0.05f, farPlane = 500.0f;
+
+    void applyTo(Camera& camera) const;
+};
+
+// Decides through which GameCamera the game is seen while playing, and moves the view.
+// A camera with a start time takes over at that time, and hands back when its duration is over: with a few fixed cameras
+// this makes a cutscene. Without any camera in the scene, the view orbits the player.
+// Camera::yaw and pitch are the direction in which the user looks in first and third person.
+class CameraDirector {
+public:
+    void start(const Scene& scene, Camera& camera);
+    void update(const Scene& scene, float deltaSeconds, Camera& camera);
+
+    // Switches to a camera until told otherwise; 0 goes back to the schedule. A negative blend uses the camera's own.
+    void use(EntityId camera, float blendSeconds = -1.0f);
+
+    EntityId active() const { return active_; }  // 0 = no camera in the scene
+    EntityId chosen() const { return chosen_; }  // by use(); 0 = following the schedule
+    float    time() const { return time_; }
+
+    // First and third person: the mouse turns the view.
+    static bool mouseLook(const Scene& scene, EntityId camera);
+    // The entity that must not block a first-person view, or null.
+    static entt::entity hidden(const Scene& scene, EntityId camera);
+    // What a camera sees when it is not in use.
+    static CameraPose preview(const Scene& scene, entt::entity camera);
+
+private:
+    EntityId scheduled(const Scene& scene) const;
+
+    Camera                orbit_;  // the view without cameras
+    float                 time_    = 0.0f;
+    EntityId              active_  = 0, chosen_ = 0;
+    float                 chosenBlend_ = -1.0f;
+    CameraPose            from_, last_;
+    float                 blend_   = 0.0f, blended_ = 0.0f;
+    glm::vec3             pivot_{0.0f};
+    std::vector<EntityId> entered_;  // cameras that were active before keep the direction the user looks in
+};

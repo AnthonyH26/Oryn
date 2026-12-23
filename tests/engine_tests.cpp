@@ -1,8 +1,9 @@
 // Headless tests for the non-rendering parts of the engine: run with ctest or directly.
-// Usage: engine_tests [history|ecs|obj|io|physics|tools|mcp|gltf|assets|compression]
+// Usage: engine_tests [history|ecs|cameras|obj|io|physics|tools|mcp|gltf|assets|compression]
 #include "physics/PhysicsWorld.h"
 #include "render/MeshLibrary.h"
 #include "scene/Camera.h"
+#include "scene/CameraDirector.h"
 #include "scene/History.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
@@ -60,12 +61,12 @@ void testHistory() {
 
     // Adding and removing components can be undone, too.
     scene.registry().remove<Surface>(cube());
-    scene.registry().emplace<PointLight>(cube()).range = 3.0f;
+    scene.registry().emplace<Light>(cube()).range = 3.0f;
     history.commit(scene);
     history.undo(scene);
-    CHECK(scene.has<Surface>(cube()) && !scene.has<PointLight>(cube()));
+    CHECK(scene.has<Surface>(cube()) && !scene.has<Light>(cube()));
     history.redo(scene);
-    CHECK(!scene.has<Surface>(cube()) && scene.find<PointLight>(cube())->range == 3.0f);
+    CHECK(!scene.has<Surface>(cube()) && scene.find<Light>(cube())->range == 3.0f);
 
     CHECK(scene.name(scene.duplicate(cube())) == "Cube 2");
 }
@@ -73,15 +74,15 @@ void testHistory() {
 void testEcs() {
     Scene              scene;
     const entt::entity cube = scene.add(PrimitiveType::Cube, {0, 0, 0}), light = scene.addLight({0, 2, 0});
-    CHECK(scene.has<MeshRenderer>(cube) && scene.has<Surface>(cube) && scene.has<RigidBody>(cube) && !scene.has<PointLight>(cube));
-    CHECK(scene.has<PointLight>(light) && !scene.has<MeshRenderer>(light) && !scene.has<RigidBody>(light));
+    CHECK(scene.has<MeshRenderer>(cube) && scene.has<Surface>(cube) && scene.has<RigidBody>(cube) && !scene.has<Light>(cube));
+    CHECK(scene.has<Light>(light) && !scene.has<MeshRenderer>(light) && !scene.has<RigidBody>(light));
 
     // Duplicates copy every component, get their own id and stay next to the original.
     scene.registry().emplace<PlayerController>(cube).moveSpeed = 9.0f;
     const entt::entity copy = scene.duplicate(cube);
     CHECK(scene.entities() == std::vector<entt::entity>({cube, copy, light}) && scene.selected == copy);
     CHECK(scene.find<PlayerController>(copy)->moveSpeed == 9.0f && scene.id(copy) != scene.id(cube));
-    CHECK(scene.registry().view<MeshRenderer>().size() == 2 && scene.registry().view<PointLight>().size() == 1);
+    CHECK(scene.registry().view<MeshRenderer>().size() == 2 && scene.registry().view<Light>().size() == 1);
 
     // matches() notices each kind of difference.
     const SceneState state = scene.state();
@@ -97,7 +98,7 @@ void testEcs() {
     CHECK(differs([&] { scene.transform(first()).scale.y = 2.0f; }));
     CHECK(differs([&] { scene.find<Surface>(first())->metallic = 1.0f; }));
     CHECK(differs([&] { scene.registry().remove<RigidBody>(first()); }));
-    CHECK(differs([&] { scene.registry().emplace<PointLight>(first()); }));
+    CHECK(differs([&] { scene.registry().emplace<Light>(first()); }));
     CHECK(differs([&] { scene.remove(first()); }));
     CHECK(differs([&] { scene.environment.gravity = 1.0f; }));
 
@@ -116,6 +117,93 @@ void testEcs() {
     CHECK(scene.duplicate(entt::null) == entt::null);
     scene.remove(entt::null);
     CHECK(scene.entities().size() == 1);
+}
+
+void testCameras() {
+    auto near3 = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
+    using Mode = GameCamera::Mode;
+    Scene  scene;
+    Camera camera;
+    auto   run = [&](CameraDirector& d, float seconds) { for (int i = 0; i < int(seconds * 60.0f + 0.5f); ++i) d.update(scene, 1.0f / 60.0f, camera); };
+
+    {  // Without cameras the view orbits the player.
+        const entt::entity player = scene.addPlayer({5, 0.5f, 0});
+        CameraDirector     d;
+        d.start(scene, camera);
+        run(d, 3.0f);
+        CHECK(!d.active() && !camera.rotation && near3(camera.target, scene.transform(player).position) && camera.distance == 7.0f);
+        camera.reset();
+    }
+    const entt::entity player = scene.entities()[0];
+    Transform          t;
+    t.position = {0, 2, 10};
+    const entt::entity eyes = scene.addCamera(Mode::FirstPerson, {});
+    const entt::entity shot = scene.addCamera(Mode::Fixed, t);
+    scene.find<GameCamera>(shot)->duration = 2.0f;
+    t.position = {10, 2, 0};
+    t.rotation = {0, 90, 0};  // towards -X
+    const entt::entity second = scene.addCamera(Mode::Fixed, t);
+    GameCamera&        s2     = *scene.find<GameCamera>(second);
+    s2.startTime = 1.0f;
+    s2.duration  = 1.5f;
+    s2.blend     = 0.5f;
+    {  // A cutscene: a shot, a glide to the next one, then back to the eyes of the player.
+        CameraDirector d;
+        d.start(scene, camera);
+        CHECK(d.active() == scene.id(shot) && near3(camera.position(), {0, 2, 10}) && near3(camera.flatForward(), {0, 0, -1}));
+        run(d, 1.25f);
+        CHECK(d.active() == scene.id(second) && near3(camera.position(), {5.2f, 2, 4.8f}) == false && camera.position().x > 3.0f && camera.position().x < 7.5f);
+        run(d, 0.5f);
+        CHECK(near3(camera.position(), {10, 2, 0}) && near3(camera.flatForward(), {-1, 0, 0}));
+        run(d, 1.0f);
+        CHECK(d.active() == scene.id(eyes) && near3(camera.position(), {5, 0.9f, 0}) && CameraDirector::hidden(scene, d.active()) == player);
+        CHECK(CameraDirector::mouseLook(scene, d.active()) && !CameraDirector::mouseLook(scene, scene.id(shot)));
+
+        // Looking around survives another shot; walking moves the eyes along.
+        camera.yaw = glm::radians(90.0f);
+        d.use(scene.id(shot), 0.0f);
+        run(d, 0.1f);
+        CHECK(near3(camera.position(), {0, 2, 10}) && d.chosen() == scene.id(shot));
+        d.use(0, 0.0f);
+        scene.transform(player).position.x = 6.0f;
+        run(d, 0.1f);
+        CHECK(near3(camera.flatForward(), {-1, 0, 0}) && near3(camera.position(), {6, 0.9f, 0}));
+    }
+    {  // Follow and third person look at the player; a fixed camera can turn towards something.
+        GameCamera& c = *scene.find<GameCamera>(eyes);
+        const glm::vec3 p = scene.transform(player).position;
+        c.setMode(Mode::Follow);
+        CameraPose pose = CameraDirector::preview(scene, eyes);
+        CHECK(near3(pose.position, p + c.offset) && near3(pose.rotation * glm::vec3(0, 0, -1), glm::normalize(-c.offset)));
+        c.setMode(Mode::ThirdPerson);
+        pose = CameraDirector::preview(scene, eyes);
+        CHECK(near3(pose.position + pose.rotation * glm::vec3(0, 0, -c.distance), p + c.offset));
+        scene.find<GameCamera>(shot)->target = scene.id(player);
+        pose = CameraDirector::preview(scene, shot);
+        CHECK(near3(pose.rotation * glm::vec3(0, 0, -1), glm::normalize(p - pose.position)));
+        c.offset = {0, 5, 0};  // straight down
+        c.mode   = Mode::Follow;
+        CHECK(near3(CameraDirector::preview(scene, eyes).rotation * glm::vec3(0, 0, -1), {0, -1, 0}));
+    }
+    {  // The picture can fill a part of the window; the middle of that part is what the camera points at.
+        Camera view;
+        view.frame = {0.25f, 0.1f, 0.5f, 0.6f};
+        const Ray ray = view.screenRay({500, 400}, {1000, 1000});
+        CHECK(glm::distance(ray.direction, glm::normalize(view.target - view.position())) < 1e-3f);
+    }
+    {  // References survive saving and loading, although ids change.
+        const auto  path = MeshLibrary::toUtf8(tempDir("cameras") / "c.scene");
+        std::string message;
+        CHECK(saveScene(path, scene.state(), camera, message));
+        SceneState loaded;
+        CHECK(loadScene(path, loaded, camera, message));
+        scene.load(loaded);
+        const EntityId target = scene.find<GameCamera>(scene.entities()[2])->target;
+        CHECK(target && scene.findById(target) == scene.entities()[0] && scene.id(scene.entities()[0]) > scene.entities().size());
+        scene.remove(scene.entities()[0]);  // what it looked at
+        CameraDirector::preview(scene, scene.entities()[0]);
+        CHECK(CameraDirector::hidden(scene, scene.id(scene.entities()[0])) == entt::null);
+    }
 }
 
 const char* const kQuad = "v 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nf 1 2 3 4\n";
@@ -170,9 +258,9 @@ void testIo() {
     scene.add(PrimitiveType::Torus, {1.1f, 2.2f, -3.3f});
     const entt::entity torus = scene.selected;
     scene.find<Surface>(torus)->metallic = 0.7f;
-    scene.registry().emplace<PointLight>(torus).range = 5.0f;  // a mesh that is also a light
+    scene.registry().emplace<Light>(torus).range = 5.0f;  // a mesh that is also a light
     scene.name(torus) = "Quote \" and \xC3\xA9";
-    scene.addLight({0, 3, 0});
+    scene.addLight({0, 3, 0}, Light::Type::Spot);
     scene.addPlayer({0, 1, 0});
     scene.addModel(MeshLibrary::load(model, message), {0, 0, 0});
     scene.registry().remove<RigidBody>(scene.selected);
@@ -224,7 +312,7 @@ void testIo() {
         CHECK(e[0].get<RigidBody>()->type == RigidBody::Type::Static && e[0].get<RigidBody>()->friction == 0.1f);
         CHECK(e[1].get<MeshRenderer>() && !e[1].get<RigidBody>() && e[1].get<Surface>()->color == glm::vec3(0.8f));
         CHECK(!e[2].get<MeshRenderer>() && !e[2].get<Surface>() && !e[2].get<RigidBody>());
-        CHECK(e[2].get<PointLight>()->intensity == 7.0f && e[2].get<PointLight>()->color == glm::vec3(0, 1, 0));
+        CHECK(!e[2].get<Light>()->shadows && e[2].get<Light>()->intensity == 7.0f && e[2].get<Light>()->color == glm::vec3(0, 1, 0));
         CHECK(e[3].get<PlayerController>()->moveSpeed == 6.0f && e[3].get<RigidBody>()->mass == 70.0f && e[3].get<RigidBody>()->type == RigidBody::Type::Dynamic);
         CHECK(e[4].get<MeshRenderer>()->modelId >= 0 && !e[4].get<Surface>()->imported);
     }
@@ -310,6 +398,7 @@ int main(int argc, char** argv) {
     try {
         if (only.empty() || only == "history") testHistory();
         if (only.empty() || only == "ecs") testEcs();
+        if (only.empty() || only == "cameras") testCameras();
         if (only.empty() || only == "obj") testObj();
         if (only.empty() || only == "io") testIo();
         if (only.empty() || only == "physics") testPhysics();

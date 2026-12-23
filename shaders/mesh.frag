@@ -12,6 +12,7 @@ layout(location = 5) in vec4 vColor;
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 1) uniform sampler2DShadow shadowMap;
+layout(set = 0, binding = 2) uniform sampler2DArrayShadow lightShadowMaps;
 
 // White, or a flat normal, where the material has no texture.
 layout(set = 1, binding = 0) uniform sampler2D baseColorMap;
@@ -59,6 +60,37 @@ float sunVisibility(vec3 N, float NdotL) {
         for (int x = -1; x <= 1; ++x) sum += texture(shadowMap, vec3(uv + vec2(x, y) * texel, clip.z));
     }
     return sum / 9.0;
+}
+
+// The same for the lights of the scene. `fromLight` points from the light to the surface.
+float lightVisibility(int i, vec3 N, vec3 fromLight, float NdotL) {
+    int layer = int(floor(frame.lights[i].params.y + 0.5));
+    if (layer < 0 || NdotL <= 0.0) return 1.0;
+    int   type  = int(frame.lights[i].color.w + 0.5);
+    float texel = frame.lights[i].params.z;
+    if (type != LIGHT_DIRECTIONAL) texel *= length(fromLight);
+    if (type == LIGHT_POINT) {  // six layers: +X -X +Y -Y +Z -Z
+        vec3 a = abs(fromLight);
+        if (a.x >= a.y && a.x >= a.z) layer += fromLight.x > 0.0 ? 0 : 1;
+        else if (a.y >= a.z) layer += fromLight.y > 0.0 ? 2 : 3;
+        else layer += fromLight.z > 0.0 ? 4 : 5;
+    }
+    vec4 clip = frame.shadowViewProj[layer] * vec4(vWorldPos + N * texel * (1.0 + 2.0 * (1.0 - NdotL)), 1.0);
+    if (clip.w <= 0.0) return 1.0;
+    vec3 p  = clip.xyz / clip.w;
+    vec2 uv = p.xy * 0.5 + 0.5;
+    if (p.z > 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
+    vec2  size = 1.0 / vec2(textureSize(lightShadowMaps, 0).xy);
+    float sum  = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) sum += texture(lightShadowMaps, vec4(uv + vec2(x, y) * size, float(layer), p.z));
+    }
+    return sum / 9.0;
+}
+
+vec3 finish(vec3 color) {
+    float seen = exp(-frame.fog.w * length(frame.cameraPos.xyz - vWorldPos));
+    return toSrgb(mix(frame.fog.rgb, color, seen) * frame.params.w);
 }
 
 // Lambert diffuse + GGX specular. Light colours are scaled so that a white surface facing a light
@@ -120,7 +152,7 @@ void main() {
     if (mode == MODE_RAINBOW) base.rgb = toLinear(rainbow(vObjectPos));
     float opacity = pc.extra.w > 0.5 ? base.a : 1.0;
     if (mode == MODE_UNLIT) {
-        outColor = vec4(toSrgb(base.rgb + glow), opacity);
+        outColor = vec4(finish(base.rgb + glow), opacity);
         return;
     }
 
@@ -143,16 +175,24 @@ void main() {
 
     int count = int(frame.params.y + 0.5);
     for (int i = 0; i < count; ++i) {
+        int type = int(frame.lights[i].color.w + 0.5);
+        if (type == LIGHT_DIRECTIONAL) {
+            vec3 D = -frame.lights[i].direction.xyz;
+            color += shade(N, V, D, albedo, F0, metallic, alpha) * frame.lights[i].color.rgb * lightVisibility(i, N, -D, dot(N, D));
+            continue;
+        }
         vec3  toLight = frame.lights[i].positionRange.xyz - vWorldPos;
         float dist    = length(toLight);
         float x       = dist / frame.lights[i].positionRange.w;
         float window  = clamp(1.0 - x * x * x * x, 0.0, 1.0);  // reaches exactly zero at the range
         float falloff = window * window / (dist * dist + 1.0);
+        vec3  dir     = toLight / max(dist, 1e-4);
+        if (type == LIGHT_SPOT) falloff *= smoothstep(frame.lights[i].direction.w, frame.lights[i].params.x, dot(-dir, frame.lights[i].direction.xyz));
         if (falloff > 0.0) {
-            color += shade(N, V, toLight / max(dist, 1e-4), albedo, F0, metallic, alpha) * frame.lights[i].color.rgb * falloff;
+            color += shade(N, V, dir, albedo, F0, metallic, alpha) * frame.lights[i].color.rgb * falloff * lightVisibility(i, N, -toLight, dot(N, dir));
         }
     }
 
     color += albedo * pc.extra.z + glow;
-    outColor = vec4(toSrgb(color), opacity);
+    outColor = vec4(finish(color), opacity);
 }

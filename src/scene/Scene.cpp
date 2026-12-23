@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 namespace {
 
@@ -58,11 +59,26 @@ entt::entity Scene::add(PrimitiveType type, const glm::vec3& position) {
     return append(std::move(d));
 }
 
-entt::entity Scene::addLight(const glm::vec3& position) {
-    EntityData d;
-    d.name               = uniqueName("Light");
+entt::entity Scene::addLight(const glm::vec3& position, Light::Type type) {
+    static const char* const kNames[] = {"Light", "Spot Light", "Directional Light"};
+    EntityData               d;
+    d.name               = uniqueName(kNames[static_cast<int>(type)]);
     d.transform.position = position;
-    d.get<PointLight>().emplace();
+    Light& light         = d.get<Light>().emplace();
+    light.type           = type;
+    if (type == Light::Type::Spot) d.transform.rotation = {-90.0f, 0.0f, 0.0f};
+    if (type == Light::Type::Directional) {
+        d.transform.rotation = {-50.0f, 30.0f, 0.0f};
+        light.intensity      = 0.5f;
+    }
+    return append(std::move(d));
+}
+
+entt::entity Scene::addCamera(GameCamera::Mode mode, const Transform& transform) {
+    EntityData d;
+    d.name      = uniqueName("Camera");
+    d.transform = transform;
+    d.get<GameCamera>().emplace().setMode(mode);
     return append(std::move(d));
 }
 
@@ -165,6 +181,22 @@ bool Scene::matches(const SceneState& state) const {
         if (!same) return false;
     }
     return true;
+}
+
+void Scene::load(SceneState state) {
+    std::unordered_map<EntityId, EntityId> fresh;
+    for (EntityData& d : state.entities) {
+        const EntityId id = nextId_++;
+        if (d.id) fresh.emplace(d.id, id);
+        d.id = id;
+    }
+    for (EntityData& d : state.entities) {
+        auto& camera = d.get<GameCamera>();
+        if (!camera || !camera->target) continue;
+        const auto it  = fresh.find(camera->target);
+        camera->target = it == fresh.end() ? 0 : it->second;
+    }
+    setState(state, 0);
 }
 
 void Scene::setState(const SceneState& state, EntityId selection) {

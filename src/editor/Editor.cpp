@@ -125,6 +125,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     updateAssets();
     plugins_->update();  // before anything holds on to scene objects
     updatePlay(deltaSeconds);
+    updateView();
     drawMenuBar();
     plugins_->drawRibbon();
     drawStatusBar(deltaSeconds);  // before the dockspace, which fills the remaining area
@@ -235,7 +236,14 @@ void Editor::drawMenuBar() {
             if (ImGui::MenuItem(primitiveName(type))) addPrimitive(type);
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Point Light")) addLight();
+        if (ImGui::BeginMenu("Light")) {
+            drawAddLightMenu();
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Camera")) {
+            drawAddCameraMenu();
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem("Player")) addPlayer();
         if (ImGui::MenuItem("Empty")) scene_.addEmpty({camera_.target.x, 0.5f, camera_.target.z});
         ImGui::SetItemTooltip("An entity without components; add them in the Inspector");
@@ -274,12 +282,21 @@ void Editor::drawHierarchy() {
         if (i % 3 != 0) ImGui::SameLine();
         if (ui::iconTile(ui::primitiveIcon(type), primitiveName(type), ImVec2(tileW, ui::px(56)))) addPrimitive(type);
     }
-    if (ui::iconTile(ui::Icon::Light, "Light", ImVec2(tileW, ui::px(56)))) addLight();
+    if (ui::iconTile(ui::Icon::Light, "Light", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addLight");
+    ImGui::SameLine();
+    if (ui::iconTile(ui::Icon::Camera, "Camera", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addCamera");
     ImGui::SameLine();
     if (ui::iconTile(ui::Icon::Player, "Player", ImVec2(tileW, ui::px(56)))) addPlayer();
-    ImGui::SameLine();
     if (ui::iconTile(ui::Icon::Import, "Model...", ImVec2(tileW, ui::px(56)))) importModel();
     ImGui::PopStyleVar();
+    if (ImGui::BeginPopup("##addLight")) {
+        drawAddLightMenu();
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopup("##addCamera")) {
+        drawAddCameraMenu();
+        ImGui::EndPopup();
+    }
     ImGui::EndDisabled();
 
     ImGui::Dummy(ImVec2(0, ui::px(4)));
@@ -337,11 +354,12 @@ void Editor::drawEntityRow(entt::entity e) {
     }
 
     const MeshRenderer* mesh    = scene_.find<MeshRenderer>(e);
-    const PointLight*   light   = scene_.find<PointLight>(e);
+    const Light*   light   = scene_.find<Light>(e);
     const Surface*      surface = mesh ? scene_.find<Surface>(e) : nullptr;
     const ui::Icon      icon    = scene_.has<PlayerController>(e) ? ui::Icon::Player
                                 : mesh                            ? ui::primitiveIcon(mesh->shape)
                                 : light                           ? ui::Icon::Light
+                                : scene_.has<GameCamera>(e)       ? ui::Icon::Camera
                                                                   : ui::Icon::Move;  // only a place
     const glm::vec3     color   = surface ? surface->color : light && !mesh ? light->color : glm::vec3(0.6f);
     const ImVec2   iconCenter(p.x + ui::px(17), p.y + size.y * 0.5f);
@@ -392,9 +410,11 @@ void Editor::drawInspector() {
     Transform& transform = scene_.transform(e);
     ui::propertyLabel("Position");
     ui::dragVec3("position", &transform.position.x, 0.02f, 0.0f, 0.0f, "%.2f");
-    if (hasExtent(e)) {
+    if (hasDirection(e)) {
         ui::propertyLabel("Rotation");
         ui::dragVec3("rotation", &transform.rotation.x, 0.5f, 0.0f, 0.0f, "%.1f°");
+    }
+    if (hasExtent(e)) {
         ui::propertyLabel("Scale");
         ui::dragVec3("scale", &transform.scale.x, 0.01f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     }
@@ -405,9 +425,10 @@ void Editor::drawInspector() {
 
     if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(*scene_.find<MeshRenderer>(e));
     if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
-    if (componentSection<PointLight>(e, "Light")) drawLight(*scene_.find<PointLight>(e));
+    if (componentSection<Light>(e, "Light")) drawLight(*scene_.find<Light>(e));
     if (componentSection<RigidBody>(e, "Physics")) drawPhysics(*scene_.find<RigidBody>(e), scene_.has<PlayerController>(e));
     if (componentSection<PlayerController>(e, "Player")) drawPlayer(*scene_.find<PlayerController>(e));
+    if (componentSection<GameCamera>(e, "Camera")) drawCamera(e);
     ImGui::Dummy(ImVec2(0, ui::px(6)));
     drawAddComponent(e);
 
@@ -441,9 +462,10 @@ void Editor::drawAddComponent(entt::entity e) {
     };
     item.operator()<MeshRenderer>("Mesh", "A shape or model that can be seen");
     item.operator()<Surface>("Material", "Colour, roughness, metal and textures of the mesh");
-    item.operator()<PointLight>("Light", "Shines in all directions");
+    item.operator()<Light>("Light", "Point, spot or directional");
     item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
-    item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode; the camera follows it");
+    item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode");
+    item.operator()<GameCamera>("Camera", "Shows the game in play mode: fixed, following, or in first or third person");
     ImGui::EndPopup();
 }
 
@@ -459,13 +481,151 @@ void Editor::drawMesh(MeshRenderer& mesh) {
     }
 }
 
-void Editor::drawLight(PointLight& light) {
+void Editor::drawLight(Light& light) {
+    auto checkbox = [](const char* id, bool* value) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::Checkbox(id, value);
+        ImGui::PopStyleVar();
+    };
+    ui::propertyLabel("Type");
+    int type = static_cast<int>(light.type);
+    if (ImGui::Combo("##type", &type, "Point\0Spot\0Directional\0")) light.type = static_cast<Light::Type>(type);
+    ImGui::SetItemTooltip("Point lights shine in all directions, spot lights in a cone, directional lights evenly from far away.\nThe last two follow the rotation of the entity.");
     ui::propertyLabel("Color");
     ImGui::ColorEdit3("##lightColor", &light.color.x);
     ui::propertyLabel("Intensity");
     ImGui::DragFloat("##intensity", &light.intensity, 0.05f, 0.0f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ui::propertyLabel("Range");
-    ImGui::DragFloat("##range", &light.range, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+    if (light.type != Light::Type::Directional) {
+        ui::propertyLabel("Range");
+        ImGui::DragFloat("##range", &light.range, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (light.type == Light::Type::Spot) {
+        ui::propertyLabel("Angle");
+        ImGui::SliderFloat("##angle", &light.angle, 1.0f, 170.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Softness");
+        ImGui::SliderFloat("##softness", &light.softness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
+    ui::propertyLabel("Shadows");
+    checkbox("##shadows", &light.shadows);
+    ImGui::SetItemTooltip("Shadows of 16 views at a time: a point light takes 6, the others 1");
+}
+
+void Editor::drawCamera(entt::entity e) {
+    using Mode    = GameCamera::Mode;
+    GameCamera& c = *scene_.find<GameCamera>(e);
+    ui::propertyLabel("View");
+    int mode = static_cast<int>(c.mode);
+    if (ImGui::Combo("##mode", &mode, "Fixed\0Follow\0First person\0Third person\0")) c.setMode(static_cast<Mode>(mode));
+    ImGui::SetItemTooltip("Fixed: stays where it is placed, for cutscenes\nFollow: keeps its distance and direction, such as from above\n"
+                          "First person: through the eyes of the target\nThird person: orbits the target");
+
+    const entt::entity target   = c.target ? scene_.findById(c.target) : entt::entity{entt::null};
+    const char* const  fallback = c.mode == Mode::Fixed ? "Nothing" : "The player";
+    ui::propertyLabel(c.mode == Mode::Fixed ? "Look at" : "Target");
+    if (ImGui::BeginCombo("##target", target == entt::null ? fallback : scene_.name(target).c_str())) {
+        if (ImGui::Selectable(fallback, target == entt::null)) c.target = 0;
+        for (const entt::entity other : scene_.entities()) {
+            if (other == e) continue;
+            ImGui::PushID(static_cast<int>(scene_.id(other)));
+            if (ImGui::Selectable(scene_.name(other).c_str(), other == target)) c.target = scene_.id(other);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (c.mode != Mode::Fixed) {
+        ui::propertyLabel("Offset");
+        ui::dragVec3("offset", &c.offset.x, 0.02f, 0.0f, 0.0f, "%.2f");
+    }
+    if (c.mode == Mode::ThirdPerson) {
+        ui::propertyLabel("Distance");
+        ImGui::DragFloat("##distance", &c.distance, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+    }
+    ui::propertyLabel("Zoom");
+    ImGui::SliderFloat("##fov", &c.fov, 10.0f, 120.0f, "%.0f° view", ImGuiSliderFlags_AlwaysClamp);
+
+    ui::propertyLabel("On its own");
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::Checkbox("##automatic", &c.automatic);
+    ImGui::PopStyleVar();
+    ImGui::SetItemTooltip("Takes over by itself at the given time. Otherwise it is only used when chosen while playing.");
+    if (c.automatic) {
+        ui::propertyLabel("Starts at");
+        ImGui::DragFloat("##start", &c.startTime, 0.05f, 0.0f, 100000.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Lasts");
+        ImGui::DragFloat("##duration", &c.duration, 0.05f, 0.0f, 100000.0f, c.duration > 0.0f ? "%.2f s" : "Until the next", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Afterwards the camera before it takes over again");
+    }
+    ui::propertyLabel("Glide");
+    ImGui::DragFloat("##blend", &c.blend, 0.02f, 0.0f, 1000.0f, c.blend > 0.0f ? "%.2f s" : "Cut", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Time to move here from the previous camera");
+
+    const bool looking = lookThrough_ != 0 && lookThrough_ == scene_.id(e);
+    ui::propertyLabel("");
+    if (ui::iconButton("##look", ui::Icon::Camera, looking ? "Stop looking through" : "Look through", ImVec2(ImGui::GetContentRegionAvail().x, 0), looking)) {
+        viewCamera(looking ? entt::entity{entt::null} : e, 0.0f);
+    }
+    if (c.mode == Mode::Fixed && !lookThrough_) {
+        ui::propertyLabel("");
+        if (ui::iconButton("##fromView", ui::Icon::Focus, "Place at my view", ImVec2(ImGui::GetContentRegionAvail().x, 0))) scene_.transform(e) = viewTransform();
+    }
+}
+
+void Editor::drawAddLightMenu() {
+    if (ImGui::MenuItem("Point light")) addLight(Light::Type::Point);
+    ImGui::SetItemTooltip("Shines in all directions, like a bulb");
+    if (ImGui::MenuItem("Spot light")) addLight(Light::Type::Spot);
+    ImGui::SetItemTooltip("Shines in a cone, like a torch");
+    if (ImGui::MenuItem("Directional light")) addLight(Light::Type::Directional);
+    ImGui::SetItemTooltip("Shines evenly from far away, like a second sun");
+}
+
+void Editor::drawAddCameraMenu() {
+    if (ImGui::MenuItem("Fixed")) addCamera(GameCamera::Mode::Fixed);
+    ImGui::SetItemTooltip("Placed at your current view; several of them make a cutscene");
+    if (ImGui::MenuItem("Follow the player")) addCamera(GameCamera::Mode::Follow);
+    if (ImGui::MenuItem("First person")) addCamera(GameCamera::Mode::FirstPerson);
+    if (ImGui::MenuItem("Third person")) addCamera(GameCamera::Mode::ThirdPerson);
+}
+
+// Shows through which camera the scene is seen, and lets the user choose while playing.
+void Editor::drawCameraBar() {
+    const entt::entity viewed = viewedCamera();
+    bool               any    = false;
+    for (const entt::entity e : scene_.entities()) any |= scene_.has<GameCamera>(e);
+    if (!any || mouseCaptured_ || viewportSize_.x < ui::px(240)) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + viewportSize_.x * 0.5f, viewportPos_.y + ui::px(10)), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::px(8), ui::px(5)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    const bool visible = ImGui::Begin("##cameraBar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleVar(2);
+    if (visible) {
+        const std::string name = viewed == entt::null ? "Orbit" : scene_.name(viewed);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Camera");
+        ImGui::SameLine();
+        if (playing()) {
+            ImGui::SetNextItemWidth(ui::px(210));
+            if (ImGui::BeginCombo("##camera", (director_.chosen() ? name : "Automatic: " + name).c_str())) {
+                if (ImGui::Selectable("Automatic", !director_.chosen())) viewCamera(entt::null, -1.0f);
+                for (const entt::entity e : scene_.entities()) {
+                    if (!scene_.has<GameCamera>(e)) continue;
+                    ImGui::PushID(static_cast<int>(scene_.id(e)));
+                    if (ImGui::Selectable(scene_.name(e).c_str(), director_.chosen() == scene_.id(e))) viewCamera(e, -1.0f);
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%.1f s", static_cast<double>(director_.time()));
+        } else {
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("Back to my view")) viewCamera(entt::null, 0.0f);
+            ImGui::SetItemTooltip("Esc");
+        }
+    }
+    ImGui::End();
 }
 
 void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
@@ -575,6 +735,16 @@ void Editor::drawEnvironment() {
         ImGui::SliderFloat("##ambient", &env.ambient, 0.0f, 3.0f, "%.2f");
         ui::propertyLabel("Backdrop");
         ImGui::ColorEdit3("##background", &env.background.x);
+        ui::propertyLabel("Fog");
+        ImGui::SliderFloat("##fog", &env.fog, 0.0f, 0.3f, env.fog > 0.0f ? "%.3f" : "None");
+        if (env.fog > 0.0f) {
+            ui::propertyLabel("Fog color");
+            ImGui::ColorEdit3("##fogColor", &env.fogColor.x);
+            ImGui::SetItemTooltip("Choose the same as the backdrop to let objects fade into it");
+        }
+        ui::propertyLabel("Exposure");
+        ImGui::SliderFloat("##exposure", &env.exposure, 0.0f, 4.0f, "%.2f");
+        ImGui::SetItemTooltip("Brightness of the whole picture");
 
         ImGui::Dummy(ImVec2(0, ui::px(4)));
         ui::sectionHeader("World");
@@ -591,7 +761,8 @@ void Editor::drawEnvironment() {
 void Editor::drawToolbar() {
     // Floating toolbar at the top-centre of the 3D viewport. Drops its labels, then hides, when the
     // viewport is too narrow for it.
-    if (viewportSize_.x < ui::px(240) || playing()) return;
+    if (playing() || lookThrough_) return drawCameraBar();
+    if (viewportSize_.x < ui::px(240)) return;
     const bool compact = viewportSize_.x < ui::px(400);
     ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + viewportSize_.x * 0.5f, viewportPos_.y + ui::px(10)), ImGuiCond_Always,
                             ImVec2(0.5f, 0.0f));
@@ -697,10 +868,12 @@ void Editor::drawStatusBar(float deltaSeconds) {
                                                     {"Wheel", "Zoom"}, {"W E R", "Gizmo"}, {"F", "Focus"}};
         static constexpr const char* kPlayHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"RMB", "Orbit"},
                                                         {"Wheel", "Zoom"}, {"Ctrl+P", "Stop"}};
-        const bool play  = playing();
-        const int  count = play ? IM_ARRAYSIZE(kPlayHints) : IM_ARRAYSIZE(kHints);
+        static constexpr const char* kLookHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Click", "Look with the mouse"},
+                                                        {"Esc", "Free the mouse"}, {"Ctrl+P", "Stop"}};
+        const bool play  = playing(), look = mouseLook();
+        const int  count = look ? IM_ARRAYSIZE(kLookHints) : play ? IM_ARRAYSIZE(kPlayHints) : IM_ARRAYSIZE(kHints);
         for (int i = 0; i < count; ++i) {
-            const auto& hint = play ? kPlayHints[i] : kHints[i];
+            const auto& hint = look ? kLookHints[i] : play ? kPlayHints[i] : kHints[i];
             const float w = ui::keyHint(nullptr, {}, height, hint[0], hint[1]);
             if (left + w > right) break;
             ui::keyHint(dl, ImVec2(left, pos.y), height, hint[0], hint[1]);
@@ -723,7 +896,8 @@ bool Editor::projectToScreen(const glm::vec3& world, glm::vec2& screen) const {
     return true;
 }
 
-// Drawn over the 3D scene but under all panels: light icons and the play-mode frame.
+// Drawn over the 3D scene but under all panels: icons of lights and cameras, where the selected one points, and the
+// frame of play mode.
 void Editor::drawViewportOverlay() {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (playing()) {
@@ -732,7 +906,44 @@ void Editor::drawViewportOverlay() {
                     paused_ ? ui::color::kTextDim : ui::color::kAccent, 0.0f, 0, ui::px(3));
         return;
     }
-    for (const auto [e, transform, light] : scene_.registry().view<const Transform, const PointLight>().each()) {
+    if (lookThrough_) return;
+
+    const entt::entity selected = scene_.selected;
+    auto line = [&](const glm::vec3& a, const glm::vec3& b) {
+        glm::vec2 p, q;
+        if (projectToScreen(a, p) && projectToScreen(b, q)) dl->AddLine(ImVec2(p.x, p.y), ImVec2(q.x, q.y), ui::color::kAccent, ui::px(1.5f));
+    };
+    if (selected != entt::null && scene_.has<GameCamera>(selected)) {
+        const CameraPose pose   = CameraDirector::preview(scene_, selected);
+        const float      aspect = viewportSize_.x / std::max(viewportSize_.y, 1.0f), depth = 1.5f;
+        const float      h      = depth * std::tan(glm::radians(pose.fov) * 0.5f), w = h * aspect;
+        glm::vec3        corners[4];
+        for (int i = 0; i < 4; ++i) corners[i] = pose.position + pose.rotation * glm::vec3(i == 0 || i == 3 ? -w : w, i < 2 ? -h : h, -depth);
+        for (int i = 0; i < 4; ++i) {
+            line(pose.position, corners[i]);
+            line(corners[i], corners[(i + 1) % 4]);
+        }
+    }
+    if (const Light* light = selected != entt::null ? scene_.find<Light>(selected) : nullptr; light && light->type != Light::Type::Point) {
+        const Transform& t       = scene_.transform(selected);
+        const glm::quat  q       = t.orientation();
+        const bool       spot    = light->type == Light::Type::Spot;
+        const float      length  = spot ? std::min(light->range, 4.0f) : 2.0f, half = glm::radians(light->angle * 0.5f);
+        const float      radius  = spot ? length * std::sin(half) : 0.3f, depth = spot ? length * std::cos(half) : length;
+        constexpr int    kPoints = 24;
+        auto             at      = [&](int i, float z) { const float a = glm::radians(360.0f * i / kPoints); return t.position + q * glm::vec3(radius * std::cos(a), radius * std::sin(a), -z); };
+        for (int i = 0; i < kPoints; ++i) line(at(i, spot ? depth : 0.0f), at(i + 1, spot ? depth : 0.0f));
+        for (int i = 0; i < kPoints; i += kPoints / 4) line(spot ? t.position : at(i, 0.0f), at(i, depth));
+    }
+    for (const auto [e, transform, camera] : scene_.registry().view<const Transform, const GameCamera>().each()) {
+        glm::vec2 p;
+        if (!projectToScreen(transform.position, p)) continue;
+        const ImVec2 center(p.x, p.y);
+        dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
+        dl->AddCircle(center, ui::px(kLightIconRadius), e == selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
+        ui::drawIcon(dl, ui::Icon::Camera, center, ui::px(15), ui::color::kText);
+    }
+    for (const auto [e, transform, light] : scene_.registry().view<const Transform, const Light>().each()) {
         glm::vec2 p;
         if (!projectToScreen(transform.position, p)) continue;
         const ImVec2 center(p.x, p.y);
@@ -742,11 +953,15 @@ void Editor::drawViewportOverlay() {
     }
 }
 
-// Whether rotation and scale make a difference.
 bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e); }
 
+bool Editor::hasDirection(entt::entity e) const {
+    const Light* light = scene_.find<Light>(e);
+    return hasExtent(e) || scene_.has<GameCamera>(e) || (light && light->type != Light::Type::Point);
+}
+
 void Editor::drawGizmo() {
-    if (scene_.selected == entt::null || playing()) return;
+    if (scene_.selected == entt::null || playing() || lookThrough_) return;
     Transform& transform = scene_.transform(scene_.selected);
 
     const ImGuiIO& io = ImGui::GetIO();
@@ -757,10 +972,9 @@ void Editor::drawGizmo() {
     glm::mat4 proj  = camera_.projection(io.DisplaySize.x / std::max(io.DisplaySize.y, 1.0f));
     glm::mat4 model = transform.matrix();
 
-    const bool          moveOnly = !hasExtent(scene_.selected);
-    ImGuizmo::OPERATION op = gizmoOp_ == GizmoOp::Translate || moveOnly ? ImGuizmo::TRANSLATE
-                           : gizmoOp_ == GizmoOp::Rotate    ? ImGuizmo::ROTATE
-                                                            : ImGuizmo::SCALE;
+    ImGuizmo::OPERATION op = gizmoOp_ == GizmoOp::Rotate && hasDirection(scene_.selected) ? ImGuizmo::ROTATE
+                           : gizmoOp_ == GizmoOp::Scale && hasExtent(scene_.selected)     ? ImGuizmo::SCALE
+                                                                                          : ImGuizmo::TRANSLATE;
     ImGuizmo::MODE mode = (gizmoLocal_ || op == ImGuizmo::SCALE) ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
 
     const float  snapValue = gizmoOp_ == GizmoOp::Translate ? snapMove_ : gizmoOp_ == GizmoOp::Rotate ? snapAngle_ : snapScale_;
@@ -793,7 +1007,11 @@ void Editor::handleShortcuts() {
         return;
     }
     if (ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelected();
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) scene_.selected = entt::null;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (mouseCaptured_) captureMouse(false);
+        else if (lookThrough_) viewCamera(entt::null, 0.0f);
+        else scene_.selected = entt::null;
+    }
     if (playing()) return;  // the other keys belong to the game
 
     if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmoOp_ = GizmoOp::Translate;
@@ -812,11 +1030,21 @@ void Editor::handleViewportInput() {
                         io.MousePos.y >= viewportPos_.y && io.MousePos.y < viewportPos_.y + viewportSize_.y;
     if (!inside && !dragging) return;
 
-    if (io.MouseWheel != 0.0f) camera_.zoom(io.MouseWheel);
+    // Cameras of the scene are moved by their settings. In first and third person, the user can look around.
+    const bool own = viewedCamera() == entt::null;
+    if (mouseLook()) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !paused_) captureMouse(true);
+        else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f)) camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
+        return;
+    }
+
+    if (own && io.MouseWheel != 0.0f) camera_.zoom(io.MouseWheel);
 
     const bool rightDrag = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f);
     const bool panning   = ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f) || (rightDrag && io.KeyShift);
-    if (panning) {
+    if (!own) {
+        // stays where it is
+    } else if (panning) {
         camera_.pan(io.MouseDelta.x, io.MouseDelta.y, io.DisplaySize.y);
     } else if (rightDrag) {
         camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
@@ -828,13 +1056,15 @@ void Editor::handleViewportInput() {
 }
 
 entt::entity Editor::pick(const glm::vec2& mousePos) const {
-    // Light icons are drawn on top of everything, so they come first.
-    if (!playing()) {
+    // Icons are drawn on top of everything, so they come first.
+    if (!playing() && !lookThrough_) {
         entt::entity found = entt::null;  // the last one drawn is on top
-        for (const auto [e, transform, light] : scene_.registry().view<const Transform, const PointLight>().each()) {
+        auto check = [&](entt::entity e, const Transform& transform) {
             glm::vec2 p;
             if (projectToScreen(transform.position, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
-        }
+        };
+        for (const auto [e, transform, camera] : scene_.registry().view<const Transform, const GameCamera>().each()) check(e, transform);
+        for (const auto [e, transform, light] : scene_.registry().view<const Transform, const Light>().each()) check(e, transform);
         if (found != entt::null) return found;
     }
 
@@ -898,7 +1128,28 @@ void Editor::addPrimitive(PrimitiveType type) {
     scene_.add(type, freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0.0f, plane ? 0.001f : 0.5f, 0.0f));
 }
 
-void Editor::addLight() { scene_.addLight({camera_.target.x, 2.5f, camera_.target.z}); }
+void Editor::addLight(Light::Type type) {
+    const Camera& view = editorCamera();
+    scene_.addLight({view.target.x, type == Light::Type::Point ? 2.5f : 4.0f, view.target.z}, type);
+}
+
+Transform Editor::viewTransform() const {
+    Transform t;
+    t.setFromMatrix(glm::inverse(editorCamera().view()));
+    t.scale = glm::vec3(1.0f);
+    return t;
+}
+
+void Editor::addCamera(GameCamera::Mode mode) {
+    if (mode == GameCamera::Mode::Fixed) {
+        scene_.addCamera(mode, viewTransform());
+        return;
+    }
+    Transform t;
+    t.position = {editorCamera().target.x, 2.0f, editorCamera().target.z};
+    if (mode == GameCamera::Mode::ThirdPerson) t.rotation.x = -20.0f;
+    scene_.addCamera(mode, t);
+}
 
 void Editor::addPlayer() { scene_.addPlayer(freeSpot(0.6f) + glm::vec3(0.0f, 0.5f, 0.0f)); }
 

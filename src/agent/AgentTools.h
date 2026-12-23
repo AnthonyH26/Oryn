@@ -39,6 +39,7 @@ private:
     void screenshot(const json& args, const Respond& respond);
 
     json state() const;
+    json resolveTarget(json item) const;  // the target of a camera from name to id
     entt::entity findEntity(const json& ref) const;
     void requireEditable() const;
     void requireNoUnsavedChanges(const json& args) const;

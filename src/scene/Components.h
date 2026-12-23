@@ -10,6 +10,7 @@
 #include "render/Mesh.h"
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -24,6 +25,8 @@ struct Transform {
 
     glm::mat4 matrix() const;
     void      setFromMatrix(const glm::mat4& m);
+    glm::quat orientation() const;
+    glm::vec3 forward() const;  // -Z: where lights shine and cameras look
 
     bool operator==(const Transform&) const = default;
 };
@@ -70,12 +73,19 @@ struct Surface {
 // What a mesh looks like without a Surface, and what a new one starts with: the materials of the model if it has any.
 Surface defaultSurface(const MeshRenderer* mesh);
 
-struct PointLight {
+// Spot and directional lights shine along Transform::forward(). The sun is part of the Environment.
+struct Light {
+    enum class Type : int { Point, Spot, Directional, Count };
+
+    Type      type = Type::Point;
     glm::vec3 color{1.0f, 0.86f, 0.68f};  // sRGB
     float     intensity = 4.0f;
-    float     range     = 8.0f;
+    float     range     = 8.0f;   // not for directional lights
+    float     angle     = 50.0f;  // of the whole cone of a spot light, in degrees
+    float     softness  = 0.3f;   // of the edge of the cone: 0 = sharp, 1 = fades from the centre
+    bool      shadows   = true;   // the light's own mesh casts none
 
-    bool operator==(const PointLight&) const = default;
+    bool operator==(const Light&) const = default;
 };
 
 // Takes part in the simulation while playing. Shaped like the MeshRenderer; without one, a box of the entity's scale.
@@ -98,6 +108,28 @@ struct PlayerController {
     bool operator==(const PlayerController&) const = default;
 };
 
+// Shows the game while playing; see CameraDirector.
+struct GameCamera {
+    enum class Mode : int { Fixed, Follow, FirstPerson, ThirdPerson, Count };
+
+    Mode      mode   = Mode::Fixed;  // Fixed stays at the Transform; the others go where the target goes
+    uint32_t  target = 0;            // EntityId; 0 = the player, or nothing for Fixed, which otherwise turns towards it
+    glm::vec3 offset{0.0f};          // from the target to the camera, or to the point that ThirdPerson orbits
+    float     distance  = 5.0f;      // ThirdPerson only
+    float     fov       = 60.0f;     // vertical, in degrees
+    float     nearPlane = 0.05f;
+    float     farPlane  = 500.0f;
+
+    bool  automatic = true;  // takes over by itself at startTime
+    float startTime = 0.0f;  // seconds after the start of the game
+    float duration  = 0.0f;  // 0 = until another camera takes over
+    float blend     = 0.0f;  // seconds to glide from the previous camera; 0 = cut
+
+    void setMode(Mode m);  // with an offset that suits it
+
+    bool operator==(const GameCamera&) const = default;
+};
+
 template <typename... C>
 struct ComponentList {
     using Optionals = std::tuple<std::optional<C>...>;
@@ -108,7 +140,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, PointLight, RigidBody, PlayerController>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera>;
 
 // Identifies an entity for as long as the program runs: survives undo, redo and play mode, and is never reused.
 using EntityId = uint32_t;

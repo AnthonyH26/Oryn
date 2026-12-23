@@ -6,6 +6,7 @@
 #include "editor/Theme.h"
 #include "physics/PhysicsWorld.h"
 #include "render/MeshLibrary.h"
+#include "render/Renderer.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -127,17 +128,20 @@ void Editor::drawUnsavedPrompt() {
 
 void Editor::startPlaying() {
     if (playing()) return;
+    viewCamera(entt::null, 0.0f);
     history_.commit(scene_);
     playBackup_   = scene_.state();
     playSelected_ = scene_.selectedId();
     playCamera_   = camera_;
     paused_       = false;
     physics_      = std::make_unique<PhysicsWorld>(scene_);
+    director_.start(scene_, camera_);
 }
 
 // Puts the scene back exactly as it was before playing.
 void Editor::stopPlaying() {
     if (!playing()) return;
+    captureMouse(false);
     physics_.reset();
     paused_ = false;
     scene_.setState(playBackup_, playSelected_);
@@ -145,13 +149,21 @@ void Editor::stopPlaying() {
 }
 
 void Editor::updatePlay(float deltaSeconds) {
+    if (mouseCaptured_ && (paused_ || !mouseLook() || !glfwGetWindowAttrib(window_.handle(), GLFW_FOCUSED))) captureMouse(false);
     if (!playing() || paused_) return;
 
+    if (mouseCaptured_) {
+        glm::dvec2 cursor;
+        glfwGetCursorPos(window_.handle(), &cursor.x, &cursor.y);
+        const glm::vec2 moved = glm::vec2(cursor - lastCursor_) * 0.4f;
+        camera_.orbit(moved.x, moved.y);
+        lastCursor_ = cursor;
+    }
     PlayerInput input;
     if (!ImGui::GetIO().WantTextInput && !ImGui::GetIO().KeyCtrl) {
         // Relative to where the camera looks.
-        const glm::vec3 forward(-std::sin(camera_.yaw), 0.0f, -std::cos(camera_.yaw));
-        const glm::vec3 right(std::cos(camera_.yaw), 0.0f, -std::sin(camera_.yaw));
+        const glm::vec3 forward = camera_.flatForward();
+        const glm::vec3 right(-forward.z, 0.0f, forward.x);
         if (ImGui::IsKeyDown(ImGuiKey_W)) input.move += forward;
         if (ImGui::IsKeyDown(ImGuiKey_S)) input.move -= forward;
         if (ImGui::IsKeyDown(ImGuiKey_D)) input.move += right;
@@ -160,15 +172,40 @@ void Editor::updatePlay(float deltaSeconds) {
         input.jump = ImGui::IsKeyPressed(ImGuiKey_Space, false);
     }
     physics_->update(scene_, deltaSeconds, input);
-    followPlayer(deltaSeconds);
+    director_.update(scene_, deltaSeconds, camera_);
 }
 
-void Editor::followPlayer(float deltaSeconds) {
-    const auto& entities = scene_.entities();
-    const auto  player   = std::find_if(entities.begin(), entities.end(), [&](entt::entity e) { return scene_.has<PlayerController>(e); });
-    if (player != entities.end()) {
-        camera_.target = glm::mix(camera_.target, scene_.transform(*player).position, 1.0f - std::exp(-10.0f * deltaSeconds));
+void Editor::updateView() {
+    if (!playing() && lookThrough_) {
+        const entt::entity e = scene_.findById(lookThrough_);
+        if (e == entt::null || !scene_.has<GameCamera>(e)) viewCamera(entt::null, 0.0f);  // it was deleted
+        else CameraDirector::preview(scene_, e).applyTo(camera_);
+    } else if (playing() && paused_) {
+        director_.update(scene_, 0.0f, camera_);  // the direction may have been changed
     }
+
+    // The picture of a scene's camera fills the visible part of the viewport. The user's own view fills the window,
+    // behind the panels.
+    const entt::entity viewed = viewedCamera();
+    const ImVec2       window = ImGui::GetIO().DisplaySize;
+    camera_.frame             = {0.0f, 0.0f, 1.0f, 1.0f};
+    if (viewed != entt::null && viewportSize_.x >= 1.0f && viewportSize_.y >= 1.0f && window.x >= 1.0f && window.y >= 1.0f) {
+        camera_.frame = {viewportPos_.x / window.x, viewportPos_.y / window.y, viewportSize_.x / window.x, viewportSize_.y / window.y};
+    }
+    renderer_.settings.gameView = viewed != entt::null;
+    renderer_.settings.hidden   = viewed == entt::null ? viewed : CameraDirector::hidden(scene_, scene_.id(viewed));
+}
+
+void Editor::captureMouse(bool captured) {
+    if (captured == mouseCaptured_) return;
+    mouseCaptured_ = captured;
+    GLFWwindow* w  = window_.handle();
+    glfwSetInputMode(w, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+    if (glfwRawMouseMotionSupported()) glfwSetInputMode(w, GLFW_RAW_MOUSE_MOTION, captured);
+    ImGuiIO& io = ImGui::GetIO();
+    if (captured) io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+    else io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+    glfwGetCursorPos(w, &lastCursor_.x, &lastCursor_.y);
 }
 
 // Play/pause/stop, centred in the menu bar.

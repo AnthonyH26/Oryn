@@ -1,6 +1,9 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <optional>
 
 struct Ray {
     glm::vec3 origin;
@@ -21,9 +24,16 @@ public:
     float nearPlane = 0.05f;
     float farPlane  = 500.0f;
 
+    // If set, the view is from `eye` in this direction instead of orbiting.
+    std::optional<glm::quat> rotation;
+    glm::vec3                eye{0.0f};
+    // The part of the window that shows the picture: left, top, width and height from 0 to 1.
+    glm::vec4 frame{0.0f, 0.0f, 1.0f, 1.0f};
+
     glm::vec3 position() const;
+    glm::vec3 flatForward() const;  // horizontal direction into the picture
     glm::mat4 view() const;
-    // OpenGL-style (Y up) projection with [0,1] depth. The renderer flips Y for Vulkan.
+    // For a window of this aspect ratio: OpenGL-style (Y up) projection with [0,1] depth. The renderer flips Y for Vulkan.
     glm::mat4 projection(float aspect) const;
 
     void orbit(float dxPixels, float dyPixels);

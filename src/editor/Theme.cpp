@@ -296,6 +296,12 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 col) {
             dl->PathArcTo(P(0, 0.82f), 0.7f * r, kPi, kPi * 2.0f, 24);
             dl->PathStroke(col, ImDrawFlags_Closed, w);
             break;
+        case Icon::Camera:  // film camera
+            rect(-0.85f, -0.35f, 0.35f, 0.65f);
+            poly({{0.35f, 0.05f}, {0.88f, -0.3f}, {0.88f, 0.6f}, {0.35f, 0.25f}}, false);
+            dl->AddCircle(P(-0.5f, -0.62f), 0.24f * r, col, 0, w);
+            dl->AddCircle(P(0.05f, -0.62f), 0.24f * r, col, 0, w);
+            break;
         case Icon::Agent:  // robot head
             rect(-0.78f, -0.4f, 0.78f, 0.8f);
             line(0, -0.4f, 0, -0.75f);

@@ -10,13 +10,31 @@ constexpr glm::vec3 kWorldUp(0.0f, 1.0f, 0.0f);
 }
 
 glm::vec3 Camera::position() const {
+    if (rotation) return eye;
     glm::vec3 offset(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
     return target + offset * distance;
 }
 
-glm::mat4 Camera::view() const { return glm::lookAt(position(), target, kWorldUp); }
+glm::vec3 Camera::flatForward() const {
+    if (!rotation) return {-std::sin(yaw), 0.0f, -std::cos(yaw)};
+    glm::vec3 f = *rotation * glm::vec3(0, 0, -1);
+    if (std::abs(f.y) > 0.99f) f = *rotation * glm::vec3(0, f.y < 0.0f ? 1 : -1, 0);  // straight down: up in the picture
+    return glm::normalize(glm::vec3(f.x, 0.0f, f.z));
+}
 
-glm::mat4 Camera::projection(float aspect) const { return glm::perspective(fovY, aspect, nearPlane, farPlane); }
+glm::mat4 Camera::view() const {
+    if (rotation) return glm::mat4_cast(glm::conjugate(*rotation)) * glm::translate(glm::mat4(1.0f), -eye);
+    return glm::lookAt(position(), target, kWorldUp);
+}
+
+glm::mat4 Camera::projection(float aspect) const {
+    glm::mat4 toFrame(1.0f);
+    toFrame[0][0] = frame.z;
+    toFrame[1][1] = frame.w;
+    toFrame[3][0] = 2.0f * frame.x + frame.z - 1.0f;
+    toFrame[3][1] = 1.0f - 2.0f * frame.y - frame.w;
+    return toFrame * glm::perspective(fovY, aspect * frame.z / frame.w, nearPlane, farPlane);
+}
 
 void Camera::orbit(float dxPixels, float dyPixels) {
     constexpr float kSpeed = 0.006f;

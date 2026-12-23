@@ -7,6 +7,7 @@
 #include "render/Swapchain.h"
 #include "render/VkCommon.h"
 
+#include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 
 #include <array>
@@ -28,6 +29,10 @@ public:
     struct Settings {
         bool showGrid             = true;
         bool showSelectionOutline = true;
+        // While looking through a camera of the scene: no grid and outline, and one entity (in a first-person view,
+        // the one whose eyes it is) is not drawn, though it still casts shadows.
+        bool         gameView = false;
+        entt::entity hidden   = entt::null;
     };
 
     Renderer(VulkanContext& ctx, Window& window);
@@ -88,6 +93,9 @@ private:
         VkDescriptorSet textures  = VK_NULL_HANDLE;
         AlphaMode       alphaMode = AlphaMode::Opaque;
         float           distance  = 0.0f;  // to the camera, for sorting
+        entt::entity    entity    = entt::null;
+        glm::vec3       center{0.0f};      // bounding sphere in the world
+        float           radius    = 0.0f;
     };
 
     struct PipelineDesc {
@@ -100,6 +108,7 @@ private:
 
     void createDescriptors();
     void createShadowMap();
+    GpuImage createDepthImage(uint32_t size, uint32_t layers);
     void createPipelines();
     VkPipeline createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
     void uploadMeshes();
@@ -113,6 +122,8 @@ private:
     void recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui);
 
     void submitDraw(VkCommandBuffer cmd, const Draw& d);
+    void drawShadows(VkCommandBuffer cmd, VkImageView target, uint32_t size, const glm::mat4& viewProj, int layer, entt::entity light,
+                     const std::vector<Draw>& draws);
 
     struct Capture {
         VkRect2D                    area{};
@@ -152,7 +163,9 @@ private:
     };
     std::vector<Texture> textures_;  // by TextureLibrary id
 
-    GpuImage  shadowMap_;
+    GpuImage  shadowMap_;                         // of the sun
+    GpuImage  lightShadows_;                      // of the other lights: one array layer per view
+    std::vector<VkImageView> lightShadowLayers_;
     VkSampler shadowSampler_ = VK_NULL_HANDLE;
 
     Buffer                                vertexBuffer_;

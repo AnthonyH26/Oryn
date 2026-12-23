@@ -12,5 +12,7 @@ layout(location = 1) out float vAlpha;
 void main() {
     vUv    = inUv * pc.extra.x;
     vAlpha = inColor.a;
-    gl_Position = frame.lightViewProj * pc.model * vec4(inPosition, 1.0);
+    int layer   = int(floor(pc.params.x + 0.5));
+    mat4 toClip = layer < 0 ? frame.lightViewProj : frame.shadowViewProj[layer];
+    gl_Position = toClip * pc.model * vec4(inPosition, 1.0);
 }

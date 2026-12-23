@@ -4,6 +4,7 @@
 #include "assets/AssetDatabase.h"
 #include "render/VkCommon.h"
 #include "scene/Camera.h"
+#include "scene/CameraDirector.h"
 #include "scene/History.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
@@ -55,9 +56,13 @@ private:
     template <typename C> bool componentSection(entt::entity e, const char* title);
     void drawMesh(MeshRenderer& mesh);
     void drawMaterial(Surface& surface, const MeshRenderer* mesh);
-    void drawLight(PointLight& light);
+    void drawLight(Light& light);
     void drawPhysics(RigidBody& body, bool player);
     void drawPlayer(PlayerController& player);
+    void drawCamera(entt::entity e);
+    void drawAddLightMenu();
+    void drawAddCameraMenu();
+    void drawCameraBar();
     void drawAddComponent(entt::entity e);
     void drawEnvironment();
     void drawToolbar();
@@ -101,6 +106,8 @@ private:
     void        stop() override { stopPlaying(); }
     void        step(float seconds, const PlayerInput& input) override;
     glm::vec3   freeSpot(float radius) const override;
+    entt::entity viewedCamera() const override;
+    void         viewCamera(entt::entity camera, float blendSeconds) override;
     void        capture(bool fullWindow, CaptureCallback done) override;
     void        notify(const std::string& message, bool isError) override;
 
@@ -119,15 +126,22 @@ private:
     void startPlaying();
     void stopPlaying();
     void updatePlay(float deltaSeconds);
-    void followPlayer(float deltaSeconds);
+    void updateView();                   // applies the camera that is looked through
+    void captureMouse(bool captured);    // hides the pointer and turns the view with the mouse
+    bool mouseLook() const { return playing() && CameraDirector::mouseLook(scene_, director_.active()); }
+    // The user's own view, also while the scene is seen through one of its cameras.
+    const Camera& editorCamera() const { return playing() ? playCamera_ : lookThrough_ ? ownCamera_ : camera_; }
     void drawPlayControls();
 
     bool projectToScreen(const glm::vec3& world, glm::vec2& screen) const;
     void addPrimitive(PrimitiveType type);
-    void addLight();
+    void addLight(Light::Type type);
+    void addCamera(GameCamera::Mode mode);
+    Transform viewTransform() const;  // of a camera that sees what the user sees
     void addPlayer();
     void focusSelected();
-    bool hasExtent(entt::entity e) const;
+    bool hasExtent(entt::entity e) const;  // whether its scale makes a difference
+    bool hasDirection(entt::entity e) const;  // whether its rotation does
     entt::entity pick(const glm::vec2& mousePos) const;
     entt::entity pickMesh(const glm::vec2& mousePos, float* distance) const;  // ignores lights; `distance` is along the ray
 
@@ -165,6 +179,11 @@ private:
     SceneState                    playBackup_;
     EntityId                      playSelected_ = 0;
     Camera                        playCamera_;
+    CameraDirector                director_;
+    EntityId                      lookThrough_ = 0;  // while not playing
+    Camera                        ownCamera_;        // to return to from lookThrough_
+    bool                          mouseCaptured_ = false;
+    glm::dvec2                    lastCursor_{0.0};
 
     std::unique_ptr<PluginManager>  plugins_;
     std::unique_ptr<AssetDatabase>  assets_;

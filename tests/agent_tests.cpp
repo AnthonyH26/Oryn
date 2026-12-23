@@ -7,6 +7,7 @@
 #include "assets/Files.h"
 #include "agent/McpServer.h"
 #include "scene/Camera.h"
+#include "scene/CameraDirector.h"
 #include "scene/History.h"
 #include "scene/SceneIO.h"
 
@@ -46,7 +47,7 @@ public:
     bool        openSceneFile(const std::string& p, std::string& message) override {
         SceneState s;
         if (!loadScene(p, s, theCamera, message)) return false;
-        theScene.setState(s, 0);
+        theScene.load(s);
         saved = theScene.state();
         path  = p;
         return true;
@@ -73,16 +74,21 @@ public:
     bool isPlaying() const override { return physics != nullptr; }
     bool isPaused() const override { return paused; }
     void play() override {
-        if (!physics) { backup = theScene.state(); physics = std::make_unique<PhysicsWorld>(theScene); }
+        if (!physics) { backup = theScene.state(); physics = std::make_unique<PhysicsWorld>(theScene); looked = entt::null; before = theCamera; director.start(theScene, theCamera); }
         paused = false;
     }
     void pause() override { paused = true; }
-    void stop() override { if (physics) theScene.setState(backup, 0); physics.reset(); }
+    void stop() override { if (physics) { theScene.setState(backup, 0); theCamera = before; } physics.reset(); }
+    CameraDirector director;
+    Camera         before;
+    entt::entity   looked = entt::null;
+    entt::entity   viewedCamera() const override { return !physics ? looked : director.active() ? theScene.findById(director.active()) : entt::entity{entt::null}; }
+    void           viewCamera(entt::entity e, float blend) override { if (physics) director.use(e == entt::null ? 0 : theScene.id(e), blend); else looked = e; }
     void step(float seconds, const PlayerInput& input) override {
         play();
         paused = true;
         PlayerInput now = input;
-        for (int i = 0; i < int(seconds * 60.0f + 0.5f); ++i) { physics->update(theScene, 1.0f / 60.0f, now); now.jump = false; }
+        for (int i = 0; i < int(seconds * 60.0f + 0.5f); ++i) { physics->update(theScene, 1.0f / 60.0f, now); director.update(theScene, 1.0f / 60.0f, theCamera); now.jump = false; }
     }
     glm::vec3 freeSpot(float) const override { return {float(theScene.entities().size()) * 3.0f, 0, 0}; }
     void      capture(bool, CaptureCallback done) override {
@@ -193,7 +199,7 @@ void testTools() {
     json r = call("create_entities", things);
     CHECK(!call.failed && r["created"].size() == 4 && nth.size() == 4);
     CHECK(nth.get<MeshRenderer>(0)->shape == PrimitiveType::Sphere && nth.get<RigidBody>(0)->mass == 3.0f && nth.get<RigidBody>(0)->type == RigidBody::Type::Dynamic);
-    CHECK(nth.get<PointLight>(1)->intensity == 9.0f && !nth.get<MeshRenderer>(1) && !nth.get<RigidBody>(1));
+    CHECK(nth.get<Light>(1)->intensity == 9.0f && !nth.get<MeshRenderer>(1) && !nth.get<RigidBody>(1));
     CHECK(nth.get<PlayerController>(2) && nth.get<Transform>(2)->scale.x == 0.6f && nth.get<RigidBody>(3)->type == RigidBody::Type::Static);
     call("undo");
     CHECK(!call.failed && nth.size() == 0);
@@ -206,13 +212,13 @@ void testTools() {
                                            {{"name", "Marker"}}}}});
     CHECK(!call.failed && nth.size() == 5);
     CHECK(nth.get<PlayerController>(0) && nth.get<Transform>(0)->scale == glm::vec3(1.0f));  // a given shape keeps its proportions
-    CHECK(nth.get<MeshRenderer>(1) && nth.get<PointLight>(1)->range == 5.0f && !nth.get<RigidBody>(1));
+    CHECK(nth.get<MeshRenderer>(1) && nth.get<Light>(1)->range == 5.0f && !nth.get<RigidBody>(1));
     CHECK(nth.get<RigidBody>(2) && !nth.get<MeshRenderer>(2) && nth.get<PlayerController>(3) && !nth.get<MeshRenderer>(3));
     CHECK(!nth.get<MeshRenderer>(4) && !nth.get<RigidBody>(4));
     call("update_entities", {{"updates", {{{"entity", "Marker"}, {"light", json::object()}}, {{"entity", nth.id(1)}, {"light", nullptr}, {"mesh", nullptr}}}}});
-    CHECK(!call.failed && nth.get<PointLight>(4) && !nth.get<PointLight>(1) && !nth.get<MeshRenderer>(1));
+    CHECK(!call.failed && nth.get<Light>(4) && !nth.get<Light>(1) && !nth.get<MeshRenderer>(1));
     call("undo");
-    CHECK(!nth.get<PointLight>(4) && nth.get<PointLight>(1) && nth.get<MeshRenderer>(1));
+    CHECK(!nth.get<Light>(4) && nth.get<Light>(1) && nth.get<MeshRenderer>(1));
     call("undo");
     r = call("create_entities", things);
     const json ids = {r["created"][0]["id"], r["created"][3]["id"]};
@@ -295,6 +301,37 @@ void testTools() {
     CHECK(call.failed);
     call("open_scene", {{"path", file}});
     CHECK(!call.failed && nth.size() == 2);
+
+    // Cameras and lights: targets by name, switching, and views that can't be moved by set_camera.
+    call("create_entities", {{"entities", {{{"name", "Hero"}, {"player", json::object()}},
+                                           {{"name", "Eyes"}, {"camera", {{"mode", "firstPerson"}, {"target", "Hero"}}}},
+                                           {{"name", "Shot"}, {"camera", {{"duration", 1}}}, {"position", {0, 3, 8}}},
+                                           {{"name", "Torch"}, {"light", {{"type", "spot"}, {"angle", 30}, {"shadows", false}}}}}}});
+    CHECK(!call.failed && nth.get<GameCamera>(3)->target == nth.id(2) && nth.get<GameCamera>(3)->offset.y == 0.4f);
+    CHECK(nth.get<Light>(5)->type == Light::Type::Spot && nth.get<Transform>(5)->rotation.x == -90.0f && !nth.get<Light>(5)->shadows);
+    call("view_camera", {{"camera", "Hero"}});
+    CHECK(call.failed);
+    call("view_camera", {{"camera", "Shot"}});
+    CHECK(!call.failed);
+    call("set_camera", {{"yaw", 10}});
+    CHECK(call.failed);
+    call("view_camera");
+    r = call("step_simulation", {{"seconds", 0.5}});
+    CHECK(r["viewedCamera"] == "Shot" && host.theCamera.position() == glm::vec3(0, 3, 8));
+    r = call("step_simulation", {{"seconds", 1}});
+    CHECK(r["viewedCamera"] == "Eyes");
+    call("set_camera", {{"yaw", 90}, {"pitch", 0}});
+    CHECK(!call.failed);
+    call("step_simulation", {{"seconds", 0.1}});
+    CHECK(host.theCamera.flatForward().x < -0.99f);
+    call("view_camera", {{"camera", "Shot"}});
+    r = call("step_simulation", {{"seconds", 0.1}});
+    CHECK(r["viewedCamera"] == "Shot");
+    call("control_play", {{"action", "stop"}});
+    CHECK(!host.theCamera.rotation);
+    call("update_entities", {{"updates", {{{"entity", "Eyes"}, {"camera", {{"target", "Nobody"}}}}}}});
+    CHECK(call.failed);
+    call("undo");
 
     tools.readOnly = true;
     call("delete_entities", {{"entities", {nth.id(0)}}});

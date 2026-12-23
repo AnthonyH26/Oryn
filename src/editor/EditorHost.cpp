@@ -35,6 +35,7 @@ bool Editor::redoEdit() {
 
 void Editor::newScene() {
     stopPlaying();
+    viewCamera(entt::null, 0.0f);
     scene_.clear();
     camera_.reset();
     sceneReplaced("");
@@ -42,18 +43,19 @@ void Editor::newScene() {
 
 bool Editor::openSceneFile(const std::string& path, std::string& message) {
     SceneState state;
-    Camera     camera = camera_;
+    Camera     camera = editorCamera();
     if (!loadScene(path, state, camera, message)) return false;
     stopPlaying();
+    viewCamera(entt::null, 0.0f);
     camera_ = camera;
-    scene_.setState(state, 0);
+    scene_.load(std::move(state));
     sceneReplaced(path);
     return true;
 }
 
 bool Editor::saveSceneFile(const std::string& path, std::string& message) {
     SceneState state = scene_.state();
-    if (!saveScene(path, state, camera_, message)) return false;
+    if (!saveScene(path, state, editorCamera(), message)) return false;
     scenePath_  = path;
     savedState_ = std::move(state);
     return true;
@@ -72,9 +74,22 @@ void Editor::step(float seconds, const PlayerInput& input) {
     PlayerInput     now   = input;
     for (int i = 0; i < steps; ++i) {
         physics_->update(scene_, kStep, now);
+        director_.update(scene_, kStep, camera_);
         now.jump = false;
     }
-    followPlayer(seconds);
+}
+
+entt::entity Editor::viewedCamera() const {
+    const EntityId id = playing() ? director_.active() : lookThrough_;
+    return id ? scene_.findById(id) : entt::entity{entt::null};
+}
+
+void Editor::viewCamera(entt::entity camera, float blendSeconds) {
+    const EntityId id = camera == entt::null ? 0 : scene_.id(camera);
+    if (playing()) return director_.use(id, blendSeconds);
+    if (id && !lookThrough_) ownCamera_ = camera_;
+    if (!id && lookThrough_) camera_ = ownCamera_;
+    lookThrough_ = id;
 }
 
 void Editor::capture(bool fullWindow, CaptureCallback done) {

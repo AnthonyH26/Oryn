@@ -24,23 +24,29 @@
 
 namespace {
 
-constexpr int      kMaxLights     = 16;
+constexpr int      kMaxLights     = 32;
 constexpr uint32_t kShadowMapSize = 2048;
+constexpr int      kShadowLayers  = 16;    // for the lights of the scene: a point light needs 6, others 1
+constexpr uint32_t kLayerSize     = 1024;
 constexpr VkFormat kShadowFormat  = VK_FORMAT_D32_SFLOAT;
 
 // Must match shaders/frame.glsl.
 struct FrameUBO {
     struct Light {
         glm::vec4 positionRange;
-        glm::vec4 color;
+        glm::vec4 color;      // w = type
+        glm::vec4 direction;  // w = cosine of the outer edge of a spot light
+        glm::vec4 params;     // cosine of the inner edge, first shadow layer or -1, shadow texel size
     };
     glm::mat4 viewProj;
     glm::mat4 lightViewProj;
     glm::vec4 cameraPos;
     glm::vec4 toSun;     // w = shadows on
     glm::vec4 sunColor;
-    glm::vec4 params;    // ambient, light count, shadow texel size
+    glm::vec4 params;    // ambient, light count, shadow texel size, exposure
+    glm::vec4 fog;       // w = density
     Light     lights[kMaxLights];
+    glm::mat4 shadowViewProj[kShadowLayers];
 };
 
 enum ShadingMode : int { kLit = 0, kLitGradient = 1, kPlain = 2, kUnlit = 3 };
@@ -61,14 +67,30 @@ constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADE
 
 glm::vec3 toLinear(const glm::vec3& srgb) { return glm::pow(glm::max(srgb, glm::vec3(0.0f)), glm::vec3(2.2f)); }
 
-// Orthographic view from the sun around the camera's focus point. `texelSize` is in world units.
-glm::mat4 sunViewProj(const glm::vec3& toSun, const Camera& camera, float& texelSize) {
+// The four sides of a view, for skipping what is outside. Conservative: near and far are ignored.
+class Frustum {
+public:
+    explicit Frustum(const glm::mat4& viewProj) {
+        const glm::mat4 m = glm::transpose(viewProj);
+        planes_ = {m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1]};
+        for (glm::vec4& p : planes_) p /= std::max(glm::length(glm::vec3(p)), 1e-12f);
+    }
+    bool contains(const glm::vec3& center, float radius) const {
+        return std::all_of(planes_.begin(), planes_.end(), [&](const glm::vec4& p) { return glm::dot(glm::vec3(p), center) + p.w >= -radius; });
+    }
+
+private:
+    std::array<glm::vec4, 4> planes_;
+};
+
+// Orthographic view from a distant light around the camera's focus point. `texelSize` is in world units.
+glm::mat4 sunViewProj(const glm::vec3& toSun, const Camera& camera, uint32_t mapSize, float& texelSize) {
     // Grow in powers of two and move in whole texels, so shadow edges don't shimmer.
     const float     radius = 12.0f * std::exp2(std::ceil(std::log2(std::clamp(camera.distance * 1.6f, 12.0f, 96.0f) / 12.0f)));
     const glm::vec3 up     = std::abs(toSun.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
     const glm::mat4 view   = glm::lookAt(toSun, glm::vec3(0.0f), up);
     glm::vec3       c      = glm::vec3(view * glm::vec4(camera.target, 1.0f));
-    texelSize              = 2.0f * radius / static_cast<float>(kShadowMapSize);
+    texelSize              = 2.0f * radius / static_cast<float>(mapSize);
     c.x                    = std::floor(c.x / texelSize) * texelSize;
     c.y                    = std::floor(c.y / texelSize) * texelSize;
     const float depth      = radius * 3.0f;  // also catches casters outside the view, towards the sun
@@ -111,9 +133,12 @@ Renderer::~Renderer() {
     for (VkDescriptorPool p : texturePools_) vkDestroyDescriptorPool(d, p, nullptr);
     vkDestroyDescriptorSetLayout(d, textureLayout_, nullptr);
     vkDestroySampler(d, shadowSampler_, nullptr);
-    vkDestroyImageView(d, shadowMap_.view, nullptr);
-    vkDestroyImage(d, shadowMap_.image, nullptr);
-    vkFreeMemory(d, shadowMap_.memory, nullptr);
+    for (VkImageView view : lightShadowLayers_) vkDestroyImageView(d, view, nullptr);
+    for (GpuImage* image : {&shadowMap_, &lightShadows_}) {
+        vkDestroyImageView(d, image->view, nullptr);
+        vkDestroyImage(d, image->image, nullptr);
+        vkFreeMemory(d, image->memory, nullptr);
+    }
     vkDestroyPipeline(d, blendPipeline_, nullptr);
     vkDestroyPipeline(d, shadowCutoutPipeline_, nullptr);
     vkDestroyPipeline(d, shadowPipeline_, nullptr);
@@ -130,32 +155,47 @@ Renderer::~Renderer() {
 // Setup
 // ---------------------------------------------------------------------------
 
-void Renderer::createShadowMap() {
+GpuImage Renderer::createDepthImage(uint32_t size, uint32_t layers) {
+    GpuImage          result;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType   = VK_IMAGE_TYPE_2D;
     ii.format      = kShadowFormat;
-    ii.extent      = {kShadowMapSize, kShadowMapSize, 1};
+    ii.extent      = {size, size, 1};
     ii.mipLevels   = 1;
-    ii.arrayLayers = 1;
+    ii.arrayLayers = layers;
     ii.samples     = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
     ii.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VK_CHECK(vkCreateImage(ctx_.device, &ii, nullptr, &shadowMap_.image));
+    VK_CHECK(vkCreateImage(ctx_.device, &ii, nullptr, &result.image));
 
     VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx_.device, shadowMap_.image, &req);
+    vkGetImageMemoryRequirements(ctx_.device, result.image, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize  = req.size;
     ai.memoryTypeIndex = ctx_.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VK_CHECK(vkAllocateMemory(ctx_.device, &ai, nullptr, &shadowMap_.memory));
-    VK_CHECK(vkBindImageMemory(ctx_.device, shadowMap_.image, shadowMap_.memory, 0));
+    VK_CHECK(vkAllocateMemory(ctx_.device, &ai, nullptr, &result.memory));
+    VK_CHECK(vkBindImageMemory(ctx_.device, result.image, result.memory, 0));
 
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image            = shadowMap_.image;
-    vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
+    vi.image            = result.image;
+    vi.viewType         = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     vi.format           = kShadowFormat;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-    VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &shadowMap_.view));
+    vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
+    VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &result.view));
+    return result;
+}
+
+void Renderer::createShadowMap() {
+    shadowMap_    = createDepthImage(kShadowMapSize, 1);
+    lightShadows_ = createDepthImage(kLayerSize, kShadowLayers);
+    for (uint32_t i = 0; i < kShadowLayers; ++i) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image            = lightShadows_.image;
+        vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format           = kShadowFormat;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
+        VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &lightShadowLayers_.emplace_back()));
+    }
 
     // Filtered comparisons give softer edges but are optional for depth formats.
     VkFormatProperties props;
@@ -174,7 +214,7 @@ void Renderer::createShadowMap() {
 }
 
 void Renderer::createDescriptors() {
-    VkDescriptorSetLayoutBinding bindings[2]{};
+    VkDescriptorSetLayoutBinding bindings[3]{};
     bindings[0].binding         = 0;
     bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -183,14 +223,16 @@ void Renderer::createDescriptors() {
     bindings[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[2]                 = bindings[1];
+    bindings[2].binding         = 2;
 
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 2;
+    li.bindingCount = 3;
     li.pBindings    = bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &setLayout_));
 
     VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kFramesInFlight}};
+                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
     pi.poolSizeCount = 2;
@@ -516,7 +558,8 @@ void Renderer::createFrames() {
 
         VkDescriptorBufferInfo bufferInfo{f.uniforms.buffer, 0, sizeof(FrameUBO)};
         VkDescriptorImageInfo  imageInfo{shadowSampler_, shadowMap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet   writes[2]{};
+        VkDescriptorImageInfo  layersInfo{shadowSampler_, lightShadows_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet   writes[3]{};
         writes[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet          = f.descriptorSet;
         writes[0].dstBinding      = 0;
@@ -529,7 +572,10 @@ void Renderer::createFrames() {
         writes[1].descriptorCount = 1;
         writes[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         writes[1].pImageInfo      = &imageInfo;
-        vkUpdateDescriptorSets(ctx_.device, 2, writes, 0, nullptr);
+        writes[2]                 = writes[1];
+        writes[2].dstBinding      = 2;
+        writes[2].pImageInfo      = &layersInfo;
+        vkUpdateDescriptorSets(ctx_.device, 3, writes, 0, nullptr);
     }
 }
 
@@ -723,6 +769,9 @@ void Renderer::collectDraws(const Transform& transform, const MeshRenderer& mesh
     d.meshId   = mesh.modelId;
     d.model    = transform.matrix();
     d.distance = glm::distance(transform.position, eye);
+    d.center   = transform.position;
+    // Primitives fit into a unit cube.
+    d.radius   = glm::length((mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : glm::vec3(0.5f)) * transform.scale);
 
     if (!s.imported || !mesh.hasMaterials()) {
         const bool hasNormals = s.normalMap.id >= 0;
@@ -769,6 +818,42 @@ void Renderer::submitDraw(VkCommandBuffer cmd, const Draw& d) {
     }
 }
 
+// One shadow map, from the point of view of a light. `layer` is the index of its matrix in the uniforms, -1 for the sun.
+void Renderer::drawShadows(VkCommandBuffer cmd, VkImageView target, uint32_t size, const glm::mat4& viewProj, int layer,
+                           entt::entity light, const std::vector<Draw>& draws) {
+    VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    depth.imageView               = target;
+    depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
+    depth.clearValue.depthStencil = {1.0f, 0};
+    const VkRect2D  area{{0, 0}, {size, size}};
+    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    pass.renderArea       = area;
+    pass.layerCount       = 1;
+    pass.pDepthAttachment = &depth;
+    vkCmdBeginRendering(cmd, &pass);
+    const VkViewport vp{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &area);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline_);
+    const Frustum frustum(viewProj);
+    bool          cutout = false;
+    for (const Draw& d : draws) {
+        if (d.alphaMode == AlphaMode::Blend) break;  // glass casts no shadow
+        if (d.entity == light && light != entt::null) continue;  // a lamp would cover its own bulb
+        if (!frustum.contains(d.center, d.radius)) continue;
+        if (d.alphaMode == AlphaMode::Mask && !cutout) {
+            cutout = true;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowCutoutPipeline_);
+        }
+        Draw shadow     = d;
+        shadow.params.x = static_cast<float>(layer);
+        submitDraw(cmd, shadow);
+    }
+    vkCmdEndRendering(cmd);
+}
+
 void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera,
                               ImDrawData* ui) {
     VkCommandBuffer cmd = frame.cmd;
@@ -777,24 +862,60 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
 
     // Per-frame uniforms.
     glm::mat4 proj = camera.projection(float(ext.width) / float(ext.height));
-    proj[1][1] *= -1.0f;  // Vulkan clip space has Y pointing down
+    proj = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * proj;  // Vulkan clip space has Y pointing down
     const Environment& env = scene.environment;
     float              shadowTexel = 0.0f;
     int                lightCount  = 0;
     FrameUBO           ubo{};
     ubo.viewProj      = proj * camera.view();
-    ubo.lightViewProj = sunViewProj(env.directionToSun(), camera, shadowTexel);
+    ubo.lightViewProj = sunViewProj(env.directionToSun(), camera, kShadowMapSize, shadowTexel);
     ubo.cameraPos     = glm::vec4(camera.position(), 1.0f);
     ubo.toSun         = glm::vec4(env.directionToSun(), env.shadows ? 1.0f : 0.0f);
     ubo.sunColor      = glm::vec4(toLinear(env.sunColor) * env.sunIntensity, 0.0f);
-    // In scene order, so that it stays the same lights that are left out when there are too many.
+    // Lights that reach into the picture. In scene order, so that it stays the same ones that are left out when there are too many.
+    const Frustum view(ubo.viewProj);
+    struct ShadowView {
+        int          layer;
+        entt::entity light;
+    };
+    std::vector<ShadowView> shadowViews;
     for (const entt::entity e : scene.entities()) {
-        const PointLight* light = scene.find<PointLight>(e);
-        if (!light || lightCount == kMaxLights) continue;
-        ubo.lights[lightCount++] = {glm::vec4(scene.transform(e).position, std::max(light->range, 0.01f)),
-                                    glm::vec4(toLinear(light->color) * light->intensity, 0.0f)};
+        const Light* light = scene.find<Light>(e);
+        if (!light || lightCount == kMaxLights || light->intensity <= 0.0f) continue;
+        const Transform& transform   = scene.transform(e);
+        const bool       directional = light->type == Light::Type::Directional, spot = light->type == Light::Type::Spot;
+        const float      range       = std::max(light->range, 0.01f);
+        if (!directional && !view.contains(transform.position, range)) continue;
+
+        const glm::vec3  forward = transform.forward();
+        const float      half    = glm::radians(light->angle * 0.5f);
+        FrameUBO::Light& out     = ubo.lights[lightCount++];
+        out.positionRange        = glm::vec4(transform.position, range);
+        out.color                = glm::vec4(toLinear(light->color) * light->intensity, static_cast<float>(light->type));
+        out.direction            = glm::vec4(forward, std::cos(half));
+        out.params               = glm::vec4(std::cos(half * (1.0f - std::clamp(light->softness, 0.01f, 1.0f))), -1.0f, 0.0f, 0.0f);
+
+        const int first = static_cast<int>(shadowViews.size()), layers = directional || spot ? 1 : 6;
+        if (!light->shadows || first + layers > kShadowLayers) continue;
+        out.params.y = static_cast<float>(first);
+        if (directional) {
+            ubo.shadowViewProj[first] = sunViewProj(-forward, camera, kLayerSize, out.params.z);
+        } else {
+            // Slightly wider than needed, so that filtering doesn't run over the edge.
+            const float     fov  = spot ? std::min(light->angle + 2.0f, 175.0f) : 91.0f;
+            const glm::mat4 lens = glm::perspective(glm::radians(fov), 1.0f, std::min(0.05f, range * 0.5f), range);
+            static const glm::vec3 kFaces[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+            out.params.z = 2.0f * std::tan(glm::radians(fov) * 0.5f) / static_cast<float>(kLayerSize);
+            for (int i = 0; i < layers; ++i) {
+                const glm::vec3 d  = spot ? forward : kFaces[i];
+                const glm::vec3 up = std::abs(d.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+                ubo.shadowViewProj[first + i] = lens * glm::lookAt(transform.position, transform.position + d, up);
+            }
+        }
+        for (int i = 0; i < layers; ++i) shadowViews.push_back({first + i, e});
     }
-    ubo.params = glm::vec4(env.ambient, static_cast<float>(lightCount), shadowTexel, 0.0f);
+    ubo.params = glm::vec4(env.ambient, static_cast<float>(lightCount), shadowTexel, env.exposure);
+    ubo.fog    = glm::vec4(toLinear(env.fogColor), env.fog);
     std::memcpy(frame.uniforms.mapped, &ubo, sizeof(ubo));
 
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -809,7 +930,9 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
 
     std::vector<Draw> draws;
     for (const auto [e, transform, mesh] : scene.registry().view<const Transform, const MeshRenderer>().each()) {
+        const size_t before = draws.size();
         collectDraws(transform, mesh, scene.find<Surface>(e), camera.position(), draws);
+        for (size_t i = before; i < draws.size(); ++i) draws[i].entity = e;
     }
     // Opaque first, then cut-outs, then transparent ones from back to front.
     std::stable_sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) {
@@ -817,8 +940,8 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
         return a.alphaMode == AlphaMode::Blend && a.distance > b.distance;
     });
 
-    // Sun shadow map. Always cleared, so its layout is valid even with shadows off. The map is shared by
-    // all frames in flight; the first barrier waits for the previous frame to finish reading it.
+    // Shadow maps: of the sun, and one layer for each view of the other lights. Their layout must be valid even if they are
+    // unused. They are shared by all frames in flight; the first barrier waits for the previous frame to finish reading it.
     auto shadowBarrier = [&](VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
                              VkAccessFlags2 dstAccess, VkImageLayout from, VkImageLayout to) {
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -829,10 +952,12 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
         b.oldLayout        = from;
         b.newLayout        = to;
         b.image            = shadowMap_.image;
-        b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
+        VkImageMemoryBarrier2 both[] = {b, b};
+        both[1].image                = lightShadows_.image;
         VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        d.imageMemoryBarrierCount = 1;
-        d.pImageMemoryBarriers    = &b;
+        d.imageMemoryBarrierCount = 2;
+        d.pImageMemoryBarriers    = both;
         vkCmdPipelineBarrier2(cmd, &d);
     };
     constexpr VkPipelineStageFlags2 kDepthStages =
@@ -840,35 +965,9 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     shadowBarrier(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                   kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                   VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
-    {
-        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        depth.imageView               = shadowMap_.view;
-        depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        depth.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
-        depth.clearValue.depthStencil = {1.0f, 0};
-        const VkRect2D  area{{0, 0}, {kShadowMapSize, kShadowMapSize}};
-        VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        pass.renderArea       = area;
-        pass.layerCount       = 1;
-        pass.pDepthAttachment = &depth;
-        vkCmdBeginRendering(cmd, &pass);
-        if (env.shadows) {
-            const VkViewport vp{0.0f, 0.0f, float(kShadowMapSize), float(kShadowMapSize), 0.0f, 1.0f};
-            vkCmdSetViewport(cmd, 0, 1, &vp);
-            vkCmdSetScissor(cmd, 0, 1, &area);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline_);
-            bool cutout = false;
-            for (const Draw& d : draws) {
-                if (d.alphaMode == AlphaMode::Blend) break;  // glass casts no shadow
-                if (d.alphaMode == AlphaMode::Mask && !cutout) {
-                    cutout = true;
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowCutoutPipeline_);
-                }
-                submitDraw(cmd, d);
-            }
-        }
-        vkCmdEndRendering(cmd);
+    if (env.shadows) drawShadows(cmd, shadowMap_.view, kShadowMapSize, ubo.lightViewProj, -1, entt::null, draws);
+    for (const ShadowView& s : shadowViews) {
+        drawShadows(cmd, lightShadowLayers_[static_cast<size_t>(s.layer)], kLayerSize, ubo.shadowViewProj[s.layer], s.layer, s.light, draws);
     }
     shadowBarrier(kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
@@ -952,10 +1051,11 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     // Scene objects.
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solidPipeline_);
     const auto firstBlended = std::find_if(draws.begin(), draws.end(), [](const Draw& d) { return d.alphaMode == AlphaMode::Blend; });
-    for (auto d = draws.begin(); d != firstBlended; ++d) submitDraw(cmd, *d);
+    auto       visible      = [&](const Draw& d) { return view.contains(d.center, d.radius) && !(settings.gameView && d.entity == settings.hidden); };
+    for (auto d = draws.begin(); d != firstBlended; ++d) if (visible(*d)) submitDraw(cmd, *d);
 
     // Ground grid + coloured axes.
-    if (settings.showGrid) {
+    if (settings.showGrid && !settings.gameView) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline_);
         const glm::mat4 identity(1.0f);
         draw(gridRange_, identity, glm::vec3(0.24f, 0.25f, 0.28f), kPlain);
@@ -966,12 +1066,12 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     // Transparent parts, over the grid.
     if (firstBlended != draws.end()) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline_);
-        for (auto d = firstBlended; d != draws.end(); ++d) submitDraw(cmd, *d);
+        for (auto d = firstBlended; d != draws.end(); ++d) if (visible(*d)) submitDraw(cmd, *d);
     }
 
     // Selection outline.
     const MeshRenderer* selectedMesh = scene.selected != entt::null ? scene.find<MeshRenderer>(scene.selected) : nullptr;
-    if (selectedMesh && wirePipeline_ && settings.showSelectionOutline) {
+    if (selectedMesh && wirePipeline_ && settings.showSelectionOutline && !settings.gameView) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wirePipeline_);
         std::vector<Draw> outline;
         collectDraws(scene.transform(scene.selected), *selectedMesh, scene.find<Surface>(scene.selected), camera.position(), outline);

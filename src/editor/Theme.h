@@ -27,7 +27,7 @@ enum class Icon {
     Cube, Sphere, Cylinder, Cone, Plane, Torus,
     Move, Rotate, Scale, Local, World, Snap,
     Focus, Duplicate, Trash, Reset,
-    Play, Pause, Stop, Light, Player, Import, Agent,
+    Play, Pause, Stop, Light, Player, Import, Agent, Camera,
 };
 
 // Loads fonts and sets the ImGui/ImGuizmo styles. Call once, after ImGui::CreateContext().

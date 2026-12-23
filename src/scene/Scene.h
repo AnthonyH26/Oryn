@@ -21,6 +21,10 @@ struct Environment {
     float gravity         = 9.81f;
     bool  groundCollision = true;  // invisible floor at y = 0
 
+    float     exposure = 1.0f;  // brightness of the picture
+    float     fog      = 0.0f;  // density per metre; 0 = none
+    glm::vec3 fogColor{0.105f, 0.11f, 0.125f};  // sRGB
+
     bool operator==(const Environment&) const = default;
 
     glm::vec3 directionToSun() const;
@@ -59,7 +63,8 @@ public:
 
     // These select the new entity.
     entt::entity add(PrimitiveType type, const glm::vec3& position);
-    entt::entity addLight(const glm::vec3& position);
+    entt::entity addLight(const glm::vec3& position, Light::Type type = Light::Type::Point);  // pointing down
+    entt::entity addCamera(GameCamera::Mode mode, const Transform& transform);
     entt::entity addPlayer(const glm::vec3& position);
     entt::entity addModel(int modelId, const glm::vec3& position);
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
@@ -74,6 +79,8 @@ public:
     bool       matches(const SceneState& state) const;  // same as state() == state, without copying
     // Replaces everything. Entities get new handles but keep their ids.
     void setState(const SceneState& state, EntityId selection);
+    // Replaces everything by a scene from a file, whose ids are only used to resolve references.
+    void     load(SceneState state);
     EntityId selectedId() const { return selected == entt::null ? 0 : id(selected); }
 
 private:

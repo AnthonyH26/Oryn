@@ -22,6 +22,19 @@ void Transform::setFromMatrix(const glm::mat4& m) {
     ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(m), &position.x, &rotation.x, &scale.x);
 }
 
+glm::quat Transform::orientation() const {
+    const glm::mat4 m = matrix();
+    return glm::normalize(glm::quat_cast(glm::mat3(glm::normalize(glm::vec3(m[0])), glm::normalize(glm::vec3(m[1])), glm::normalize(glm::vec3(m[2])))));
+}
+
+glm::vec3 Transform::forward() const { return -glm::normalize(glm::vec3(matrix()[2])); }
+
+void GameCamera::setMode(Mode m) {
+    static const glm::vec3 kOffsets[] = {{0, 0, 0}, {0, 4, 7}, {0, 0.4f, 0}, {0, 0.6f, 0}};
+    mode   = m;
+    offset = kOffsets[static_cast<int>(m)];
+}
+
 const MeshData& MeshRenderer::mesh() const { return modelId >= 0 ? MeshLibrary::get(modelId).data : primitiveMesh(shape); }
 
 void MeshRenderer::setShape(PrimitiveType type) { *this = {type, {}, -1}; }
