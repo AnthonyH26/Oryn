@@ -227,6 +227,7 @@ add_executable(VulkanEngine
     src/render/TextureLibrary.cpp
     src/scene/Components.cpp
     src/scene/Scene.cpp
+    src/scene/WorldTransforms.cpp
     src/scene/Snapshot.cpp
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
@@ -275,6 +276,7 @@ add_executable(engine_tests
     src/render/TextureLibrary.cpp
     src/scene/Components.cpp
     src/scene/Scene.cpp
+    src/scene/WorldTransforms.cpp
     src/scene/Snapshot.cpp
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
@@ -288,6 +290,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs cameras obj io physics tools mcp gltf assets compression)
+foreach(suite jobs memory history ecs hierarchy cameras obj io physics tools mcp gltf assets compression)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

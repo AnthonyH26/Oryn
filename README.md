@@ -32,7 +32,8 @@ Debug builds enable the validation layer automatically.
 | L | Toggle local/world gizmo space |
 | Ctrl (while dragging) | Snap |
 | F | Focus selected (also: double-click in hierarchy) |
-| Ctrl+D / Del / Esc | Duplicate / Delete / Deselect |
+| Drag a row in the hierarchy | Onto another: make it a child. Between two: put it there. Into the space below: no parent |
+| Ctrl+D / Del / Esc | Duplicate / Delete (both with children) / Deselect |
 
 The Inspector edits the name, the transform and the components of the selected entity; *Add component* adds more, and
 the bin beside a component removes it. Panels are dockable; the layout is saved to `editor_layout_v2.ini`.
@@ -41,9 +42,10 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 
 - **Entity component system**: a scene is an [EnTT](https://github.com/skypjack/entt) registry. Every entity has a name and
   a transform, and any combination of *Mesh*, *Material*, *Light*, *Physics*, *Player* and *Camera*; see [below](#entities-and-components).
+- **Hierarchy**: entities can have a parent, whose movement, rotation and scale they follow; see [below](#parents-and-children).
 - **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
-  `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 and 2) still open;
-  saving writes version 3, which older builds of the engine cannot read.
+  `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 to 3) still open;
+  saving writes version 4, which older builds of the engine cannot read.
 - **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
 - **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
 - **Player**: any entity with a *Player* component is moved with WASD and jumps with Space. Without a camera in the scene, the view orbits it.
@@ -83,6 +85,7 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 
 Not there yet: skipping objects hidden behind others (occlusion culling), streaming parts of a world or of a texture, and compressed
 textures in GPU memory. Transparent objects are sorted and drawn one by one. When physics cannot keep up, the game runs in slow motion.
+See also [TODO.md](TODO.md).
 
 ## Entities and components
 
@@ -101,7 +104,21 @@ Scene files and the agent tools use the same JSON: `{"name": "Lantern", "positio
 Systems (renderer, physics, picking) read the registry through EnTT views. Entities are created and destroyed only through
 `Scene`, which also keeps their order. Undo, play mode and files work on `EntityData`, a plain copy of an entity. `entt::entity`
 handles change when a scene is restored; the `id` that agents see does not, and is never reused while the program runs.
-Entities have no parents yet. The steps for adding a component are at the top of `src/scene/Components.h`.
+The steps for adding a component are at the top of `src/scene/Components.h`.
+
+## Parents and children
+
+A `Transform` is relative to the parent (`parent` in scene files is its id). `Scene::world(e)` returns where the entity is in the
+world, and `Scene::setWorld` puts it somewhere. The Inspector shows either, and agents choose with `space`.
+
+- **Changing the parent** (`Scene::setParent`) leaves the entity where it is in the world.
+- **Position, rotation and scale are combined separately**, so a rotated child of an unevenly scaled parent is not skewed; its scale
+  is along its own axes.
+- **Physics**: bodies beneath a dynamic one become part of it, whatever their own type, and add their mass if they are dynamic.
+  Players always have a body of their own. Beneath anything that does not move, bodies are independent.
+- **Cameras** can be children, too: a *Fixed* one beneath the player goes along with it.
+- **Order**: `Scene::entities()` lists each entity directly before its children. The renderer works out all world transforms once per
+  frame, level by level on all cores (`WorldTransforms`).
 
 ## Cameras and cutscenes
 

@@ -72,9 +72,13 @@ std::filesystem::path baseDir(const std::string& sceneFile) {
 json entityJson(const Scene& scene, entt::entity e, const std::filesystem::path& dir) {
     json j = {{"id", scene.id(e)}};
     j.update(SceneJson::toJson(scene.data(e), dir));
+    if (scene.parent(e) != entt::null) {
+        const Transform world = scene.world(e).asTransform();
+        j["world"]            = {{"position", SceneJson::toJson(world.position)}, {"rotation", SceneJson::toJson(world.rotation)}, {"scale", SceneJson::toJson(world.scale)}};
+    }
     if (const MeshRenderer* mesh = scene.find<MeshRenderer>(e); mesh && mesh->modelId >= 0) {
         const MeshLibrary::Asset& asset = MeshLibrary::get(mesh->modelId);
-        j["size"]                       = SceneJson::toJson(asset.halfExtents * 2.0f * scene.transform(e).scale);
+        j["size"]                       = SceneJson::toJson(asset.halfExtents * 2.0f * scene.world(e).scale);
         if (!asset.materials.empty()) {
             j["modelMaterials"] = json::array();
             for (const Material& m : asset.materials) j["modelMaterials"].push_back(m.name);
@@ -157,6 +161,9 @@ json entityProperties() {
     json shapes = json::array();
     for (int i = 0; i < kPrimitiveCount; ++i) shapes.push_back(primitiveName(static_cast<PrimitiveType>(i)));
     return {{"name", text("Unique name")},
+            {"parent", {{"type", {"string", "integer", "null"}}, {"description", "Name or id of the entity it is attached to, whose movement, rotation and scale it follows; null for none. May be one created earlier in the same call. An existing entity stays where it is in the world unless a position, rotation or scale is given"}}},
+            {"before", {{"type", {"string", "integer"}}, {"description", "Name or id of the sibling to put it in front of in the hierarchy; the last one if omitted. Only for order"}}},
+            {"space", choice("What the given position, rotation and scale are relative to: local (default) = the parent, if any; world", {"local", "world"})},
             {"position", vector3("Centre in metres. An object of height h rests on the ground at y = h/2")},
             {"rotation", vector3("Euler angles in degrees")},
             {"scale", vector3("Size in metres along each axis: primitives are 1 m, except Torus, which is 0.3 m high. Omit it for models to keep the file's size")},
@@ -181,9 +188,9 @@ json entityProperties() {
                  {"range", number("Reach in metres, default 8; not for directional", 0.1, 1000)},
                  {"angle", number("Spot only: whole cone in degrees, default 50", 1, 170)},
                  {"softness", number("Spot only: 0 sharp edge, 1 fades from the centre, default 0.3", 0, 1)},
-                 {"shadows", flag("Default true. There are 16 shadow maps for the lights in view: point uses 6, the others 1")}})},
+                 {"shadows", flag("Default true. There are 32 shadow maps for the lights in view: point uses 6, the others 1")}})},
             {"rigidBody", component("Collides while playing, in the shape of the mesh; without a mesh, as an invisible box of size `scale`",
-                {{"type", choice("static never moves, dynamic falls and can be pushed", {"static", "dynamic"})},
+                {{"type", choice("static never moves, dynamic falls and can be pushed. Bodies beneath a dynamic one become part of it and move with it, whatever their type", {"static", "dynamic"})},
                  {"mass", number("Kilograms", 0.01, 100000)},
                  {"friction", number("Surface friction", 0, 2)},
                  {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)}})},
@@ -212,7 +219,7 @@ std::string lowerCase(std::string s) {
 
 const char* AgentTools::instructions() {
     return "Controls a running 3D game engine whose editor a person may be using at the same time; they see every change live.\n"
-           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, light, rigidBody, player, camera), which can be combined freely. Start with get_scene. After visual changes, call screenshot to check the result.\n"
+           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, light, rigidBody, player, camera), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
            "\"stop\" to restore the scene. The scene cannot be edited while playing.\n"
@@ -229,7 +236,7 @@ json AgentTools::definitions() {
     const json none   = json::array();
 
     return json::array({
-        tool("get_scene", "Get scene", "Returns the entities with their properties, the environment, the camera, and the play and file state.",
+        tool("get_scene", "Get scene", "Returns the entities with their properties, each directly followed by its children, the environment, the camera, and the play and file state.",
              {{"search", text("Only entities whose name contains this")}, {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Skip this many"}}},
               {"limit", {{"type", "integer"}, {"minimum", 0}, {"maximum", 5000}, {"description", "Default 500; \"omitted\" tells how many more there are"}}}},
              none, true),
@@ -248,11 +255,11 @@ json AgentTools::definitions() {
         tool("create_entities", "Create entities",
              "Adds entities made of the given components; {} adds one with defaults. Omitted properties get defaults; without a position, a free spot on the ground is used. "
              "Anything with a mesh also gets a material and a rigidBody (dynamic, but static for Plane) unless that is null. A player without a mesh gets an "
-             "upright cylinder of 0.6 x 1 x 0.6 m unless mesh is null. At most 32 lights are visible at once.",
+             "upright cylinder of 0.6 x 1 x 0.6 m unless mesh is null. With a parent but no position, it is placed at the origin of the parent.",
              {{"entities", {{"type", "array"}, {"items", createItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
         tool("update_entities", "Update entities", "Changes the given properties of existing entities and leaves the others alone. Giving a component that an entity lacks adds it; null removes it.",
              {{"updates", {{"type", "array"}, {"items", updateItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"updates"}),
-        tool("delete_entities", "Delete entities", "Removes entities. Can be undone.",
+        tool("delete_entities", "Delete entities", "Removes entities with everything beneath them in the hierarchy. Can be undone.",
              {{"entities", {{"type", "array"}, {"items", entityRef()}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
         tool("set_environment", "Set environment", "Changes the sun, sky, gravity and floor.",
              {{"sunAzimuth", number("Compass direction of the sun in degrees", -360, 360)},
@@ -282,7 +289,7 @@ json AgentTools::definitions() {
         tool("control_play", "Control play mode", "Runs the game in real time for the user. Stopping restores the scene as it was before playing.",
              {{"action", choice("play also resumes", {"play", "pause", "stop"})}}, {"action"}),
         tool("step_simulation", "Step simulation",
-             "Advances the game by an exact time, starting it if necessary, and leaves it paused. Returns the entities that moved.",
+             "Advances the game by an exact time, starting it if necessary, and leaves it paused. Returns the entities that moved, in world coordinates; those that only follow their parent are not listed.",
              {{"seconds", number("Simulated time", 0.01, kMaxSeconds)},
               {"move", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2},
                         {"description", "World direction [x, z] in which players walk; length 1 is full speed"}}},
@@ -469,6 +476,36 @@ json AgentTools::resolveTarget(json item) const {
     return item;
 }
 
+void AgentTools::place(entt::entity e, json& item, bool created) const {
+    Scene&             scene = host_.scene();
+    const auto         ref   = item.find("parent");
+    const bool         given = ref != item.end();
+    entt::entity       parent = given ? ref->is_null() ? entt::entity{entt::null} : findEntity(*ref) : scene.parent(e), before = entt::null;
+    if (item.contains("before")) {
+        before = findEntity(item["before"]);
+        if (given && scene.parent(before) != parent) throw std::runtime_error("\"before\" must be a child of the given parent");
+        parent = scene.parent(before);
+    }
+    if (given || before != entt::null) {
+        if (scene.isWithin(parent, e)) throw std::runtime_error("an entity cannot be placed beneath itself");
+        // Without this, an update that only repeats the current parent would change the order.
+        if (created || before != entt::null || parent != scene.parent(e)) scene.setParent(e, parent, before, !created);
+        if (created && parent != entt::null) scene.transform(e).position = glm::vec3(0.0f);
+    }
+    const std::string space = item.value("space", "local");
+    if (space != "local" && space != "world") throw std::runtime_error("\"space\" must be local or world");
+    if (space == "world" && scene.parent(e) != entt::null && (item.contains("position") || item.contains("rotation") || item.contains("scale"))) {
+        WorldTransform world = scene.world(e);
+        Transform      t     = world.asTransform();
+        SceneJson::read(item, "position", t.position);
+        SceneJson::read(item, "rotation", t.rotation);
+        SceneJson::read(item, "scale", t.scale);
+        scene.setWorld(e, {t.position, item.contains("rotation") ? t.orientation() : world.rotation, glm::max(t.scale, glm::vec3(kMinScale))});
+        for (const char* key : {"position", "rotation", "scale"}) item.erase(key);
+    }
+    for (const char* key : {"parent", "before", "space"}) item.erase(key);
+}
+
 void AgentTools::requireEditable() const {
     if (host_.isPlaying()) throw std::runtime_error("the scene cannot be changed while the game is running; use control_play with \"stop\" first");
 }
@@ -528,7 +565,7 @@ json AgentTools::createEntities(const json& args, std::string& summary) {
         for (size_t i = 0; i < items.size(); ++i) {
             try {
                 checkKeys(items[i], schema);
-                const json item  = resolveTarget(items[i]);
+                json       item  = resolveTarget(items[i]);
                 auto       given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
 
                 EntityData  parsed;  // to know which defaults to start from
@@ -554,6 +591,7 @@ json AgentTools::createEntities(const json& args, std::string& summary) {
                 } else {
                     e = scene.addEmpty(host_.freeSpot(0.92f) + glm::vec3(0, 0.5f, 0));
                 }
+                place(e, item, true);
                 apply(scene, e, item, dir);
                 checkName(scene, e);
                 created.push_back(e);
@@ -582,9 +620,10 @@ json AgentTools::updateEntities(const json& args, std::string& summary) {
         for (size_t i = 0; i < items.size(); ++i) {
             try {
                 checkKeys(items[i], schema);
-                const json item = resolveTarget(items[i]);
+                json item = resolveTarget(items[i]);
                 if (!item.contains("entity")) throw std::runtime_error("\"entity\" is missing");
                 const entt::entity e = findEntity(item["entity"]);
+                place(e, item, false);
                 apply(scene, e, item, dir);
                 if (item.contains("name")) checkName(scene, e);
                 if (std::find(changed.begin(), changed.end(), e) == changed.end()) changed.push_back(e);
@@ -611,7 +650,8 @@ json AgentTools::deleteEntities(const json& args, std::string& summary) {
     json names = json::array();
     transaction(host_, [&](Scene& scene) {
         for (const entt::entity e : entities) {
-            names.push_back(scene.name(e));
+            if (!scene.registry().valid(e)) continue;  // went with its parent
+            for (const entt::entity x : scene.subtree(e)) names.push_back(scene.name(x));
             scene.remove(e);
         }
     });
@@ -628,8 +668,8 @@ json AgentTools::setCamera(const json& args, std::string& summary) {
     }
     Camera cam = host_.camera();
     if (args.contains("focus")) {
-        const Transform& e = host_.scene().transform(findEntity(args["focus"]));
-        cam.focus(e.position, std::max({e.scale.x, e.scale.y, e.scale.z}) * 0.75f);
+        const glm::vec4 sphere = host_.scene().bounds(findEntity(args["focus"]));
+        cam.focus(glm::vec3(sphere), sphere.w);
     }
     SceneJson::read(args, "target", cam.target);
     SceneJson::read(args, "distance", cam.distance, 0.2f, 200.0f);
@@ -657,14 +697,20 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
 
     host_.play();  // so that the handles below stay valid
     const Scene&                                     scene = host_.scene();
-    std::vector<std::pair<entt::entity, Transform>> before;
-    for (const entt::entity e : scene.entities()) before.emplace_back(e, scene.transform(e));
+    struct Before {
+        entt::entity   entity;
+        Transform      local;
+        WorldTransform world;
+    };
+    std::vector<Before> before;
+    for (const entt::entity e : scene.entities()) before.push_back({e, scene.transform(e), scene.world(e)});
     host_.step(seconds, input);
 
     json moved = json::array();
-    for (const auto& [e, from] : before) {
-        const Transform& to = scene.transform(e);
-        if (glm::distance(from.position, to.position) < 1e-3f && glm::distance(from.rotation, to.rotation) < 0.05f) continue;
+    for (const auto& [e, local, from] : before) {
+        const Transform& now = scene.transform(e);
+        if (glm::distance(local.position, now.position) < 1e-3f && glm::distance(local.rotation, now.rotation) < 0.05f) continue;
+        const Transform to = scene.world(e).asTransform();
         moved.push_back({{"id", scene.id(e)},
                          {"name", scene.name(e)},
                          {"from", SceneJson::toJson(from.position)},

@@ -16,7 +16,7 @@ using SceneJson::json;
 
 namespace {
 
-constexpr int kVersion = 3;
+constexpr int kVersion = 4;
 
 const char* const kBodies[] = {"static", "dynamic"};
 const char* const kLights[] = {"point", "spot", "directional"};
@@ -275,7 +275,11 @@ json upgradeV1(const json& old) {
 }  // namespace
 
 json SceneJson::toJson(const EntityData& e, const std::filesystem::path& dir) {
-    json j = {{"name", e.name}, {"position", toJson(e.transform.position)}, {"rotation", toJson(e.transform.rotation)}, {"scale", toJson(e.transform.scale)}};
+    json j = {{"name", e.name}};
+    if (e.parent) j["parent"] = e.parent;
+    j["position"] = toJson(e.transform.position);
+    j["rotation"] = toJson(e.transform.rotation);
+    j["scale"]    = toJson(e.transform.scale);
     Components::forEach([&]<typename C>() {
         if (const auto& c = e.get<C>()) j[kKey<C>] = ::toJson(*c, dir);
     });
@@ -290,7 +294,7 @@ void SceneJson::read(const json& j, EntityData& e, const std::filesystem::path& 
     read(j, "position", e.transform.position);
     read(j, "rotation", e.transform.rotation);
     read(j, "scale", e.transform.scale);
-    e.transform.scale = glm::max(e.transform.scale, glm::vec3(0.01f));
+    e.transform.scale = glm::max(e.transform.scale, glm::vec3(e.parent ? kMinChildScale : kMinScale));
     Context ctx{dir, warning};
     Components::forEach([&]<typename C>() {
         static_assert(kKey<C> != nullptr, "the component needs a key");
@@ -402,10 +406,11 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         loaded.entities.reserve(j.at("entities").size());
         for (const json& item : j.at("entities")) {
             EntityData e;
+            ::read(item, "id", e.id);
+            ::read(item, "parent", e.parent);
             json upgraded;
             if (version < 3) upgraded = upgradeV2(version < 2 ? upgradeV1(item) : item);
             SceneJson::read(version < 3 ? upgraded : item, e, file.parent_path(), warning);
-            ::read(item, "id", e.id);
             loaded.entities.push_back(std::move(e));
         }
 

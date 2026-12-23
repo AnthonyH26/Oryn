@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 // Compose/decompose through ImGuizmo so the inspector values and the gizmo agree exactly.
 glm::mat4 Transform::matrix() const {
@@ -28,6 +29,31 @@ glm::quat Transform::orientation() const {
 }
 
 glm::vec3 Transform::forward() const { return -glm::normalize(glm::vec3(matrix()[2])); }
+
+glm::mat4 WorldTransform::matrix() const {
+    glm::mat4 m = glm::mat4_cast(rotation);
+    for (int i = 0; i < 3; ++i) m[i] *= scale[i];
+    m[3] = glm::vec4(position, 1.0f);
+    return m;
+}
+
+WorldTransform WorldTransform::operator*(const WorldTransform& local) const {
+    return {position + rotation * (scale * local.position), glm::normalize(rotation * local.rotation), scale * local.scale};
+}
+
+WorldTransform WorldTransform::toLocal(const WorldTransform& world) const {
+    const glm::quat inverse = glm::conjugate(rotation);
+    return {inverse * (world.position - position) / scale, glm::normalize(inverse * world.rotation), world.scale / scale};
+}
+
+Transform WorldTransform::asTransform() const {
+    Transform t;
+    t.setFromMatrix(glm::mat4_cast(rotation));
+    for (int i = 0; i < 3; ++i) if (std::abs(t.rotation[i]) < 1e-4f) t.rotation[i] = 0.0f;  // rounding errors, shown as -0.0
+    t.position = position;
+    t.scale    = scale;
+    return t;
+}
 
 void GameCamera::setMode(Mode m) {
     static const glm::vec3 kOffsets[] = {{0, 0, 0}, {0, 4, 7}, {0, 0.4f, 0}, {0, 0.6f, 0}};

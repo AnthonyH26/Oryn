@@ -134,6 +134,51 @@ struct Caller {
 
 }  // namespace
 
+// Parents over the agent interface.
+static void testHierarchyTools() {
+    FakeHost   host;
+    AgentTools tools(host);
+    Caller     call{tools};
+    Scene&     scene = host.theScene;
+    auto       named = [&](const char* n) { for (const entt::entity e : scene.entities()) if (scene.name(e) == n) return e; return entt::entity{entt::null}; };
+    auto       at    = [&](const char* n, const glm::vec3& p) { return glm::distance(scene.world(named(n)).position, p) < 1e-3f; };
+    const json cube  = {{"shape", "Cube"}};
+
+    json r = call("create_entities", {{"entities", {{{"name", "Car"}, {"position", {10, 1, 0}}, {"rotation", {0, 90, 0}}, {"scale", {2, 2, 2}}},
+                                                    {{"name", "Wheel"}, {"mesh", cube}, {"parent", "Car"}, {"position", {1, 0, 0}}},
+                                                    {{"name", "Hub"}, {"mesh", cube}, {"parent", "Wheel"}},
+                                                    {{"name", "Roof"}, {"mesh", cube}, {"parent", "Car"}, {"space", "world"}, {"position", {10, 5, 0}}, {"scale", {1, 1, 1}}},
+                                                    {{"name", "Alone"}, {"mesh", cube}, {"position", {0, 0.5, 0}}}}}});
+    CHECK(!call.failed && at("Wheel", {10, 1, -2}) && at("Hub", {10, 1, -2}) && at("Roof", {10, 5, 0}));
+    CHECK(r["created"][1]["parent"] == r["created"][0]["id"] && r["created"][1]["world"]["position"][2] == -2.0 && !r["created"][0].contains("world"));
+    CHECK(scene.world(named("Roof")).scale.x == 1.0f && scene.transform(named("Roof")).scale.x == 0.5f);
+
+    // Attaching keeps the place; circles and nonsense are refused, and nothing changes.
+    call("update_entities", {{"updates", {{{"entity", "Alone"}, {"parent", "Car"}, {"before", "Wheel"}}}}});
+    CHECK(!call.failed && at("Alone", {0, 0.5f, 0}) && scene.entities()[1] == named("Alone"));
+    const SceneState before = scene.state();
+    for (const json& bad : {json{{"entity", "Car"}, {"parent", "Hub"}}, json{{"entity", "Car"}, {"parent", "Car"}}, json{{"entity", "Hub"}, {"parent", "Nobody"}},
+                            json{{"entity", "Hub"}, {"parent", nullptr}, {"before", "Wheel"}}, json{{"entity", "Hub"}, {"space", "sideways"}}}) {
+        call("update_entities", {{"updates", {bad}}});
+        CHECK(call.failed && scene.state() == before);
+    }
+    call("update_entities", {{"updates", {{{"entity", "Hub"}, {"space", "world"}, {"position", {1, 2, 3}}}, {{"entity", "Wheel"}, {"parent", nullptr}}}}});
+    CHECK(!call.failed && at("Wheel", {10, 1, -2}) && at("Hub", {1, 2, 3}) && scene.parent(named("Wheel")) == entt::null && scene.parent(named("Hub")) == named("Wheel"));
+    call("undo");
+    CHECK(scene.state() == before);
+
+    // Only what moves by itself is listed, in world coordinates.
+    call("update_entities", {{"updates", {{{"entity", "Car"}, {"rigidBody", {{"type", "dynamic"}}}, {"position", {10, 9, 0}}}}}});
+    r = call("step_simulation", {{"seconds", 0.5}});
+    CHECK(!call.failed && r["moved"].size() == 1 && r["moved"][0]["name"] == "Car");
+    call("control_play", {{"action", "stop"}});
+
+    r = call("delete_entities", {{"entities", {"Car", "Hub"}}});
+    CHECK(!call.failed && r["deleted"].size() == 5 && scene.entities().empty());
+    call("undo");
+    CHECK(scene.entities().size() == 5 && scene.parent(named("Hub")) == named("Wheel"));
+}
+
 // Models, textures and the asset folder over the agent interface.
 static void testAssetTools() {
     const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "asset_tools";
@@ -192,6 +237,7 @@ static void testAssetTools() {
 
 void testTools() {
     testAssetTools();
+    testHierarchyTools();
     FakeHost   host;
     AgentTools tools(host);
     Caller     call{tools};

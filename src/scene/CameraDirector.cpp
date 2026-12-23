@@ -19,7 +19,7 @@ glm::vec3 backwards(float yaw, float pitch) {
     return {std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw)};
 }
 
-void lookFrom(const Transform& t, float& yaw, float& pitch) {
+void lookFrom(const WorldTransform& t, float& yaw, float& pitch) {
     const glm::vec3 back = -t.forward();
     yaw   = std::atan2(back.x, back.z);
     pitch = std::clamp(std::asin(std::clamp(back.y, -1.0f, 1.0f)), glm::radians(-89.0f), glm::radians(89.0f));
@@ -44,13 +44,13 @@ entt::entity targetOf(const Scene& scene, entt::entity camera) {
 
 glm::vec3 pivotOf(const Scene& scene, entt::entity camera) {
     const entt::entity target = targetOf(scene, camera);
-    return scene.transform(target == entt::null ? camera : target).position;
+    return scene.world(target == entt::null ? camera : target).position;
 }
 
 CameraPose poseOf(const Scene& scene, entt::entity e, const glm::vec3& pivot, float yaw, float pitch) {
     const GameCamera& c = *scene.find<GameCamera>(e);
-    const Transform&  t = scene.transform(e);
-    CameraPose        p{t.position, t.orientation(), c.fov, c.nearPlane, std::max(c.farPlane, c.nearPlane + 0.1f)};
+    const WorldTransform t = scene.world(e);
+    CameraPose        p{t.position, t.rotation, c.fov, c.nearPlane, std::max(c.farPlane, c.nearPlane + 0.1f)};
     switch (c.mode) {
         case GameCamera::Mode::FirstPerson:
             p.position = pivot + c.offset;
@@ -132,7 +132,7 @@ void CameraDirector::update(const Scene& scene, float dt, Camera& camera) {
             active_      = 0;
         }
         if (const entt::entity player = firstPlayer(scene); player != entt::null) {
-            camera.target = glm::mix(camera.target, scene.transform(player).position, 1.0f - std::exp(-10.0f * dt));
+            camera.target = glm::mix(camera.target, scene.world(player).position, 1.0f - std::exp(-10.0f * dt));
         }
         return;
     }
@@ -148,7 +148,7 @@ void CameraDirector::update(const Scene& scene, float dt, Camera& camera) {
         pivot_   = pivotOf(scene, e);
         if (std::find(entered_.begin(), entered_.end(), want) == entered_.end()) {
             entered_.push_back(want);
-            if (mouseLook(scene, want)) lookFrom(scene.transform(e), camera.yaw, camera.pitch);
+            if (mouseLook(scene, want)) lookFrom(scene.world(e), camera.yaw, camera.pitch);
         }
     }
     // Eyes are fixed to the head; other cameras trail a little, which hides small bumps.
@@ -182,6 +182,6 @@ entt::entity CameraDirector::hidden(const Scene& scene, EntityId camera) {
 
 CameraPose CameraDirector::preview(const Scene& scene, entt::entity camera) {
     float yaw = 0.0f, pitch = 0.0f;
-    lookFrom(scene.transform(camera), yaw, pitch);
+    lookFrom(scene.world(camera), yaw, pitch);
     return poseOf(scene, camera, pivotOf(scene, camera), yaw, pitch);
 }

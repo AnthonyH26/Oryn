@@ -17,7 +17,7 @@
 #include <string>
 #include <tuple>
 
-// Every entity has a name and a transform.
+// Every entity has a name and a transform, which is relative to its parent if it has one; see WorldTransform.
 struct Transform {
     glm::vec3 position{0.0f};
     glm::vec3 rotation{0.0f};  // Euler angles in degrees (same convention as ImGuizmo)
@@ -30,6 +30,30 @@ struct Transform {
 
     bool operator==(const Transform&) const = default;
 };
+
+// Where an entity is in the world. Positions, rotations and scales are combined separately, so that a rotated child of
+// an unevenly scaled parent is not skewed: its scale is along its own axes.
+struct WorldTransform {
+    glm::vec3 position{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 scale{1.0f};
+
+    WorldTransform() = default;
+    WorldTransform(const glm::vec3& p, const glm::quat& r, const glm::vec3& s) : position(p), rotation(r), scale(s) {}
+    WorldTransform(const Transform& t) : position(t.position), rotation(t.orientation()), scale(t.scale) {}
+
+    glm::mat4 matrix() const;
+    glm::vec3 forward() const { return rotation * glm::vec3(0.0f, 0.0f, -1.0f); }
+
+    // Combine them from the top of the hierarchy down: (a * b) * c is not a * (b * c) if scales are uneven.
+    // From a child of this to the world and back. `world` = *this * local
+    WorldTransform operator*(const WorldTransform& local) const;
+    WorldTransform toLocal(const WorldTransform& world) const;
+    Transform      asTransform() const;  // with Euler angles
+};
+
+// Smallest scale along an axis. Children may need a lower one to have a sensible size beneath a large parent.
+constexpr float kMinScale = 0.01f, kMinChildScale = 1e-5f;
 
 // What the entity looks like: a primitive, or an imported model. Without a Surface it is drawn with the
 // materials of the model, or in plain grey.
@@ -148,6 +172,7 @@ using EntityId = uint32_t;
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {
     EntityId              id = 0;  // 0 = assigned when added to a scene
+    EntityId              parent = 0;  // 0 = none; comes before its children in a scene
     std::string           name;
     Transform             transform;
     Components::Optionals components;

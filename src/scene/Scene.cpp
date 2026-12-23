@@ -3,8 +3,10 @@
 #include "render/MeshLibrary.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <string_view>
 #include <unordered_map>
 
 namespace {
@@ -26,33 +28,126 @@ entt::entity Scene::findById(EntityId id) const {
     return it == byId_.end() ? entt::entity{entt::null} : it->second;
 }
 
-// "Cube 1", "Cube 2", ...: the lowest number not used yet.
-std::string Scene::uniqueName(const std::string& base) const {
-    std::vector<bool> used(order_.size() + 2);  // one of these numbers must be free
+size_t Scene::indexOf(entt::entity e) const { return static_cast<size_t>(std::find(order_.begin(), order_.end(), e) - order_.begin()); }
+
+// "Cube 1", "Cube 2", ...: for each the lowest number not used yet.
+std::vector<std::string> Scene::uniqueNames(const std::vector<std::string>& bases) const {
+    struct Numbers {
+        std::vector<bool> used;
+        size_t            next = 1;
+    };
+    std::unordered_map<std::string_view, Numbers> numbers;
+    for (const std::string& base : bases) numbers[base].used.resize(order_.size() + bases.size() + 2);  // some of these must be free
     for (const entt::entity e : order_) {
-        const std::string& other = name(e);
-        if (other.size() <= base.size() + 1 || other[base.size()] != ' ' || other[base.size() + 1] == '0' || other.compare(0, base.size(), base) != 0) continue;
+        const std::string_view other = name(e);
+        const size_t           space = other.rfind(' ');
+        if (space == std::string_view::npos || space + 1 == other.size() || other[space + 1] == '0') continue;
         size_t      number = 0;
         const char* end    = other.data() + other.size();
-        const auto  result = std::from_chars(other.data() + base.size() + 1, end, number);
-        if (result.ec == std::errc() && result.ptr == end && number < used.size()) used[number] = true;
+        const auto  result = std::from_chars(other.data() + space + 1, end, number);
+        if (result.ec != std::errc() || result.ptr != end) continue;
+        const auto it = numbers.find(other.substr(0, space));
+        if (it != numbers.end() && number < it->second.used.size()) it->second.used[number] = true;
     }
-    size_t n = 1;
-    while (used[n]) ++n;
-    return base + " " + std::to_string(n);
+    std::vector<std::string> names;
+    for (const std::string& base : bases) {
+        Numbers& n = numbers[base];
+        while (n.used[n.next]) ++n.next;
+        names.push_back(base + " " + std::to_string(n.next++));
+    }
+    return names;
 }
 
-entt::entity Scene::insert(EntityData data, size_t at) {
+entt::entity Scene::create(EntityData data) {
     const entt::entity e = registry_.create();
     if (data.id == 0) data.id = nextId_;
     nextId_ = std::max(nextId_, data.id + 1);
-    registry_.emplace<Identity>(e, data.id);
+    Identity& identity = registry_.emplace<Identity>(e, data.id);
+    if (data.parent) identity.parent = findById(data.parent);
+    if (identity.parent != entt::null) identity.depth = depth(identity.parent) + 1;
     byId_[data.id] = e;
     registry_.emplace<Transform>(e);
     setData(e, data);
-    order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(at), e);
     selected = e;
+    ++structure_;
     return e;
+}
+
+entt::entity Scene::append(EntityData data) {
+    const entt::entity e = create(std::move(data));
+    order_.push_back(e);
+    return e;
+}
+
+std::span<const entt::entity> Scene::subtree(entt::entity e) const {
+    const size_t first = indexOf(e);
+    if (first == order_.size()) return {};
+    size_t    end = first + 1;
+    const int top = depth(e);
+    while (end < order_.size() && depth(order_[end]) > top) ++end;
+    return {order_.data() + first, end - first};
+}
+
+bool Scene::isWithin(entt::entity e, entt::entity ancestor) const {
+    while (e != entt::null && e != ancestor) e = parent(e);
+    return e != entt::null;
+}
+
+WorldTransform Scene::world(entt::entity e) const {
+    // From the top down: with uneven scales, combining them in another order gives something else.
+    std::array<entt::entity, 32> chain;
+    size_t                       n = 0;
+    for (; e != entt::null && n < chain.size(); e = parent(e)) chain[n++] = e;
+    WorldTransform w = e == entt::null ? WorldTransform(transform(chain[--n])) : world(e);
+    while (n > 0) w = w * transform(chain[--n]);
+    return w;
+}
+
+void Scene::setWorld(entt::entity e, const WorldTransform& world) {
+    const entt::entity p = parent(e);
+    Transform&         t = transform(e);
+    t       = (p == entt::null ? world : this->world(p).toLocal(world)).asTransform();
+    t.scale = glm::max(t.scale, glm::vec3(p == entt::null ? kMinScale : kMinChildScale));
+}
+
+bool Scene::setParent(entt::entity e, entt::entity parent, entt::entity before, bool keepWorld) {
+    if (e == entt::null || before == e || isWithin(parent, e)) return false;
+    if (before != entt::null && this->parent(before) != parent) return false;
+    const WorldTransform was    = world(e);
+    const bool           moves  = parent != this->parent(e);
+    const auto           all    = subtree(e);
+    const auto           begin  = order_.begin();
+    const auto           first  = begin + (all.data() - order_.data()), last = first + static_cast<std::ptrdiff_t>(all.size());
+    auto                 target = order_.end();
+    if (before != entt::null) target = begin + static_cast<std::ptrdiff_t>(indexOf(before));
+    else if (parent != entt::null) {
+        const auto family = subtree(parent);
+        target            = begin + (family.data() - order_.data()) + static_cast<std::ptrdiff_t>(family.size());
+    }
+    const int deeper = (parent == entt::null ? 0 : depth(parent) + 1) - depth(e);
+    for (const entt::entity x : all) registry_.get<Identity>(x).depth += deeper;
+    if (target > last) std::rotate(first, last, target);
+    else if (target < first) std::rotate(target, first, last);
+    registry_.get<Identity>(e).parent = parent;
+    if (moves && keepWorld) setWorld(e, was);
+    ++structure_;
+    return true;
+}
+
+glm::vec4 Scene::bounds(entt::entity e) const {
+    auto sphere = [&](entt::entity x) {
+        const WorldTransform w = world(x);
+        return glm::vec4(w.position, std::max({w.scale.x, w.scale.y, w.scale.z}) * 0.75f);
+    };
+    const auto all = subtree(e);
+    if (all.size() < 2) return sphere(e);
+    glm::vec3 low(1e30f), high(-1e30f);
+    for (const entt::entity x : all) {
+        const glm::vec4 s = sphere(x);
+        low  = glm::min(low, glm::vec3(s) - s.w);
+        high = glm::max(high, glm::vec3(s) + s.w);
+    }
+    return glm::vec4((low + high) * 0.5f, glm::length(high - low) * 0.5f);
 }
 
 entt::entity Scene::add(PrimitiveType type, const glm::vec3& position) {
@@ -126,26 +221,55 @@ entt::entity Scene::addEmpty(const glm::vec3& position) {
 }
 
 entt::entity Scene::duplicate(entt::entity e) {
-    const auto it = std::find(order_.begin(), order_.end(), e);
-    if (it == order_.end()) return entt::null;
-    EntityData copy = data(e);
-    copy.id         = 0;
-    // Strip a trailing number so that "Cube 1" becomes "Cube 2", not "Cube 1 1".
-    std::string  base = copy.name;
-    const size_t end  = base.find_last_not_of("0123456789");
-    if (end != std::string::npos && end > 0 && end + 1 < base.size() && base[end] == ' ') base.resize(end);
-    copy.name = uniqueName(base);
-    copy.transform.position.x += 1.0f;
-    return insert(std::move(copy), static_cast<size_t>(it - order_.begin()) + 1);
+    const auto all = subtree(e);
+    if (all.empty()) return entt::null;
+    const size_t                           end = indexOf(e) + all.size();
+    std::vector<EntityData>                copies;
+    std::vector<std::string>               names;
+    std::unordered_map<EntityId, EntityId> fresh;
+    for (const entt::entity x : all) {
+        EntityData& copy = copies.emplace_back(data(x));
+        // Strip a trailing number so that "Cube 1" becomes "Cube 2", not "Cube 1 1".
+        std::string  base = copy.name;
+        const size_t last = base.find_last_not_of("0123456789");
+        if (last != std::string::npos && last > 0 && last + 1 < base.size() && base[last] == ' ') base.resize(last);
+        names.push_back(std::move(base));
+        fresh.emplace(copy.id, nextId_);
+        copy.id = nextId_++;
+    }
+    names = uniqueNames(names);
+    std::vector<entt::entity> made;
+    for (size_t i = 0; i < copies.size(); ++i) {
+        EntityData& copy = copies[i];
+        copy.name        = names[i];
+        // References within the copy lead to the copies.
+        if (const auto it = fresh.find(copy.parent); it != fresh.end()) copy.parent = it->second;
+        if (auto& camera = copy.get<GameCamera>()) {
+            if (const auto it = fresh.find(camera->target); it != fresh.end()) camera->target = it->second;
+        }
+        if (i == 0) {  // beside the original
+            const entt::entity   p     = parent(e);
+            const WorldTransform frame = p == entt::null ? WorldTransform() : world(p);
+            copy.transform.position += glm::conjugate(frame.rotation) * glm::vec3(1.0f, 0.0f, 0.0f) / frame.scale;
+        }
+        made.push_back(create(std::move(copy)));
+    }
+    order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(end), made.begin(), made.end());
+    selected = made[0];
+    return made[0];
 }
 
 void Scene::remove(entt::entity e) {
-    const auto it = std::find(order_.begin(), order_.end(), e);
-    if (it == order_.end()) return;
-    order_.erase(it);
-    byId_.erase(id(e));
-    registry_.destroy(e);
-    if (selected == e) selected = entt::null;
+    const auto all = subtree(e);
+    if (all.empty()) return;
+    const auto first = order_.begin() + (all.data() - order_.data());
+    for (const entt::entity x : all) {
+        if (selected == x) selected = entt::null;
+        byId_.erase(id(x));
+        registry_.destroy(x);
+    }
+    order_.erase(first, first + static_cast<std::ptrdiff_t>(all.size()));
+    ++structure_;
 }
 
 void Scene::clear() {
@@ -154,7 +278,8 @@ void Scene::clear() {
 }
 
 EntityData Scene::data(entt::entity e) const {
-    EntityData d{id(e), name(e), transform(e), {}};
+    const entt::entity p = parent(e);
+    EntityData         d{id(e), p == entt::null ? 0 : id(p), name(e), transform(e), {}};
     Components::forEach([&]<typename C>() {
         if (const C* c = find<C>(e)) d.get<C>() = *c;
     });
@@ -188,7 +313,7 @@ bool Scene::matches(const SceneState& state) const {
 
 bool Scene::matches(entt::entity e, const EntityData& d) const {
     const Identity& identity = registry_.get<Identity>(e);
-    bool            same     = identity.id == d.id && transform(e) == d.transform && identity.name == d.name;
+    bool            same     = identity.id == d.id && (identity.parent == entt::null ? 0 : id(identity.parent)) == d.parent && transform(e) == d.transform && identity.name == d.name;
     Components::forEach([&]<typename C>() {
         if (!same) return;
         const C*    live  = find<C>(e);
@@ -199,19 +324,54 @@ bool Scene::matches(entt::entity e, const EntityData& d) const {
 }
 
 void Scene::load(SceneState state) {
+    std::vector<EntityData>&               in = state.entities;
     std::unordered_map<EntityId, EntityId> fresh;
-    for (EntityData& d : state.entities) {
+    std::unordered_map<EntityId, size_t>   indexOfId;
+    for (size_t i = 0; i < in.size(); ++i) {
         const EntityId id = nextId_++;
-        if (d.id) fresh.emplace(d.id, id);
-        d.id = id;
+        if (in[i].id && fresh.emplace(in[i].id, id).second) indexOfId.emplace(in[i].id, i);
+        in[i].id = id;
     }
-    for (EntityData& d : state.entities) {
-        auto& camera = d.get<GameCamera>();
-        if (!camera || !camera->target) continue;
-        const auto it  = fresh.find(camera->target);
-        camera->target = it == fresh.end() ? 0 : it->second;
+    std::vector<std::vector<size_t>> children(in.size());
+    std::vector<size_t>              roots;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (auto& camera = in[i].get<GameCamera>(); camera && camera->target) {
+            const auto it  = fresh.find(camera->target);
+            camera->target = it == fresh.end() ? 0 : it->second;
+        }
+        const auto it = in[i].parent ? indexOfId.find(in[i].parent) : indexOfId.end();
+        if (it == indexOfId.end()) {
+            in[i].parent = 0;
+            roots.push_back(i);
+        } else {
+            in[i].parent = in[it->second].id;
+            children[it->second].push_back(i);
+        }
     }
-    setState(state, 0);
+    // Files may have been edited by hand: put children after their parents, and cut parents that go round in circles.
+    SceneState          sorted;
+    std::vector<bool>   done(in.size());
+    std::vector<size_t> stack;
+    sorted.environment = state.environment;
+    sorted.entities.reserve(in.size());
+    auto add = [&](size_t root) {
+        stack.push_back(root);
+        while (!stack.empty()) {
+            const size_t i = stack.back();
+            stack.pop_back();
+            if (done[i]) continue;
+            done[i] = true;
+            sorted.entities.push_back(std::move(in[i]));
+            for (size_t k = children[i].size(); k-- > 0;) stack.push_back(children[i][k]);
+        }
+    };
+    for (const size_t i : roots) add(i);
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (done[i]) continue;
+        in[i].parent = 0;
+        add(i);
+    }
+    setState(sorted, 0);
 }
 
 void Scene::setState(const SceneState& state, EntityId selection) {
@@ -219,6 +379,7 @@ void Scene::setState(const SceneState& state, EntityId selection) {
 }
 
 void Scene::rebuild(const Environment& env, size_t count, const std::function<const EntityData&(size_t)>& entity, EntityId selection) {
+    ++structure_;
     registry_.clear();
     order_.clear();
     byId_.clear();

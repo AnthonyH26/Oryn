@@ -22,6 +22,7 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
@@ -34,6 +35,7 @@
 #include <map>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -134,6 +136,18 @@ struct Pose {
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
 };
 
+// The entity whose moving body `e` belongs to; null if it does not move. Everything beneath a moving body is part of
+// that body, except for players, which always have their own.
+entt::entity moverOf(const Scene& scene, entt::entity e) {
+    entt::entity mover = entt::null;
+    for (; e != entt::null; e = scene.parent(e)) {
+        if (scene.has<PlayerController>(e)) return e;
+        const RigidBody* body = scene.find<RigidBody>(e);
+        if (body && body->type == RigidBody::Type::Dynamic) mover = e;
+    }
+    return mover;
+}
+
 }  // namespace
 
 struct PhysicsWorld::Impl {
@@ -142,6 +156,9 @@ struct PhysicsWorld::Impl {
         JPH::BodyID  id;
         Pose         previous, current;
         bool         moved = false;  // since the transform was last written
+
+        bool           child = false, carried = false;  // has a parent; which moves
+        WorldTransform parent;                          // unless carried
     };
     struct Player {
         entt::entity entity;
@@ -229,7 +246,13 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
         bool                 moving = false;
         JPH::Ref<JPH::Shape> shape;
     };
-    auto isMoving = [&](entt::entity e, const RigidBody* body) { return scene.has<PlayerController>(e) || body->type == RigidBody::Type::Dynamic; };
+    struct Item {
+        entt::entity   entity, mover;
+        WorldTransform world;
+        size_t         shape;
+    };
+    std::vector<Item>                                     items;  // in scene order, so that every run of a scene gives the same result
+    std::unordered_map<entt::entity, std::vector<size_t>> parts;  // items that belong to the body of another entity
     auto keyOf    = [](const MeshRenderer* mesh, const glm::vec3& scale, bool moving) {
         return ShapeKey{mesh ? mesh->modelId : -1, mesh ? static_cast<int>(mesh->shape) : -1, moving, scale.x, scale.y, scale.z};
     };
@@ -238,28 +261,45 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
     for (const entt::entity e : scene.entities()) {
         const RigidBody* body = scene.find<RigidBody>(e);
         if (!body && !scene.has<PlayerController>(e)) continue;
-        const MeshRenderer* mesh   = scene.find<MeshRenderer>(e);
-        const bool          moving = isMoving(e, body);
-        const glm::vec3     scale  = scene.transform(e).scale;
-        if (shapeIndex.try_emplace(keyOf(mesh, scale, moving), shapes.size()).second) shapes.push_back({mesh, scale, moving, nullptr});
+        const MeshRenderer*  mesh   = scene.find<MeshRenderer>(e);
+        const entt::entity   mover  = moverOf(scene, e);
+        const bool           moving = mover != entt::null;
+        const WorldTransform world  = scene.world(e);
+        const auto [it, isNew]      = shapeIndex.try_emplace(keyOf(mesh, world.scale, moving), shapes.size());
+        if (isNew) shapes.push_back({mesh, world.scale, moving, nullptr});
+        if (moving && mover != e) parts[mover].push_back(items.size());
+        items.push_back({e, mover, world, it->second});
     }
     jobs::parallelFor(shapes.size(), 1, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) shapes[i].shape = makeShape(shapes[i].mesh, shapes[i].scale, shapes[i].moving);
     });
 
-    // In scene order rather than through a view, so that every run of the same scene gives the same result.
     std::vector<JPH::BodyID> added[2];  // static, moving
-    for (const entt::entity e : scene.entities()) {
+    for (const Item& item : items) {
+        const entt::entity e = item.entity;
+        if (item.mover != entt::null && item.mover != e) continue;  // part of another body
         const RigidBody* component = scene.find<RigidBody>(e);
         const bool       player    = scene.has<PlayerController>(e);
-        if (!component && !player) continue;
         const RigidBody  body      = component ? *component : RigidBody{};
-        const Transform& transform = scene.transform(e);
-        const bool       moving    = player || body.type == RigidBody::Type::Dynamic;
+        const bool       moving    = item.mover == e;
+        const Pose       pose{item.world.position, item.world.rotation};
 
-        const Pose pose{transform.position, transform.orientation()};
+        JPH::Ref<JPH::Shape> shape = shapes[item.shape].shape;
+        float                mass  = body.mass;
+        if (const auto attached = parts.find(e); attached != parts.end()) {
+            const WorldTransform          frame(pose.position, pose.rotation, glm::vec3(1.0f));
+            JPH::StaticCompoundShapeSettings compound;
+            compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), shape);
+            for (const size_t i : attached->second) {
+                const WorldTransform at = frame.toLocal(items[i].world);
+                compound.AddShape(toJolt(at.position), JPH::Quat(at.rotation.x, at.rotation.y, at.rotation.z, at.rotation.w), shapes[items[i].shape].shape);
+                const RigidBody* part = scene.find<RigidBody>(items[i].entity);
+                if (part->type == RigidBody::Type::Dynamic) mass += part->mass;
+            }
+            if (auto result = compound.Create(); result.IsValid()) shape = result.Get();
+        }
 
-        JPH::BodyCreationSettings s(shapes[shapeIndex.at(keyOf(scene.find<MeshRenderer>(e), transform.scale, moving))].shape, JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
+        JPH::BodyCreationSettings s(shape, JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
                                     JPH::Quat(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w),
                                     moving ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
                                     moving ? kMovingLayer : kStaticLayer);
@@ -267,7 +307,7 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
         s.mRestitution = player ? 0.0f : body.bounciness;
         if (moving) {
             s.mOverrideMassProperties       = JPH::EOverrideMassProperties::CalculateInertia;
-            s.mMassPropertiesOverride.mMass = std::max(body.mass, 0.01f);
+            s.mMassPropertiesOverride.mMass = std::max(mass, 0.01f);
             s.mMotionQuality                = JPH::EMotionQuality::LinearCast;  // no tunnelling at high speed
         }
         if (player) {
@@ -279,7 +319,12 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
         added[moving].push_back(created->GetID());
         if (!moving) continue;
         if (player) w.players.push_back({e, w.moving.size()});
-        w.moving.push_back({e, created->GetID(), pose, pose});
+        Impl::Body& b = w.moving.emplace_back(Impl::Body{e, created->GetID(), pose, pose});
+        if (const entt::entity parent = scene.parent(e); parent != entt::null) {
+            b.child   = true;
+            b.carried = moverOf(scene, parent) != entt::null;
+            b.parent  = scene.world(parent);
+        }
     }
     for (const bool moving : {false, true}) {  // together, which is much faster than one by one
         std::vector<JPH::BodyID> ids = added[moving];  // gets reordered
@@ -324,18 +369,28 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
 
     // Blend the last two steps so motion is smooth at any frame rate.
     const float t = w.accumulator / kStep;
-    jobs::parallelFor(w.moving.size(), 256, [&](size_t begin, size_t end) {
-        for (size_t i = begin; i < end; ++i) {
-        Impl::Body& b = w.moving[i];
-        if (!b.moved) continue;  // asleep
+    auto write = [&](Impl::Body& b) {
         b.moved = b.previous.position != b.current.position || b.previous.rotation != b.current.rotation;
         Transform&      transform = scene.transform(b.entity);
         const glm::vec3 scale     = transform.scale;
-        const glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::mix(b.previous.position, b.current.position, t)) *
-                            glm::mat4_cast(glm::slerp(b.previous.rotation, b.current.rotation, t)) *
-                            glm::scale(glm::mat4(1.0f), scale);
+        glm::vec3       position  = glm::mix(b.previous.position, b.current.position, t);
+        glm::quat       rotation  = glm::slerp(b.previous.rotation, b.current.rotation, t);
+        if (b.child) {
+            const WorldTransform parent = b.carried ? scene.world(scene.parent(b.entity)) : b.parent;
+            const WorldTransform local  = parent.toLocal({position, rotation, glm::vec3(1.0f)});
+            position = local.position;
+            rotation = local.rotation;
+        }
+        const glm::mat4 m = glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale);
         transform.setFromMatrix(m);
         transform.scale = scale;  // avoid drift from the decomposition
+    };
+    jobs::parallelFor(w.moving.size(), 256, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            Impl::Body& b = w.moving[i];
+            if (b.moved && !b.carried) write(b);  // else asleep
         }
     });
+    // Those beneath other moving bodies come after them, and change even when they stand still.
+    for (Impl::Body& b : w.moving) if (b.carried) write(b);
 }

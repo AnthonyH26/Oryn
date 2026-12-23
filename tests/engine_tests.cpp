@@ -9,6 +9,7 @@
 #include "scene/History.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
+#include "scene/WorldTransforms.h"
 
 #include <atomic>
 #include <cmath>
@@ -244,6 +245,134 @@ void testEcs() {
     CHECK(scene.duplicate(entt::null) == entt::null);
     scene.remove(entt::null);
     CHECK(scene.entities().size() == 1);
+}
+
+void testHierarchy() {
+    auto near3 = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
+    using Order = std::vector<entt::entity>;
+    Scene              scene;
+    const entt::entity a = scene.addEmpty({1, 2, 3}), b = scene.add(PrimitiveType::Cube, {4, 0, 0}), c = scene.add(PrimitiveType::Cube, {0, 0, 5}), d = scene.addEmpty({9, 9, 9});
+    auto same = [&](entt::entity e, const WorldTransform& w) {
+        const WorldTransform now = scene.world(e);
+        return near3(now.position, w.position) && near3(now.scale, w.scale) && std::abs(glm::dot(now.rotation, w.rotation)) > 0.99999f;
+    };
+    scene.transform(a).rotation = {0, 90, 0};
+    scene.transform(a).scale    = {2, 3, 4};
+    scene.transform(b).rotation = {20, 30, 40};
+
+    // Reparenting keeps the place in the world, also below a turned and unevenly scaled parent; the order follows.
+    const WorldTransform wasB = scene.world(b), wasC = scene.world(c);
+    CHECK(scene.setParent(b, a) && scene.setParent(c, b) && same(b, wasB) && same(c, wasC));
+    CHECK(scene.entities() == Order({a, b, c, d}) && scene.depth(c) == 2 && scene.parent(c) == b && scene.subtree(a).size() == 3);
+    // Never beneath itself, nor in front of someone else's child.
+    CHECK(!scene.setParent(a, c) && !scene.setParent(a, a) && !scene.setParent(d, a, c) && !scene.setParent(entt::null, a));
+    // Children follow in position, rotation and scale.
+    scene.transform(b) = {{1, 0, 0}, {0, 0, 0}, {1, 1, 1}};
+    CHECK(near3(scene.world(b).position, {1, 2, 1}) && near3(scene.world(b).scale, {2, 3, 4}));
+    scene.transform(a).position.y = 12.0f;
+    CHECK(near3(scene.world(b).position, {1, 12, 1}));
+    CHECK(glm::length(glm::vec3(scene.world(b).matrix() * glm::vec4(0, 0, 0, 1)) - scene.world(b).position) < 1e-4f);
+    scene.setWorld(c, {{7, 7, 7}, glm::quat(1, 0, 0, 0), {0.02f, 1, 1}});
+    CHECK(same(c, {{7, 7, 7}, glm::quat(1, 0, 0, 0), {0.02f, 1, 1}}));
+
+    // The transforms for the renderer are the same.
+    WorldTransforms all;
+    auto            agrees = [&] {
+        all.update(scene);
+        return std::all_of(scene.entities().begin(), scene.entities().end(), [&](entt::entity e) { return same(e, all[e]); });
+    };
+    CHECK(agrees());
+    // Moving whole branches, in both directions and to a place among siblings.
+    CHECK(scene.setParent(b, entt::null, a) && scene.entities() == Order({b, c, a, d}) && scene.depth(c) == 1 && agrees());
+    CHECK(scene.setParent(b, d) && scene.entities() == Order({a, d, b, c}) && scene.depth(c) == 2 && agrees());
+    CHECK(scene.setParent(a, d, b) && scene.entities() == Order({d, a, b, c}) && scene.setParent(a, d) && scene.entities() == Order({d, b, c, a}));
+    CHECK(agrees());
+
+    // Undo, snapshots and comparisons know the parents.
+    History history;
+    history.reset(scene);
+    const SceneState state = scene.state();
+    const EntityId   idB = scene.id(b), idC = scene.id(c), idD = scene.id(d);
+    scene.setParent(b, entt::null);
+    CHECK(!scene.matches(state));
+    history.commit(scene);
+    history.undo(scene);
+    CHECK(scene.matches(state) && scene.parent(scene.findById(idB)) == scene.findById(idD) && agrees());
+    history.redo(scene);
+    CHECK(scene.parent(scene.findById(idB)) == entt::null && scene.parent(scene.findById(idC)) == scene.findById(idB));
+    history.undo(scene);
+
+    // A copy has its own children, with unique names, and what refers to something in it is copied, too.
+    scene.registry().emplace<GameCamera>(scene.findById(idB)).target = idC;
+    const size_t       before = scene.entities().size();
+    const auto         from   = scene.world(scene.findById(idB)).position;
+    const entt::entity copy   = scene.duplicate(scene.findById(idB));
+    CHECK(scene.entities().size() == before + 2 && scene.parent(copy) == scene.findById(idD) && scene.selected == copy && scene.subtree(copy).size() == 2);
+    CHECK(near3(scene.world(copy).position, from + glm::vec3(1, 0, 0)) && scene.find<GameCamera>(copy)->target == scene.id(scene.subtree(copy)[1]));
+    CHECK(scene.name(scene.subtree(copy)[1]) != scene.name(copy) && scene.name(scene.subtree(copy)[1]) != scene.name(scene.findById(idC)) && agrees());
+
+    // Removing includes the children, and the selection.
+    scene.selected = scene.findById(idC);
+    scene.remove(scene.findById(idD));
+    CHECK(scene.entities().empty() && scene.selected == entt::null && scene.findById(idC) == entt::null);
+
+    // Files: parents after their children, unknown parents and circles.
+    SceneState odd;
+    for (const auto& [id, parent] : {std::pair<EntityId, EntityId>{5, 9}, {9, 0}, {6, 5}, {7, 77}, {20, 21}, {21, 20}, {30, 30}}) {
+        EntityData& e = odd.entities.emplace_back();
+        e.id = id, e.parent = parent, e.name = std::to_string(id), e.transform.position = {1, 0, 0};
+    }
+    scene.load(odd);
+    auto named = [&](const char* n) { for (const entt::entity e : scene.entities()) if (scene.name(e) == n) return e; return entt::entity{entt::null}; };
+    CHECK(scene.entities().size() == 7 && scene.parent(named("6")) == named("5") && scene.parent(named("5")) == named("9") && near3(scene.world(named("6")).position, {3, 0, 0}));
+    CHECK(scene.parent(named("7")) == entt::null && scene.parent(named("20")) == entt::null && scene.parent(named("21")) == named("20") && scene.parent(named("30")) == entt::null);
+    CHECK(agrees());
+
+    // Saving and loading, with a child so small beneath a large parent that its own scale is tiny.
+    const auto  path = MeshLibrary::toUtf8(tempDir("hierarchy") / "h.scene");
+    std::string message;
+    Camera      camera;
+    scene.transform(named("9")).scale = glm::vec3(900.0f);
+    scene.setWorld(named("5"), {{1, 2, 3}, glm::quat(1, 0, 0, 0), glm::vec3(0.5f)});
+    SceneState loaded;
+    CHECK(saveScene(path, scene.state(), camera, message) && loadScene(path, loaded, camera, message));
+    const auto place = scene.world(named("6"));
+    scene.load(loaded);
+    CHECK(near3(scene.world(named("6")).position, place.position) && near3(scene.world(named("5")).scale, glm::vec3(0.5f)) && scene.depth(named("6")) == 2);
+
+    // A long chain with uneven scales.
+    Scene        chain;
+    entt::entity end = chain.addEmpty({0, 0, 0});
+    for (int i = 0; i < 100; ++i) {
+        const entt::entity next = chain.addEmpty({0, 0, 0});
+        chain.setParent(next, end, entt::null, false);
+        chain.transform(next) = {{0.1f, 0.2f, 0}, {5, 10, 15}, i % 2 ? glm::vec3(1.25f, 0.8f, 1) : glm::vec3(0.8f, 1.25f, 1)};
+        end                   = next;
+    }
+    WorldTransforms ofChain;
+    ofChain.update(chain);
+    CHECK(chain.depth(end) == 100 && glm::distance(ofChain[end].position, chain.world(end).position) < 1e-3f);
+
+    // Random moves keep the order and the depths right.
+    Scene    big;
+    uint32_t seed = 7;
+    auto     random = [&](size_t n) { seed = seed * 1664525u + 1013904223u; return static_cast<size_t>(seed >> 8) % n; };
+    for (int i = 0; i < 300; ++i) big.addEmpty({float(i), 0, 0});
+    bool right = true;
+    for (int i = 0; i < 3000; ++i) {
+        const entt::entity e = big.entities()[random(300)], p = random(5) ? big.entities()[random(300)] : entt::entity{entt::null};
+        const bool         loop  = big.isWithin(p, e);
+        entt::entity       front = entt::null;
+        if (const entt::entity x = big.entities()[random(300)]; x != e && big.parent(x) == p) front = x;
+        right &= big.setParent(e, p, front, false) != loop;
+        Order open;  // the ancestors of the current one
+        for (const entt::entity x : big.entities()) {
+            while (!open.empty() && open.back() != big.parent(x)) open.pop_back();
+            right &= (open.empty() ? entt::entity{entt::null} : open.back()) == big.parent(x) && big.depth(x) == static_cast<int>(open.size());
+            open.push_back(x);
+        }
+    }
+    CHECK(right);
 }
 
 void testCameras() {
@@ -506,6 +635,34 @@ void testPhysics() {
         simulate(scene, 3.0f);
         CHECK(std::abs(y(scene, sheet)) < 0.05f);
     }
+    {  // Bodies beneath a moving one are part of it; those beneath something that doesn't move are on their own.
+        Scene              scene;
+        const entt::entity group = scene.addEmpty({10, 1, 0}), table = scene.add(PrimitiveType::Cube, {0, 4, 0}), leg = scene.add(PrimitiveType::Cube, {0, 2.5f, 0});
+        const entt::entity ghost = scene.addLight({0, 6, 0}), loose = scene.add(PrimitiveType::Cube, {10, 5, 0});
+        scene.transform(group).rotation = {0, 90, 0};
+        scene.transform(group).scale    = {2, 2, 2};
+        scene.transform(table).scale    = {4, 1, 4};
+        scene.transform(leg).scale      = {3, 2, 3};
+        scene.find<RigidBody>(leg)->type = RigidBody::Type::Static;  // makes no difference
+        scene.setParent(leg, table);
+        scene.setParent(ghost, table);
+        scene.setParent(loose, group);
+        const Transform legWas = scene.transform(leg);
+        simulate(scene, 4.0f);
+        CHECK(std::abs(scene.world(table).position.y - 2.5f) < 0.06f && std::abs(scene.world(leg).position.y - 1.0f) < 0.06f);
+        CHECK(scene.transform(leg) == legWas && std::abs(scene.world(ghost).position.y - 4.5f) < 0.06f);
+        CHECK(std::abs(scene.world(loose).position.y - 0.5f) < 0.05f && std::abs(scene.world(loose).position.x - 10.0f) < 0.1f && std::abs(scene.world(loose).scale.y - 1.0f) < 1e-3f);
+    }
+    {  // A player beneath something that falls keeps its own body, and its children go along.
+        Scene              scene;
+        const entt::entity rock = scene.add(PrimitiveType::Cube, {0, 8, 0}), player = scene.addPlayer({5, 0.5f, 0}), camera = scene.addCamera(GameCamera::Mode::Fixed, {{5, 1.2f, 0}, {}, glm::vec3(1.0f)});
+        scene.setParent(player, rock);
+        scene.setParent(camera, player);
+        simulate(scene, 2.0f, {{0, 0, 1}, false});
+        CHECK(std::abs(scene.world(player).position.z - 10.0f) < 0.4f && std::abs(scene.world(player).position.y - 0.5f) < 0.05f && std::abs(scene.world(rock).position.y - 0.5f) < 0.05f);
+        const CameraPose pose = CameraDirector::preview(scene, camera);
+        CHECK(glm::distance(pose.position, scene.world(player).position + glm::vec3(0, 0.7f, 0)) < 0.01f);
+    }
     {  // The player walks at its speed, stays upright and jumps to its jump height.
         Scene              scene;
         const entt::entity walker = scene.addPlayer({0, 0.5f, 0});
@@ -543,6 +700,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "memory") testMemory();
         if (only.empty() || only == "history") testHistory();
         if (only.empty() || only == "ecs") testEcs();
+        if (only.empty() || only == "hierarchy") testHierarchy();
         if (only.empty() || only == "cameras") testCameras();
         if (only.empty() || only == "obj") testObj();
         if (only.empty() || only == "io") testIo();

@@ -148,7 +148,7 @@ public:
         : scene_(scene), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane) {}
 
     // The simplest version that is off by less than a pixel in the picture.
-    uint32_t lod(uint32_t drawable, const Transform& t, float radius) const {
+    uint32_t lod(uint32_t drawable, const WorldTransform& t, float radius) const {
         const GpuScene::Drawable& d = scene_.drawables()[drawable];
         if (d.lods == 1) return 0;
         const glm::vec3 s     = glm::abs(t.scale);
@@ -158,7 +158,7 @@ public:
         return lod;
     }
 
-    static float radius(const Transform& t, const MeshRenderer& mesh) {
+    static float radius(const WorldTransform& t, const MeshRenderer& mesh) {
         // Primitives fit into a unit cube.
         return glm::length((mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : glm::vec3(0.5f)) * t.scale);
     }
@@ -175,14 +175,14 @@ public:
 
     // Calls f(instance, drawable) in the same order. Without a surface: the materials of the model, or plain grey.
     template <typename F>
-    void write(entt::entity e, const Transform& t, const MeshRenderer& mesh, const Surface* surface, F&& f) const {
+    void write(entt::entity e, const WorldTransform& t, const MeshRenderer& mesh, const Surface* surface, F&& f) const {
         Surface plain;
         if (!surface) {
             plain   = defaultSurface(&mesh);
             surface = &plain;
         }
         const Surface&  s = *surface;
-        const glm::quat q = t.orientation();
+        const glm::quat q = t.rotation;
         Instance        i{};
         i.rotation = {q.x, q.y, q.z, q.w};
         i.position = t.position;
@@ -764,18 +764,20 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const float lastSlice = std::max(camera.farPlane, 1.0f);
     ubo.clusters          = {float(ext.width), float(ext.height), std::min(std::max(camera.nearPlane, 0.5f), lastSlice * 0.5f), lastSlice};
     const Frustum view(ubo.viewProj);
+    world_.update(scene);
 
     // ---- Lights that reach into the picture; the most important ones if there are too many ----
     struct LightJob {
-        entt::entity     entity;
-        const Light*     light;
-        const Transform* transform;
-        bool             directional;
-        glm::vec4        bounds;
-        float            importance;
+        entt::entity          entity;
+        const Light*          light;
+        const WorldTransform* transform;
+        bool                  directional;
+        glm::vec4             bounds;
+        float                 importance;
     };
     std::vector<LightJob> lights;
-    for (const auto [e, transform, light] : scene.registry().view<const Transform, const Light>().each()) {
+    for (const auto [e, light] : scene.registry().view<const Light>().each()) {
+        const WorldTransform& transform = world_[e];
         if (light.intensity <= 0.0f) continue;
         const bool  directional = light.type == Light::Type::Directional;
         const float range       = std::max(light.range, 0.01f);
@@ -901,7 +903,6 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const auto&          drawables = gpuScene_.drawables();
     const auto&          registry  = scene.registry();
     const auto*          meshes    = registry.storage<MeshRenderer>();
-    const auto*          transforms = registry.storage<Transform>();
     const auto*          surfaces  = registry.storage<Surface>();
     const size_t         entities  = meshes ? meshes->size() : 0;
     auto surfaceOf = [&](entt::entity e) { return surfaces && surfaces->contains(e) ? &surfaces->get(e) : nullptr; };
@@ -922,7 +923,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         for (size_t k = begin; k < end; ++k) {
             const entt::entity  e    = meshes->data()[k];
             const MeshRenderer& mesh = meshes->get(e);
-            const Transform&    t    = transforms->get(e);
+            const WorldTransform& t  = world_[e];
             const float         r    = InstanceWriter::radius(t, mesh);
             writer.drawables(mesh, surfaceOf(e), [&](uint32_t d) {
                 if (drawables[d].alphaMode == AlphaMode::Blend) return;
@@ -981,7 +982,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         for (size_t k = begin; k < end; ++k) {
             const entt::entity  e    = meshes->data()[k];
             const MeshRenderer& mesh = meshes->get(e);
-            const Transform&    t    = transforms->get(e);
+            const WorldTransform& t  = world_[e];
             writer.write(e, t, mesh, surfaceOf(e), [&](Instance& i, uint32_t d) {
                 const uint32_t lod = writer.lod(d, t, i.radius);
                 if (drawables[d].alphaMode == AlphaMode::Blend) {
@@ -1044,16 +1045,21 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             p.grid.push_back({gpuScene_.grid(i), 0, next++, 0.0f});
         }
     }
-    const MeshRenderer* selected = scene.selected != entt::null ? scene.find<MeshRenderer>(scene.selected) : nullptr;
-    if (selected && wirePipeline_ && settings.showSelectionOutline && !settings.gameView) {
-        const Transform& t = scene.transform(scene.selected);
-        writer.write(scene.selected, t, *selected, scene.find<Surface>(scene.selected), [&](Instance i, uint32_t d) {
-            if (p.outline.size() >= maxOutline) return;
-            i.color  = {1.0f, 0.62f, 0.15f, 1.0f};
-            i.params = {float(kPlain), 0.0f, 0.0f, 0.0f};
-            store(next, i);
-            p.outline.push_back({d, writer.lod(d, t, i.radius), next++, 0.0f});
-        });
+    // The outline is around the selected entity and everything beneath it.
+    if (scene.selected != entt::null && wirePipeline_ && settings.showSelectionOutline && !settings.gameView) {
+        for (const entt::entity e : scene.subtree(scene.selected)) {
+            const MeshRenderer* mesh = scene.find<MeshRenderer>(e);
+            if (!mesh) continue;
+            if (p.outline.size() >= maxOutline) break;
+            const WorldTransform& t = world_[e];
+            writer.write(e, t, *mesh, scene.find<Surface>(e), [&](Instance i, uint32_t d) {
+                if (p.outline.size() >= maxOutline) return;
+                i.color  = {1.0f, 0.62f, 0.15f, 1.0f};
+                i.params = {float(kPlain), 0.0f, 0.0f, 0.0f};
+                store(next, i);
+                p.outline.push_back({d, writer.lod(d, t, i.radius), next++, 0.0f});
+            });
+        }
     }
 
     // ---- For the culling: the views, and the commands of each, still without instances ----

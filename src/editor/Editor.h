@@ -13,6 +13,8 @@
 
 #include <memory>
 #include <string>
+#include <unordered_set>
+#include <vector>
 
 struct ImDrawData;
 struct ImVec2;
@@ -50,7 +52,11 @@ private:
     void setupDockspace();
     void drawMenuBar();
     void drawHierarchy();
-    void drawEntityRow(entt::entity e);
+    void drawEntityRow(entt::entity e, bool hasChildren);
+    void updateRows();                    // which entities the hierarchy shows
+    void dropOnRow(entt::entity e);       // to give the dragged entity another parent or place
+    void dropBelowRows();                 // no parent
+    void drawTransform(entt::entity e);
     void drawInspector();
     // Title with a remove button; false if the entity lacks the component or it was just removed.
     template <typename C> bool componentSection(entt::entity e, const char* title);
@@ -199,7 +205,21 @@ private:
     int                             assetFilter_ = 0;  // all, models, textures
     bool                            showAssets_  = true;
 
-    int  rowWithMenu_ = -1;  // of the hierarchy
+    // The hierarchy.
+    int                          rowWithMenu_ = -1;
+    struct Row {
+        entt::entity entity;
+        bool         hasChildren;
+    };
+    std::vector<Row>             rows_;              // those that are not beneath a collapsed one
+    std::unordered_set<EntityId> collapsed_;
+    uint64_t                     rowsStructure_ = 0;  // Scene::structure() that rows_ are for; 0 = to be updated
+    EntityId                     revealed_      = 0;  // the selection that was last scrolled to
+    EntityId                     dragged_       = 0;  // while an entity is dragged
+    // The Inspector can show world transforms. The angles are kept, because there are several for one orientation.
+    bool      showWorld_ = false;
+    EntityId  worldEditId_ = 0;
+    Transform worldEdit_;
     bool showDemo_   = false;
     bool layoutInit_ = false;
 

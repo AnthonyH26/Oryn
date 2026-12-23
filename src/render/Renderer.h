@@ -3,6 +3,7 @@
 #include "agent/EngineHost.h"
 #include "render/GpuScene.h"
 #include "render/Swapchain.h"
+#include "scene/WorldTransforms.h"
 
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
@@ -137,6 +138,7 @@ private:
     Window&        window_;
     Swapchain      swapchain_;
     GpuScene       gpuScene_;
+    WorldTransforms world_;
 
     VkDescriptorSetLayout setLayout_            = VK_NULL_HANDLE;
     VkDescriptorPool      descriptorPool_       = VK_NULL_HANDLE;

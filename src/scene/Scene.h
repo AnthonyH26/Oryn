@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 
 #include <functional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,7 +42,7 @@ struct SceneState {
 };
 
 // The live scene: an EnTT registry with the components of Components.h, plus the order of the entities in the
-// hierarchy and in files. Systems use registry() views. Create and destroy entities only through this class.
+// hierarchy and in files: each entity is directly followed by its children and theirs. Systems use registry() views. Create and destroy entities only through this class.
 class Scene {
 public:
     Environment  environment;
@@ -63,6 +64,22 @@ public:
     Transform&         transform(entt::entity e) { return registry_.get<Transform>(e); }
     const Transform&   transform(entt::entity e) const { return registry_.get<Transform>(e); }
 
+    // Hierarchy. A transform is relative to the parent; world() goes through all ancestors, so it is always up to date.
+    entt::entity   parent(entt::entity e) const { return registry_.get<Identity>(e).parent; }
+    int            depth(entt::entity e) const { return registry_.get<Identity>(e).depth; }  // number of ancestors
+    WorldTransform world(entt::entity e) const;
+    void           setWorld(entt::entity e, const WorldTransform& world);
+    bool           isWithin(entt::entity e, entt::entity ancestor) const;  // also true for the entity itself
+    bool           hasChildren(entt::entity e) const { return subtree(e).size() > 1; }
+    // The entity, its children, their children and so on. Valid until the next change of the hierarchy.
+    std::span<const entt::entity> subtree(entt::entity e) const;
+    // Moves the entity with everything beneath it, in front of the sibling `before` or else to the end. It stays where it
+    // is in the world, unless told to keep its local transform. False if it would end up beneath itself.
+    bool     setParent(entt::entity e, entt::entity parent, entt::entity before = entt::null, bool keepWorld = true);
+    uint64_t structure() const { return structure_; }  // changes with the entities, their order and their parents
+    // Sphere (centre, radius) around the entity and everything beneath it, to look at them.
+    glm::vec4 bounds(entt::entity e) const;
+
     // These select the new entity.
     entt::entity add(PrimitiveType type, const glm::vec3& position);
     entt::entity addLight(const glm::vec3& position, Light::Type type = Light::Type::Point);  // pointing down
@@ -70,12 +87,13 @@ public:
     entt::entity addPlayer(const glm::vec3& position);
     entt::entity addModel(int modelId, const glm::vec3& position);
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
-    entt::entity duplicate(entt::entity e);            // null does nothing
-    void         remove(entt::entity e);               // null does nothing
+    // Both include everything beneath the entity, and do nothing for null.
+    entt::entity duplicate(entt::entity e);
+    void         remove(entt::entity e);
     void         clear();
 
     EntityData data(entt::entity e) const;
-    void       setData(entt::entity e, const EntityData& data);  // keeps the id
+    void       setData(entt::entity e, const EntityData& data);  // keeps the id and the parent
 
     SceneState state() const;
     bool       matches(const SceneState& state) const;  // same as state() == state, without copying
@@ -89,17 +107,22 @@ public:
 
 private:
     struct Identity {
-        EntityId    id = 0;
-        std::string name;
+        EntityId     id     = 0;
+        entt::entity parent = entt::null;
+        int          depth  = 0;
+        std::string  name;
     };
 
-    entt::entity insert(EntityData data, size_t at);
-    entt::entity append(EntityData data) { return insert(std::move(data), order_.size()); }
-    std::string  uniqueName(const std::string& base) const;
+    entt::entity create(EntityData data);  // without a place in the order
+    entt::entity append(EntityData data);
+    size_t       indexOf(entt::entity e) const;  // in the order
+    std::string  uniqueName(const std::string& base) const { return uniqueNames({base})[0]; }
+    std::vector<std::string> uniqueNames(const std::vector<std::string>& bases) const;
 
     entt::registry            registry_;
     std::vector<entt::entity> order_;
     std::unordered_map<EntityId, entt::entity> byId_;
+    uint64_t                  structure_  = 1;
     EntityId                  nextId_     = 1;
     int                       colorIndex_ = 0;
 };

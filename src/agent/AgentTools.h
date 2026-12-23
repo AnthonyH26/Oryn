@@ -39,6 +39,8 @@ private:
     void screenshot(const json& args, const Respond& respond);
 
     json state() const;
+    // Handles "parent", "before" and "space" of an entity's properties, and removes what is then done.
+    void place(entt::entity e, json& item, bool created) const;
     json resolveTarget(json item) const;  // the target of a camera from name to id
     entt::entity findEntity(const json& ref) const;
     void requireEditable() const;
