@@ -11,3 +11,7 @@ imgui.ini
 # Personal Claude Code settings
 .claude/settings.local.json
 CLAUDE.local.md
+
+# Asset previews and settings
+editor_assets.json
+editor_cache/

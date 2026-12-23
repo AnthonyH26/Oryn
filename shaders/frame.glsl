@@ -19,6 +19,10 @@ layout(set = 0, binding = 0) uniform FrameUBO {
 
 layout(push_constant) uniform Push {
     mat4 model;
-    vec4 color;   // rgb in sRGB
-    vec4 params;  // x = shading mode (0 lit colour, 1 lit rainbow gradient, 2 unlit), y = roughness, z = metallic, w = emissive
+    vec4 color;     // rgba, linear; plain modes: sRGB
+    vec4 params;    // x = shading mode, y = roughness, z = metallic, w = normal map strength (0 = no normal map)
+    vec4 emissive;  // rgb = linear, w = alpha cutoff (0 = off)
+    vec4 extra;     // x = texture repetitions, y = occlusion strength, z = glow (of the base colour), w = 1 if transparent
 } pc;
+
+const int MODE_LIT = 0, MODE_RAINBOW = 1, MODE_PLAIN = 2, MODE_UNLIT = 3;

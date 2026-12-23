@@ -26,6 +26,7 @@ public:
 
     std::string           deviceName;
     VkSampleCountFlagBits msaaSamples        = VK_SAMPLE_COUNT_1_BIT;
+    float                 maxAnisotropy      = 1.0f;   // 1 = not supported
     bool                  wireframeSupported = false;  // fillModeNonSolid (selection outline)
 
 private:

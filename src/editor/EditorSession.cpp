@@ -17,7 +17,7 @@
 // Scene files
 // ---------------------------------------------------------------------------
 
-bool Editor::isDirty() const { return !((playing() ? playBackup_ : scene_.state()) == savedState_); }
+bool Editor::isDirty() const { return playing() ? !(playBackup_ == savedState_) : !scene_.matches(savedState_); }
 
 // Runs the action now, or after asking what to do with unsaved changes.
 void Editor::request(FileAction action) {
@@ -77,19 +77,6 @@ bool Editor::save(bool chooseFile) {
     return true;
 }
 
-void Editor::importModel() {
-    const std::string path = FileDialog::open(window_.handle(), FileDialog::Type::Model);
-    if (path.empty()) return;
-    std::string error;
-    const int   id = MeshLibrary::load(path, error);
-    if (id < 0) {
-        notify("Could not import the model: " + error, true);
-        return;
-    }
-    scene_.addModel(id, glm::vec3(camera_.target.x, 0.0f, camera_.target.z));
-    focusSelected();
-}
-
 void Editor::notify(const std::string& message, bool isError) {
     notice_        = message;
     noticeIsError_ = isError;
@@ -142,7 +129,7 @@ void Editor::startPlaying() {
     if (playing()) return;
     history_.commit(scene_);
     playBackup_   = scene_.state();
-    playSelected_ = scene_.selected;
+    playSelected_ = scene_.selectedId();
     playCamera_   = camera_;
     paused_       = false;
     physics_      = std::make_unique<PhysicsWorld>(scene_);
@@ -177,10 +164,10 @@ void Editor::updatePlay(float deltaSeconds) {
 }
 
 void Editor::followPlayer(float deltaSeconds) {
-    const auto player = std::find_if(scene_.entities.begin(), scene_.entities.end(),
-                                     [](const Entity& e) { return e.kind == EntityKind::Mesh && e.player; });
-    if (player != scene_.entities.end()) {
-        camera_.target = glm::mix(camera_.target, player->position, 1.0f - std::exp(-10.0f * deltaSeconds));
+    const auto& entities = scene_.entities();
+    const auto  player   = std::find_if(entities.begin(), entities.end(), [&](entt::entity e) { return scene_.has<PlayerController>(e); });
+    if (player != entities.end()) {
+        camera_.target = glm::mix(camera_.target, scene_.transform(*player).position, 1.0f - std::exp(-10.0f * deltaSeconds));
     }
 }
 

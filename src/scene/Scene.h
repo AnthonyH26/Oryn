@@ -1,50 +1,13 @@
 #pragma once
 
-#include "render/Mesh.h"
+#include "scene/Components.h"
+
+#include <entt/entity/registry.hpp>
 
 #include <glm/glm.hpp>
 
 #include <string>
 #include <vector>
-
-enum class EntityKind : int { Mesh, PointLight, Count };
-enum class BodyType : int { None, Static, Dynamic, Count };
-
-struct Entity {
-    std::string   name;
-    EntityKind    kind = EntityKind::Mesh;
-    PrimitiveType type = PrimitiveType::Cube;
-    std::string   meshPath;     // imported model (absolute, UTF-8); empty for primitives
-    int           meshId = -1;  // MeshLibrary id of meshPath; -1 draws `type` instead
-
-    glm::vec3 position{0.0f};
-    glm::vec3 rotation{0.0f};  // Euler angles in degrees (same convention as ImGuizmo)
-    glm::vec3 scale{1.0f};
-
-    glm::vec3 color{0.8f};     // sRGB; also the colour of a light
-    bool      gradient  = false;
-    float     roughness = 0.45f;
-    float     metallic  = 0.0f;
-    float     emissive  = 0.0f;
-
-    float lightIntensity = 4.0f;
-    float lightRange     = 8.0f;
-
-    BodyType body       = BodyType::Dynamic;
-    float    mass       = 1.0f;
-    float    friction   = 0.6f;
-    float    bounciness = 0.2f;
-
-    bool  player     = false;  // driven by WASD + Space in play mode
-    float moveSpeed  = 5.0f;
-    float jumpHeight = 1.2f;
-
-    bool operator==(const Entity&) const = default;
-
-    glm::mat4       modelMatrix() const;
-    void            setFromMatrix(const glm::mat4& m);
-    const MeshData& mesh() const;
-};
 
 struct Environment {
     float     sunAzimuth   = 52.0f;  // degrees
@@ -63,35 +26,68 @@ struct Environment {
     glm::vec3 directionToSun() const;
 };
 
-// Everything that is saved, undone and restored after play mode.
+// Everything that is saved, undone and restored after play mode, as a plain value.
 struct SceneState {
-    std::vector<Entity> entities;
-    Environment         environment;
+    std::vector<EntityData> entities;
+    Environment             environment;
 
     bool operator==(const SceneState&) const = default;
 };
 
-class Scene : public SceneState {
+// The live scene: an EnTT registry with the components of Components.h, plus the order of the entities in the
+// hierarchy and in files. Systems use registry() views. Create and destroy entities only through this class.
+class Scene {
 public:
-    int selected = -1;
+    Environment  environment;
+    entt::entity selected = entt::null;  // null or a live entity
 
-    int  add(PrimitiveType type, const glm::vec3& position);
-    int  addLight(const glm::vec3& position);
-    int  addPlayer(const glm::vec3& position);
-    int  addModel(int meshId, const glm::vec3& position);
-    int  duplicate(int index);
-    void remove(int index);
-    void clear();
+    entt::registry&                  registry() { return registry_; }
+    const entt::registry&            registry() const { return registry_; }
+    const std::vector<entt::entity>& entities() const { return order_; }
 
-    const SceneState& state() const { return *this; }
-    void              setState(const SceneState& state, int selection);
+    // Component of a live entity, or nullptr.
+    template <typename C> C*       find(entt::entity e) { return registry_.try_get<C>(e); }
+    template <typename C> const C* find(entt::entity e) const { return registry_.try_get<C>(e); }
+    template <typename C> bool     has(entt::entity e) const { return registry_.all_of<C>(e); }
 
-    Entity*       selectedEntity();
-    const Entity* selectedEntity() const;
+    std::string&       name(entt::entity e) { return registry_.get<Identity>(e).name; }
+    const std::string& name(entt::entity e) const { return registry_.get<Identity>(e).name; }
+    EntityId           id(entt::entity e) const { return registry_.get<Identity>(e).id; }
+    entt::entity       findById(EntityId id) const;  // null if there is none
+    Transform&         transform(entt::entity e) { return registry_.get<Transform>(e); }
+    const Transform&   transform(entt::entity e) const { return registry_.get<Transform>(e); }
+
+    // These select the new entity.
+    entt::entity add(PrimitiveType type, const glm::vec3& position);
+    entt::entity addLight(const glm::vec3& position);
+    entt::entity addPlayer(const glm::vec3& position);
+    entt::entity addModel(int modelId, const glm::vec3& position);
+    entt::entity addEmpty(const glm::vec3& position);  // no components yet
+    entt::entity duplicate(entt::entity e);            // null does nothing
+    void         remove(entt::entity e);               // null does nothing
+    void         clear();
+
+    EntityData data(entt::entity e) const;
+    void       setData(entt::entity e, const EntityData& data);  // keeps the id
+
+    SceneState state() const;
+    bool       matches(const SceneState& state) const;  // same as state() == state, without copying
+    // Replaces everything. Entities get new handles but keep their ids.
+    void setState(const SceneState& state, EntityId selection);
+    EntityId selectedId() const { return selected == entt::null ? 0 : id(selected); }
 
 private:
-    int         insert(Entity e);
-    std::string uniqueName(const std::string& base) const;
+    struct Identity {
+        EntityId    id = 0;
+        std::string name;
+    };
 
-    int colorIndex_ = 0;
+    entt::entity insert(EntityData data, size_t at);
+    entt::entity append(EntityData data) { return insert(std::move(data), order_.size()); }
+    std::string  uniqueName(const std::string& base) const;
+
+    entt::registry            registry_;
+    std::vector<entt::entity> order_;
+    EntityId                  nextId_     = 1;
+    int                       colorIndex_ = 0;
 };

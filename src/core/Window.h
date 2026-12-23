@@ -5,6 +5,11 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
+#include <glm/glm.hpp>
+
+#include <string>
+#include <vector>
+
 class Window {
 public:
     // Size is in 96-DPI pixels: scaled by the display's DPI and limited to the desktop work area.
@@ -23,6 +28,9 @@ public:
     // Display scaling factor (1.0 = 96 DPI, 1.5 = 150 %, ...).
     float contentScale() const;
 
+    // Files dropped onto the window since the last call, as UTF-8 paths, and the pointer position at that time.
+    std::vector<std::string> takeDroppedFiles(glm::vec2& position);
+
     // Returns true once after the framebuffer has been resized.
     bool consumeResized();
 
@@ -31,6 +39,10 @@ public:
 private:
     static void onFramebufferResize(GLFWwindow* window, int width, int height);
 
+    static void onDrop(GLFWwindow* window, int count, const char** paths);
+
     GLFWwindow* window_ = nullptr;
+    std::vector<std::string> dropped_;
+    glm::vec2                dropPosition_{0.0f};
     bool resized_ = false;
 };

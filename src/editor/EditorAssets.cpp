@@ -1,0 +1,413 @@
+// The parts of the editor that deal with assets: the browser, importing, drag and drop, and texture slots.
+#include "editor/Editor.h"
+
+#include "assets/ModelImporter.h"
+#include "core/FileDialog.h"
+#include "core/Window.h"
+#include "editor/Theme.h"
+#include "editor/ThumbnailAtlas.h"
+#include "render/MeshLibrary.h"
+#include "render/TextureLibrary.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <imgui_stdlib.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+
+#ifndef ASSET_DIR
+#define ASSET_DIR "assets"
+#endif
+
+namespace {
+
+const char* const kSettingsFile = "editor_assets.json";
+const char* const kPayload      = "ASSET_PATH";
+
+std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::string details(const AssetInfo& a) {
+    char buffer[160];
+    if (a.type == AssetType::Texture) {
+        std::snprintf(buffer, sizeof(buffer), "%d x %d pixels", a.preview.width, a.preview.height);
+    } else {
+        const glm::vec3& s = a.preview.size;
+        std::snprintf(buffer, sizeof(buffer), "%u triangles, %d material%s, %d texture%s\n%.3g x %.3g x %.3g m", a.preview.triangles, a.preview.materials,
+                      a.preview.materials == 1 ? "" : "s", a.preview.textures, a.preview.textures == 1 ? "" : "s", double(s.x), double(s.y), double(s.z));
+    }
+    return buffer;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Asset folder
+// ---------------------------------------------------------------------------
+
+void Editor::initAssets() {
+    std::string folder = ASSET_DIR;
+    try {
+        std::error_code ec;
+        if (std::filesystem::exists(kSettingsFile, ec)) {
+            std::ifstream in(kSettingsFile, std::ios::binary);
+            folder = nlohmann::json::parse(in).at("folder").get<std::string>();
+        }
+    } catch (const std::exception&) {
+        notify("The asset folder setting could not be read; using the default", true);
+    }
+    assets_     = std::make_unique<AssetDatabase>(folder, "editor_cache");
+    thumbnails_ = std::make_unique<ThumbnailAtlas>(ctx_);
+}
+
+bool Editor::setAssetFolder(const std::string& path, std::string& message) {
+    const std::string full = files::normalized(path);
+    std::error_code   ec;
+    if (!std::filesystem::is_directory(files::toPath(full), ec)) {
+        message = "the folder does not exist: " + full;
+        return false;
+    }
+    assets_->setFolder(full);
+    std::ofstream out(kSettingsFile, std::ios::binary);
+    out << nlohmann::json{{"folder", full}}.dump(2) << '\n';
+    if (!out.flush()) notify("The asset folder could not be remembered", true);
+    return true;
+}
+
+// Picks up finished previews, and imports assets again that were changed by another program.
+void Editor::updateAssets() {
+    const std::vector<std::string> changed = assets_->update();
+    if (changed.empty()) return;
+    std::string              error;
+    std::vector<std::string> updated = MeshLibrary::reload(changed, error);
+    for (const std::string& path : changed) {
+        const int before = TextureLibrary::count();
+        if (!isTextureFile(path)) continue;
+        for (int id = 0; id < before; ++id) {
+            if (TextureLibrary::get(id).path != path) continue;
+            if (TextureLibrary::reload(path, error)) updated.push_back(files::fileName(path));
+            else error = files::fileName(path) + ": " + error;
+            break;
+        }
+    }
+    if (!error.empty()) notify("A changed file could not be reloaded. " + error, true);
+    else if (!updated.empty()) notify(updated.size() == 1 ? "Reloaded " + updated[0] : "Reloaded " + std::to_string(updated.size()) + " assets");
+}
+
+// ---------------------------------------------------------------------------
+// Adding assets to the scene
+// ---------------------------------------------------------------------------
+
+// Without a position, uses a free spot and points the camera at it.
+bool Editor::addModelFile(const std::string& path, const glm::vec3* position) {
+    std::string error;
+    const int   id = MeshLibrary::load(path, error);
+    if (id < 0) {
+        notify("Could not import " + files::fileName(path) + ": " + error, true);
+        return false;
+    }
+    const MeshLibrary::Asset& asset = MeshLibrary::get(id);
+    scene_.addModel(id, position ? *position : freeSpot(0.92f));
+    if (!position) focusSelected();
+    if (asset.notes.empty()) notify("Added " + files::fileName(path));
+    else notify("Added " + files::fileName(path) + " - note: " + asset.notes[0] + (asset.notes.size() > 1 ? " (and more)" : ""));
+    return true;
+}
+
+bool Editor::applyTexture(entt::entity entity, TextureSlot slot, const std::string& path) {
+    const Surface* current = scene_.find<Surface>(entity);
+    Surface        surface = current ? *current : defaultSurface(scene_.find<MeshRenderer>(entity));
+    std::string    error;
+    if (!assignTexture(surface, slot, path, error)) {
+        notify("Could not load " + files::fileName(path) + ": " + error, true);
+        return false;
+    }
+    scene_.registry().emplace_or_replace<Surface>(entity, surface);
+    notify(files::fileName(path) + " is now the " + textureSlotName(slot) + " texture of " + scene_.name(entity));
+    return true;
+}
+
+void Editor::importModel() {
+    const std::string path = FileDialog::open(window_.handle(), FileDialog::Type::Model);
+    if (!path.empty()) addModelFile(path, nullptr);
+}
+
+// The surface under the pointer, or else the ground.
+glm::vec3 Editor::dropPoint(const glm::vec2& mouse) const {
+    const ImGuiIO& io  = ImGui::GetIO();
+    const Ray      ray = camera_.screenRay(mouse, {io.DisplaySize.x, io.DisplaySize.y});
+    float          t   = 0.0f;
+    glm::vec3      p(camera_.target.x, 0.0f, camera_.target.z);
+    if (pickMesh(mouse, &t) != entt::null) p = ray.origin + ray.direction * t;
+    else if (ray.direction.y < -1e-3f && ray.origin.y > 0.0f && ray.origin.y / -ray.direction.y < 200.0f) p = ray.origin + ray.direction * (ray.origin.y / -ray.direction.y);
+    if (std::abs(p.y) < 0.02f) p.y = 0.0f;  // floors are drawn slightly below the grid
+    return p;
+}
+
+void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
+    if (playing()) return notify("Stop the game before changing the scene", true);
+    if (isModelFile(path)) {
+        const glm::vec3 p = dropPoint(mouse);
+        addModelFile(path, &p);
+    } else if (isTextureFile(path)) {
+        const entt::entity entity = pickMesh(mouse, nullptr);
+        if (entity == entt::null) return notify("Drop textures onto an object", true);
+        scene_.selected = entity;
+        applyTexture(entity, guessTextureSlot(path), path);
+    } else {
+        notify("Only models (.glb, .gltf, .obj) and textures (.png, .jpg, .tga, .bmp, .ktx2) can be dropped here", true);
+    }
+}
+
+// Assets dragged from the browser, and files dragged from other programs.
+void Editor::handleDrops() {
+    auto inside = [&](const glm::vec2& p) {
+        return p.x >= viewportPos_.x && p.x < viewportPos_.x + viewportSize_.x && p.y >= viewportPos_.y && p.y < viewportPos_.y + viewportSize_.y;
+    };
+
+    glm::vec2 at;
+    for (const std::string& path : window_.takeDroppedFiles(at)) {
+        if (inside(at)) dropAsset(path, at);
+        else if (!playing() && isModelFile(path)) addModelFile(path, nullptr);
+        else notify("Drop textures onto an object in the viewport", true);
+    }
+
+    const ImGuiPayload* payload = ImGui::GetDragDropPayload();
+    const glm::vec2     mouse(ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y);
+    if (!payload || !payload->IsDataType(kPayload) || !inside(mouse)) return;
+    const std::string path = static_cast<const char*>(payload->Data);
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) return dropAsset(path, mouse);
+    if (playing()) return;
+
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    dl->AddRect(ImVec2(viewportPos_.x, viewportPos_.y), ImVec2(viewportPos_.x + viewportSize_.x, viewportPos_.y + viewportSize_.y), ui::color::kAccent, 0.0f, 0, ui::px(2));
+    if (!isModelFile(path)) return;
+    // The footprint the model will have.
+    const AssetInfo* info   = assets_->find(path);
+    const float      width  = info ? std::max(info->preview.size.x, info->preview.size.z) : 1.0f;
+    const float      radius = 0.5f * (width >= 0.1f && width <= 20.0f ? width : 1.0f);
+    const glm::vec3  center = dropPoint(mouse);
+    constexpr int    kPoints = 48;
+    ImVec2           ring[kPoints];
+    for (int i = 0; i < kPoints; ++i) {
+        const float a = 6.2831853f * float(i) / kPoints;
+        glm::vec2   s;
+        if (!projectToScreen(center + glm::vec3(std::cos(a) * radius, 0.0f, std::sin(a) * radius), s)) return;
+        ring[i] = {s.x, s.y};
+    }
+    dl->AddPolyline(ring, kPoints, ui::color::kAccent, ImDrawFlags_Closed, ui::px(2));
+}
+
+// ---------------------------------------------------------------------------
+// Panels
+// ---------------------------------------------------------------------------
+
+void Editor::drawAssets() {
+    if (!showAssets_) return;
+    if (!ImGui::Begin("Assets", &showAssets_)) return ImGui::End();
+
+    ImGui::SetNextItemWidth(std::min(ui::px(200), ImGui::GetContentRegionAvail().x * 0.4f));
+    ImGui::InputTextWithHint("##search", "Search", &assetSearch_);
+    static const char* const kFilters[] = {"All", "Models", "Textures"};
+    for (int i = 0; i < 3; ++i) {
+        ImGui::SameLine(0.0f, i ? ui::px(4) : ui::px(10));
+        const bool active = assetFilter_ == i;
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ui::color::kFrameActive);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::color::kFrameActive);
+        }
+        if (ImGui::Button(kFilters[i])) assetFilter_ = i;
+        if (active) ImGui::PopStyleColor(2);
+    }
+    ImGui::SameLine(0.0f, ui::px(10));
+    if (ImGui::Button("Folder...")) {
+        const std::string folder = FileDialog::pickFolder(window_.handle(), assets_->folder());
+        std::string       error;
+        if (!folder.empty() && !setAssetFolder(folder, error)) notify("Could not change the asset folder: " + error, true);
+    }
+    ImGui::SetItemTooltip("Choose the folder to look for assets in.\nNow: %s", assets_->folder().c_str());
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (const int pending = assets_->pending()) ImGui::TextDisabled("Making %d previews...", pending);
+    else ImGui::TextDisabled("%s", assets_->truncated() ? "Too many files; only the first 20,000 are shown" : files::fileName(assets_->folder()).c_str());
+
+    std::vector<const AssetInfo*> shown;
+    const std::string             search = lower(assetSearch_);
+    for (const AssetInfo& a : assets_->assets()) {
+        if (assetFilter_ == 1 && a.type != AssetType::Model) continue;
+        if (assetFilter_ == 2 && a.type != AssetType::Texture) continue;
+        if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
+        shown.push_back(&a);
+    }
+
+    if (ImGui::BeginChild("##tiles")) {
+        if (shown.empty() && assets_->scanned()) {
+            if (assets_->assets().empty()) {
+                ui::emptyState(ui::Icon::Import, "No assets yet", ("Put .glb, .gltf, .obj or image files into " + assets_->folder() + "; they appear here by themselves.").c_str());
+            } else {
+                ui::emptyState(ui::Icon::Focus, "Nothing found", "No asset matches the search and filter.");
+            }
+        }
+        const float  gap     = ui::px(6);
+        const float  width   = ImGui::GetContentRegionAvail().x;
+        const int    columns = std::max(1, static_cast<int>((width + gap) / (ui::px(92) + gap)));
+        const ImVec2 size(std::floor((width - gap * float(columns - 1)) / float(columns)), ui::px(108));
+        const int    rows = (static_cast<int>(shown.size()) + columns - 1) / columns;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
+        ImGuiListClipper clipper;
+        clipper.Begin(rows, size.y + gap);
+        while (clipper.Step()) {
+            for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+                for (int c = 0; c < columns && size_t(row * columns + c) < shown.size(); ++c) {
+                    if (c) ImGui::SameLine();
+                    drawAssetTile(*shown[size_t(row * columns + c)], size);
+                }
+            }
+        }
+        ImGui::PopStyleVar();
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+void Editor::drawAssetThumbnail(const AssetInfo& a, ImVec2 p, float size) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (const ThumbnailAtlas::Ref t = thumbnails_->get(a); t.texture) {
+        dl->AddImageRounded(t.texture, p, ImVec2(p.x + size, p.y + size), t.uv0, t.uv1, IM_COL32_WHITE, ui::px(4));
+    } else {
+        ui::drawIcon(dl, a.type == AssetType::Model ? ui::Icon::Cube : ui::Icon::Plane, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f,
+                     a.state == AssetInfo::State::Failed ? ui::color::kDanger : ui::color::kTextDim);
+    }
+}
+
+void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
+    ImGui::PushID(a.path.c_str());
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##tile", size);
+    const bool  hovered = ImGui::IsItemHovered();
+    ImDrawList* dl      = ImGui::GetWindowDrawList();
+    const float pad = ui::px(5), caption = ui::px(20);
+    dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), hovered ? ui::color::kFrameHover : ui::color::kFrame, ImGui::GetStyle().FrameRounding);
+    const float image = std::min(size.x - 2 * pad, size.y - caption - 2 * pad);
+    drawAssetThumbnail(a, ImVec2(std::round(p.x + (size.x - image) * 0.5f), p.y + pad), image);
+
+    ImGui::PushFont(ui::smallFont());
+    const std::string name  = files::fileName(a.path);
+    const float       textW = ImGui::CalcTextSize(name.c_str()).x, right = p.x + size.x - pad;
+    const ImVec2      text(std::max(p.x + pad, std::round(p.x + (size.x - textW) * 0.5f)), std::round(p.y + size.y - caption));
+    ImGui::PushStyleColor(ImGuiCol_Text, a.state == AssetInfo::State::Failed ? ui::color::kDanger : hovered ? ui::color::kText : ui::color::kTextDim);
+    ImGui::RenderTextEllipsis(dl, text, ImVec2(right, p.y + size.y), right, right, name.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !playing()) {
+        if (a.type == AssetType::Model) addModelFile(a.path, nullptr);
+        else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyTexture(scene_.selected, guessTextureSlot(a.path), a.path);
+        else notify("Select an object first, or drag the texture onto one", true);
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ui::px(8), ui::px(7)));
+    if (ImGui::BeginDragDropSource()) {
+        ImGui::SetDragDropPayload(kPayload, a.path.c_str(), a.path.size() + 1);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(ui::px(64), ui::px(64)));
+        drawAssetThumbnail(a, at, ui::px(64));
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::EndDragDropSource();
+    } else if (ImGui::BeginItemTooltip()) {
+        ImGui::TextUnformatted(a.name.c_str());
+        if (a.state == AssetInfo::State::Failed) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color::kDanger), "%s", a.error.c_str());
+        else if (a.state == AssetInfo::State::Ready) ImGui::TextDisabled("%s", details(a).c_str());
+        for (const std::string& note : a.preview.notes) ImGui::TextDisabled("Note: %s", note.c_str());
+        ImGui::TextDisabled(a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
+        ImGui::EndTooltip();
+    }
+    if (ImGui::BeginPopupContextItem("##assetMenu")) {
+        const bool canApply = !playing() && scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected);
+        if (a.type == AssetType::Model) {
+            if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
+        } else {
+            for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) {
+                const auto slot = static_cast<TextureSlot>(i);
+                if (ImGui::MenuItem((std::string("Use as ") + textureSlotName(slot) + " texture").c_str(), nullptr, false, canApply)) applyTexture(scene_.selected, slot, a.path);
+            }
+        }
+        if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(a.path.c_str());
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+    ImGui::PopID();
+}
+
+// Inspector row: shows the texture; click to choose one, or drop one onto it.
+void Editor::drawTextureSlot(Surface& surface, TextureSlot slot, const char* label) {
+    Surface::TextureRef& ref = textureRef(surface, slot);
+    ImGui::PushID(label);
+    ui::propertyLabel(label);
+    const float  height = ImGui::GetFrameHeight();
+    const bool   used   = !ref.path.empty();
+    const float  gap    = ui::px(4);
+    const ImVec2 size(ImGui::GetContentRegionAvail().x - (used ? height + gap : 0.0f), height);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    if (ImGui::Button("##choose", size)) ImGui::OpenPopup("textures");
+    const bool        missing = used && ref.id < 0;
+    const std::string text    = used ? files::fileName(ref.path) : "None";
+    const AssetInfo*  info    = used ? assets_->find(ref.path) : nullptr;
+    const float       inset = ui::px(3), left = p.x + (info ? height + inset : ui::px(8));
+    if (info) drawAssetThumbnail(*info, ImVec2(p.x + inset, p.y + inset), height - 2 * inset);
+    ImGui::PushStyleColor(ImGuiCol_Text, missing ? ui::color::kDanger : used ? ui::color::kText : ui::color::kTextDim);
+    const float right = p.x + size.x - ui::px(6);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(left, p.y + ImGui::GetStyle().FramePadding.y), ImVec2(right, p.y + height), right, right, text.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
+    if (used) ImGui::SetItemTooltip("%s%s", missing ? "Missing: " : "", ref.path.c_str());
+    else ImGui::SetItemTooltip("Click to choose a texture, or drop one here");
+
+    std::string chosen;
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kPayload)) {
+            chosen = static_cast<const char*>(payload->Data);
+            if (!isTextureFile(chosen)) {
+                notify("This is not a texture", true);
+                chosen.clear();
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::BeginPopup("textures")) {
+        if (ImGui::Selectable("Browse...")) chosen = FileDialog::open(window_.handle(), FileDialog::Type::Texture);
+        ImGui::Separator();
+        if (ImGui::BeginChild("##list", ImVec2(ui::px(280), ui::px(240)))) {
+            for (const AssetInfo& a : assets_->assets()) {
+                if (a.type != AssetType::Texture) continue;
+                ImGui::PushID(a.path.c_str());
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float  row = ui::px(28);
+                if (ImGui::Selectable("##texture", a.path == ref.path, 0, ImVec2(0, row))) {
+                    chosen = a.path;
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::IsItemVisible()) {
+                    drawAssetThumbnail(a, ImVec2(at.x + inset, at.y + inset), row - 2 * inset);
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + row + inset, std::round(at.y + (row - ImGui::GetFontSize()) * 0.5f)), ui::color::kText, a.name.c_str());
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::EndPopup();
+    }
+    if (used) {
+        ImGui::SameLine(0.0f, gap);
+        if (ui::iconButton("##clear", ui::Icon::Trash, nullptr, ImVec2(height, height))) ref = {};
+        ImGui::SetItemTooltip("Remove the texture");
+    }
+    ImGui::PopID();
+    std::string error;
+    if (!chosen.empty() && !assignTexture(surface, slot, chosen, error)) notify("Could not load " + files::fileName(chosen) + ": " + error, true);
+}

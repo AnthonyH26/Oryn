@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent/EngineHost.h"
+#include "assets/AssetDatabase.h"
 #include "render/VkCommon.h"
 #include "scene/Camera.h"
 #include "scene/History.h"
@@ -13,14 +14,16 @@
 #include <string>
 
 struct ImDrawData;
+struct ImVec2;
 class PhysicsWorld;
 class PluginManager;
 class Renderer;
+class ThumbnailAtlas;
 class VulkanContext;
 class Window;
 
 // Real-time scene editor UI: menus, hierarchy, inspector, gizmos, picking, camera controls,
-// scene files, undo and play mode (the last three are in EditorSession.cpp).
+// scene files, undo and play mode (the last three are in EditorSession.cpp), and assets (EditorAssets.cpp).
 // It is also the EngineHost through which plugins, and so AI agents, work with the engine (EditorHost.cpp).
 class Editor final : private EngineHost {
 public:
@@ -46,10 +49,16 @@ private:
     void setupDockspace();
     void drawMenuBar();
     void drawHierarchy();
-    void drawEntityRow(int index);
+    void drawEntityRow(entt::entity e);
     void drawInspector();
-    void drawMaterial(Entity& e);
-    void drawPhysics(Entity& e);
+    // Title with a remove button; false if the entity lacks the component or it was just removed.
+    template <typename C> bool componentSection(entt::entity e, const char* title);
+    void drawMesh(MeshRenderer& mesh);
+    void drawMaterial(Surface& surface, const MeshRenderer* mesh);
+    void drawLight(PointLight& light);
+    void drawPhysics(RigidBody& body, bool player);
+    void drawPlayer(PlayerController& player);
+    void drawAddComponent(entt::entity e);
     void drawEnvironment();
     void drawToolbar();
     void drawViewportOverlay();
@@ -58,7 +67,23 @@ private:
     void handleShortcuts();
     void handleViewportInput();
 
+    // Assets.
+    void      initAssets();
+    void      updateAssets();
+    bool      addModelFile(const std::string& path, const glm::vec3* position);
+    bool      applyTexture(entt::entity entity, TextureSlot slot, const std::string& path);
+    void      importModel();
+    glm::vec3 dropPoint(const glm::vec2& mouse) const;
+    void      dropAsset(const std::string& path, const glm::vec2& mouse);
+    void      handleDrops();
+    void      drawAssets();
+    void      drawAssetTile(const AssetInfo& asset, ImVec2 size);
+    void      drawAssetThumbnail(const AssetInfo& asset, ImVec2 position, float size);
+    void      drawTextureSlot(Surface& surface, TextureSlot slot, const char* label);
+
     // EngineHost.
+    AssetDatabase& assets() override { return *assets_; }
+    bool           setAssetFolder(const std::string& path, std::string& message) override;
     Scene&      scene() override { return scene_; }
     Camera&     camera() override { return camera_; }
     void        commitEdit() override;
@@ -85,7 +110,6 @@ private:
     void perform(FileAction action);
     void sceneReplaced(const std::string& path);
     bool save(bool chooseFile);
-    void importModel();
     void notify(const std::string& message) { notify(message, false); }
     void updateTitle();
     void drawUnsavedPrompt();
@@ -103,7 +127,9 @@ private:
     void addLight();
     void addPlayer();
     void focusSelected();
-    int  pick(const glm::vec2& mousePos) const;
+    bool hasExtent(entt::entity e) const;
+    entt::entity pick(const glm::vec2& mousePos) const;
+    entt::entity pickMesh(const glm::vec2& mousePos, float* distance) const;  // ignores lights; `distance` is along the ray
 
     VulkanContext& ctx_;
     Window&        window_;
@@ -137,10 +163,15 @@ private:
     std::unique_ptr<PhysicsWorld> physics_;  // exists only while playing
     bool                          paused_ = false;
     SceneState                    playBackup_;
-    int                           playSelected_ = -1;
+    EntityId                      playSelected_ = 0;
     Camera                        playCamera_;
 
-    std::unique_ptr<PluginManager> plugins_;
+    std::unique_ptr<PluginManager>  plugins_;
+    std::unique_ptr<AssetDatabase>  assets_;
+    std::unique_ptr<ThumbnailAtlas> thumbnails_;
+    std::string                     assetSearch_;
+    int                             assetFilter_ = 0;  // all, models, textures
+    bool                            showAssets_  = true;
 
     bool showDemo_   = false;
     bool layoutInit_ = false;

@@ -5,7 +5,8 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 ## Build (Windows, Visual Studio 2022 + Vulkan SDK)
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
-GLFW, GLM, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib and stb are downloaded by CMake.
+GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
+meshoptimizer and Basis Universal are downloaded by CMake.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -21,6 +22,8 @@ Debug builds enable the validation layer automatically.
 | Input | Action |
 |---|---|
 | Hierarchy buttons / **Add** menu | Add Cube, Sphere, Cylinder, Cone, Plane, Torus |
+| Drag from **Assets** | Models into the viewport; textures onto an object or an Inspector slot |
+| Drag from Windows Explorer | The same, for files anywhere on disk |
 | LMB in viewport | Select object (ray picking) |
 | RMB drag | Orbit camera |
 | MMB drag / Shift+RMB drag | Pan |
@@ -31,19 +34,50 @@ Debug builds enable the validation layer automatically.
 | F | Focus selected (also: double-click in hierarchy) |
 | Ctrl+D / Del / Esc | Duplicate / Delete / Deselect |
 
-The Inspector edits name, shape, position/rotation/scale, colour, and the wrap-around
-rainbow gradient material. Panels are dockable; the layout is saved to `editor_layout_v2.ini`.
+The Inspector edits the name, the transform and the components of the selected entity; *Add component* adds more, and
+the bin beside a component removes it. Panels are dockable; the layout is saved to `editor_layout_v2.ini`.
 
 ## Features
 
+- **Entity component system**: a scene is an [EnTT](https://github.com/skypjack/entt) registry. Every entity has a name and
+  a transform, and any combination of *Mesh*, *Material*, *Light*, *Physics* and *Player*; see [below](#entities-and-components).
 - **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
-  `VulkanEngine.exe scenes\demo.scene` opens one directly.
+  `VulkanEngine.exe scenes\demo.scene` opens one directly. Files made before the component system (version 1) still open;
+  saving writes version 2, which older builds of the engine cannot read.
 - **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
 - **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
-- **Player**: any object with *Player* ticked is moved with WASD, jumps with Space, and is followed by the camera.
+- **Player**: any entity with a *Player* component is moved with WASD, jumps with Space, and is followed by the camera.
 - **Lighting**: sun with soft shadows, up to 16 point lights (no shadows), roughness / metallic / glow materials.
-- **Model import**: Wavefront `.obj` geometry (no textures or materials). Models are referenced by the scene, not copied.
+- **Model import**: glTF 2.0 (`.glb`, `.gltf`; preferred) and `.obj` with `.mtl`, including materials and textures. A file
+  becomes one object. Models and textures are referenced by the scene, not copied.
+  Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) textures.
+  Not supported: animation, morph targets, WebP textures.
   Moving models collide as their convex hull; static ones use their exact triangles.
+
+- **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
+  transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, KTX2 with Basis Universal).
+  Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up.
+- **Assets panel**: finds all models and textures in the asset folder (`assets/`, change it with *Folder...*) and its
+  subfolders, with thumbnails. Changes on disk show up within seconds, also in the scene. Thumbnails and details are
+  cached in `editor_cache/`, which can be deleted at any time; models themselves are read again at each start.
+
+## Entities and components
+
+| Component | JSON key | |
+|---|---|---|
+| `Transform` | `position`, `rotation`, `scale` | Always present, like the name |
+| `MeshRenderer` | `mesh` | A primitive or a model |
+| `Surface` | `material` | Without one, a mesh uses the materials of its model, or plain grey |
+| `PointLight` | `light` | |
+| `RigidBody` | `rigidBody` | Shaped like the mesh; without one, an invisible box of the entity's scale |
+| `PlayerController` | `player` | Always moves as a dynamic body |
+
+Scene files and the agent tools use the same JSON: `{"name": "Lantern", "position": [0, 2, 0], "mesh": {"shape": "Sphere"}, "light": {"intensity": 9}}`.
+
+Systems (renderer, physics, picking) read the registry through EnTT views. Entities are created and destroyed only through
+`Scene`, which also keeps their order. Undo, play mode and files work on `EntityData`, a plain copy of an entity. `entt::entity`
+handles change when a scene is restored; the `id` that agents see does not, and is never reused while the program runs.
+Entities have no parents yet. The steps for adding a component are at the top of `src/scene/Components.h`.
 
 ## Plugins and AI agents
 
@@ -59,10 +93,11 @@ Agents then work in the same live scene as you: every change they make is visibl
 
 | Tools | |
 |---|---|
-| `get_scene`, `screenshot` | Look at the scene. The only ones available in *Read-only* mode |
+| `get_scene`, `screenshot`, `list_assets`, `preview_asset` | Look at the scene and the assets. The only ones available in *Read-only* mode |
 | `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches |
 | `set_camera`, `select_entity` | Show something to the user |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
+| `set_asset_folder` | Choose where to look for assets |
 | `undo`, `redo`, `new_scene`, `open_scene`, `save_scene` | History and files |
 
 The server accepts connections only from this computer and refuses requests made by web pages. It has no password, so any
@@ -73,7 +108,7 @@ To add a plugin, derive from `Plugin` (`src/plugins/Plugin.h`) and register it i
 
 ## Tests
 
-Headless tests cover undo, model import, scene files, physics, the agent tools and the MCP server:
+Headless tests cover undo, entities and components, model and texture import, compressed files, the asset folder and its cache, scene files, physics, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -88,14 +123,18 @@ ctest --test-dir build -C Debug -j4
 | `src/render/VulkanContext.*` | Instance, validation, surface, GPU selection, device/queue, MSAA level |
 | `src/render/Swapchain.*` | Swapchain, MSAA colour + depth targets, recreation on resize |
 | `src/render/Mesh.*` | Procedural primitives and grid |
-| `src/render/MeshLibrary.*` | `.obj` import and cache |
-| `src/render/Renderer.*` | Pipelines (solid, outline, lines, sun shadow map), per-frame UBO, draws scene + UI |
-| `src/scene/Scene.*`, `Camera.*` | Entities, environment, orbit camera, picking rays |
-| `src/scene/SceneIO.*`, `History.h` | Scene files, undo/redo |
+| `src/assets/` | glTF / OBJ / image import, decompression, previews and their cache, `AssetDatabase` (watches the asset folder) |
+| `src/render/MeshLibrary.*`, `TextureLibrary.*` | Models and textures in use, loaded once each |
+| `src/render/GpuTextures.*` | Texture upload, mipmaps |
+| `src/render/Renderer.*` | Pipelines (solid, transparent, outline, lines, sun shadow map), per-frame UBO, draws scene + UI |
+| `src/scene/Components.*` | The components, and `EntityData`, an entity as a plain value |
+| `src/scene/Scene.*`, `Camera.*` | Registry, entity order, environment, orbit camera, picking rays |
+| `src/scene/SceneIO.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
 | `src/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
 | `src/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |
 | `src/editor/EditorSession.cpp` | Scene file handling, play mode |
+| `src/editor/EditorAssets.cpp`, `ThumbnailAtlas.*` | Assets panel, drag and drop, texture slots |
 | `src/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
 | `src/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
 | `src/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |
-| `shaders/mesh.vert/.frag` | Lit / rainbow-gradient / unlit shading |
+| `shaders/mesh.vert/.frag` | Lit / rainbow-gradient / unlit shading, normal maps |

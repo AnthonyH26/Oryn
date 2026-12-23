@@ -65,7 +65,21 @@ FetchContent_Declare(jolt
     SOURCE_SUBDIR  Build
     SYSTEM)
 
-# cpp-httplib - HTTP for the MCP server; stb - screenshots as JPEG
+# EnTT - entity component system
+FetchContent_Declare(entt
+    GIT_REPOSITORY https://github.com/skypjack/entt.git
+    GIT_TAG        v4.0.0
+    GIT_SHALLOW    TRUE
+    SYSTEM)
+
+# cgltf - glTF parser
+FetchContent_Declare(cgltf
+    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+    GIT_TAG        v1.15
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _not_a_dir)
+
+# cpp-httplib - HTTP for the MCP server; stb - reading and writing images
 FetchContent_Declare(httplib
     GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
     GIT_TAG        v0.72.0
@@ -76,16 +90,66 @@ FetchContent_Declare(stb
     GIT_TAG        21866938dc8288aec83f31bb02e655a0d3847cd7
     SOURCE_SUBDIR  _not_a_dir)
 
-FetchContent_MakeAvailable(glfw glm imgui imguizmo json jolt httplib stb)
+# Decoders for compressed glTF files. meshoptimizer - EXT/KHR_meshopt_compression
+set(MESHOPT_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+    GIT_TAG        v1.3
+    GIT_SHALLOW    TRUE
+    SYSTEM)
+
+# Fetches only some folders of a repository: these two contain hundreds of megabytes of test files and demos.
+find_package(Git REQUIRED)
+function(declare_sparse name url tag folders)
+    FetchContent_Declare(${name}
+        DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
+        COMMAND ${GIT_EXECUTABLE} -c advice.detachedHead=false clone --quiet --depth 1 --filter=blob:none --sparse --branch ${tag} ${url} <SOURCE_DIR>
+        COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> sparse-checkout set ${folders}
+        ${ARGN})
+endfunction()
+# draco - KHR_draco_mesh_compression; basisu - KTX2 textures (KHR_texture_basisu)
+set(DRACO_INSTALL OFF CACHE BOOL "" FORCE)
+declare_sparse(draco  https://github.com/google/draco.git 1.5.9 "src;cmake" EXCLUDE_FROM_ALL SYSTEM)
+declare_sparse(basisu https://github.com/BinomialLLC/basis_universal.git v2_1_0r "transcoder;zstd" SOURCE_SUBDIR _not_a_dir)
+
+FetchContent_MakeAvailable(glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu)
+
+add_library(basisu_transcoder STATIC ${basisu_SOURCE_DIR}/transcoder/basisu_transcoder.cpp ${basisu_SOURCE_DIR}/zstd/zstddeclib.c)
+target_include_directories(basisu_transcoder SYSTEM PUBLIC ${basisu_SOURCE_DIR}/transcoder)
+target_compile_definitions(basisu_transcoder PUBLIC BASISD_SUPPORT_KTX2=1 BASISD_SUPPORT_KTX2_ZSTD=1)
+if(MSVC)
+    target_compile_options(basisu_transcoder PRIVATE /w /utf-8)
+endif()
+
+# Importing models and images, and the watched asset folder. Needs no window or GPU.
+find_package(Threads REQUIRED)
+add_library(assets STATIC
+    src/assets/ThirdParty.cpp
+    src/assets/Files.cpp
+    src/assets/Image.cpp
+    src/assets/Compression.cpp
+    src/assets/ModelImporter.cpp
+    src/assets/GltfImporter.cpp
+    src/assets/ObjImporter.cpp
+    src/assets/Preview.cpp
+    src/assets/AssetDatabase.cpp
+    src/render/Mesh.cpp)
+target_include_directories(assets PUBLIC src)
+target_include_directories(assets SYSTEM PRIVATE ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR})
+target_link_libraries(assets PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json Threads::Threads
+    meshoptimizer draco::draco basisu_transcoder)
+target_compile_definitions(assets PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
+if(MSVC)
+    target_compile_options(assets PRIVATE /W4 /permissive- /utf-8)
+endif()
 
 # The agent interface: MCP server and tools. Independent of the editor, so the tests can use it too.
 add_library(agent STATIC
     src/agent/AgentTools.cpp
-    src/agent/McpServer.cpp
-    src/agent/StbImageWrite.cpp)
+    src/agent/McpServer.cpp)
 target_include_directories(agent PUBLIC src)
 target_include_directories(agent SYSTEM PRIVATE ${httplib_SOURCE_DIR} ${stb_SOURCE_DIR})
-target_link_libraries(agent PUBLIC glm::glm nlohmann_json::nlohmann_json)
+target_link_libraries(agent PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json)
 target_compile_definitions(agent PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
 if(WIN32)
     target_link_libraries(agent PUBLIC ws2_32)
@@ -122,7 +186,7 @@ set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
-set(SHADER_FILES mesh.vert mesh.frag shadow.vert)
+set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})
     set(out ${SHADER_OUT_DIR}/${shader}.spv)
@@ -143,9 +207,11 @@ add_executable(VulkanEngine
     src/core/Window.cpp
     src/render/VulkanContext.cpp
     src/render/Swapchain.cpp
-    src/render/Mesh.cpp
+    src/render/GpuTextures.cpp
     src/render/Renderer.cpp
     src/render/MeshLibrary.cpp
+    src/render/TextureLibrary.cpp
+    src/scene/Components.cpp
     src/scene/Scene.cpp
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
@@ -154,6 +220,8 @@ add_executable(VulkanEngine
     src/editor/Editor.cpp
     src/editor/EditorSession.cpp
     src/editor/EditorHost.cpp
+    src/editor/EditorAssets.cpp
+    src/editor/ThumbnailAtlas.cpp
     src/plugins/PluginManager.cpp
     src/plugins/McpPlugin.cpp
     src/editor/Theme.cpp)
@@ -161,12 +229,13 @@ add_executable(VulkanEngine
 target_include_directories(VulkanEngine PRIVATE src)
 target_link_libraries(VulkanEngine PRIVATE volk glfw glm::glm imgui nlohmann_json::nlohmann_json Jolt agent)
 if(WIN32)
-    target_link_libraries(VulkanEngine PRIVATE dwmapi comdlg32)  # dark title bar, file dialogs
+    target_link_libraries(VulkanEngine PRIVATE dwmapi comdlg32 ole32)  # dark title bar, file dialogs
 endif()
 target_compile_definitions(VulkanEngine PRIVATE
     GLM_FORCE_DEPTH_ZERO_TO_ONE
     GLM_FORCE_RADIANS
     NOMINMAX
+    ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
     SHADER_DIR="${SHADER_OUT_DIR}/")
 add_dependencies(VulkanEngine shaders)
 
@@ -182,19 +251,23 @@ enable_testing()
 add_executable(engine_tests
     tests/engine_tests.cpp
     tests/agent_tests.cpp
-    src/render/Mesh.cpp
+    tests/asset_tests.cpp
+    tests/compression_tests.cpp
     src/render/MeshLibrary.cpp
+    src/render/TextureLibrary.cpp
+    src/scene/Components.cpp
     src/scene/Scene.cpp
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
     src/physics/PhysicsWorld.cpp)
 target_include_directories(engine_tests PRIVATE src)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
-target_link_libraries(engine_tests PRIVATE glm::glm imgui nlohmann_json::nlohmann_json Jolt agent)
-target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
+target_link_libraries(engine_tests PRIVATE glm::glm imgui nlohmann_json::nlohmann_json Jolt agent
+    meshoptimizer draco::draco)  # to make compressed test files
+target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite history obj io physics tools mcp)
+foreach(suite history ecs obj io physics tools mcp gltf assets compression)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

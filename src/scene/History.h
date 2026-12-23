@@ -12,17 +12,17 @@ public:
     void reset(const Scene& scene) {
         undo_.clear();
         redo_.clear();
-        current_ = {scene.state(), scene.selected};
+        current_ = {scene.state(), scene.selectedId()};
     }
 
     void commit(const Scene& scene) {
-        if (!(scene.state() == current_.state)) {
+        if (!scene.matches(current_.state)) {
             undo_.push_back(std::move(current_));
             if (undo_.size() > kMaxSteps) undo_.erase(undo_.begin());
             redo_.clear();
             current_.state = scene.state();
         }
-        current_.selected = scene.selected;
+        current_.selected = scene.selectedId();
     }
 
     void undo(Scene& scene) { step(scene, undo_, redo_); }
@@ -35,7 +35,7 @@ private:
 
     struct Snapshot {
         SceneState state;
-        int        selected = -1;
+        EntityId   selected = 0;
     };
 
     void step(Scene& scene, std::vector<Snapshot>& from, std::vector<Snapshot>& to) {

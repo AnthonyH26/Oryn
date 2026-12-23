@@ -1,6 +1,7 @@
 #include "core/Window.h"
 
 #include <algorithm>
+#include <utility>
 
 #ifdef _WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
@@ -59,6 +60,7 @@ Window::Window(int width, int height, const char* title) {
 
     glfwSetWindowUserPointer(window_, this);
     glfwSetFramebufferSizeCallback(window_, onFramebufferResize);
+    glfwSetDropCallback(window_, onDrop);
 
     useDarkTitleBar(window_);
     glfwSetWindowSizeLimits(window_, minWidth, minHeight, GLFW_DONT_CARE, GLFW_DONT_CARE);
@@ -92,6 +94,19 @@ float Window::contentScale() const {
     float x = 1.0f, y = 1.0f;
     glfwGetWindowContentScale(window_, &x, &y);
     return x;
+}
+
+std::vector<std::string> Window::takeDroppedFiles(glm::vec2& position) {
+    position = dropPosition_;
+    return std::exchange(dropped_, {});
+}
+
+void Window::onDrop(GLFWwindow* window, int count, const char** paths) {
+    auto*  self = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    double x = 0.0, y = 0.0;
+    glfwGetCursorPos(window, &x, &y);
+    self->dropPosition_ = {static_cast<float>(x), static_cast<float>(y)};
+    self->dropped_.insert(self->dropped_.end(), paths, paths + count);
 }
 
 bool Window::consumeResized() {

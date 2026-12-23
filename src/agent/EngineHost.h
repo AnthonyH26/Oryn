@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+class AssetDatabase;
 class Camera;
 class Scene;
 
@@ -37,6 +38,9 @@ public:
     virtual void        newScene()                = 0;  // these two discard unsaved changes
     virtual bool        openSceneFile(const std::string& path, std::string& message) = 0;
     virtual bool        saveSceneFile(const std::string& path, std::string& message) = 0;
+
+    virtual AssetDatabase& assets() = 0;
+    virtual bool           setAssetFolder(const std::string& path, std::string& message) = 0;
 
     virtual bool isPlaying() const = 0;
     virtual bool isPaused() const  = 0;

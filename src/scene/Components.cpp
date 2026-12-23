@@ -1,0 +1,76 @@
+#include "scene/Components.h"
+
+#include "render/MeshLibrary.h"
+#include "render/TextureLibrary.h"
+
+#include <imgui.h>
+#include <ImGuizmo.h>
+
+#include <glm/gtc/type_ptr.hpp>
+
+#include <algorithm>
+#include <cctype>
+
+// Compose/decompose through ImGuizmo so the inspector values and the gizmo agree exactly.
+glm::mat4 Transform::matrix() const {
+    glm::mat4 m(1.0f);
+    ImGuizmo::RecomposeMatrixFromComponents(&position.x, &rotation.x, &scale.x, glm::value_ptr(m));
+    return m;
+}
+
+void Transform::setFromMatrix(const glm::mat4& m) {
+    ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(m), &position.x, &rotation.x, &scale.x);
+}
+
+const MeshData& MeshRenderer::mesh() const { return modelId >= 0 ? MeshLibrary::get(modelId).data : primitiveMesh(shape); }
+
+void MeshRenderer::setShape(PrimitiveType type) { *this = {type, {}, -1}; }
+
+bool MeshRenderer::hasMaterials() const { return modelId >= 0 && !MeshLibrary::get(modelId).materials.empty(); }
+
+Surface defaultSurface(const MeshRenderer* mesh) {
+    Surface s;
+    s.imported = mesh && mesh->hasMaterials();
+    if (s.imported) s.color = glm::vec3(1.0f);
+    return s;
+}
+
+const char* textureSlotName(TextureSlot slot) {
+    static const char* const kNames[] = {"colour", "normal", "metallic/roughness"};
+    return kNames[static_cast<int>(slot)];
+}
+
+const Surface::TextureRef& textureRef(const Surface& s, TextureSlot slot) {
+    return slot == TextureSlot::Color ? s.colorMap : slot == TextureSlot::Normal ? s.normalMap : s.metallicRoughnessMap;
+}
+
+Surface::TextureRef& textureRef(Surface& s, TextureSlot slot) {
+    return const_cast<Surface::TextureRef&>(textureRef(static_cast<const Surface&>(s), slot));
+}
+
+TextureSlot guessTextureSlot(const std::string& path) {
+    std::string name = files::toUtf8(files::toPath(path).stem());
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    auto has     = [&](const char* part) { return name.find(part) != std::string::npos; };
+    auto endsIn  = [&](const char* part) { return name.ends_with(part); };
+    if (has("normal") || has("nrm") || endsIn("_n") || endsIn("_nor") || endsIn("_norm")) return TextureSlot::Normal;
+    if (has("rough") || has("metal") || endsIn("_orm") || endsIn("_mr") || endsIn("_arm")) return TextureSlot::MetallicRoughness;
+    return TextureSlot::Color;
+}
+
+bool assignTexture(Surface& s, TextureSlot slot, const std::string& path, std::string& error) {
+    Surface::TextureRef& ref = textureRef(s, slot);
+    if (path.empty()) {
+        ref = {};
+        return true;
+    }
+    const std::string full = files::normalized(path);
+    const int         id   = TextureLibrary::load(full, slot == TextureSlot::Color, error);
+    if (id < 0) return false;
+    if (ref.path.empty() && slot == TextureSlot::Color) s.color = glm::vec3(1.0f);
+    if (ref.path.empty() && slot == TextureSlot::MetallicRoughness) s.roughness = s.metallic = 1.0f;
+    if (slot == TextureSlot::Color) s.gradient = false;
+    ref        = {full, id};
+    s.imported = false;
+    return true;
+}

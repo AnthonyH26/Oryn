@@ -10,7 +10,10 @@
 
 void Editor::enableMcp(int port) { plugins_->enableMcp(port); }
 
-void Editor::updateInBackground() { plugins_->update(); }
+void Editor::updateInBackground() {
+    updateAssets();
+    plugins_->update();
+}
 
 void Editor::commitEdit() {
     if (!playing()) history_.commit(scene_);
@@ -43,15 +46,16 @@ bool Editor::openSceneFile(const std::string& path, std::string& message) {
     if (!loadScene(path, state, camera, message)) return false;
     stopPlaying();
     camera_ = camera;
-    scene_.setState(state, -1);
+    scene_.setState(state, 0);
     sceneReplaced(path);
     return true;
 }
 
 bool Editor::saveSceneFile(const std::string& path, std::string& message) {
-    if (!saveScene(path, scene_, camera_, message)) return false;
+    SceneState state = scene_.state();
+    if (!saveScene(path, state, camera_, message)) return false;
     scenePath_  = path;
-    savedState_ = scene_.state();
+    savedState_ = std::move(state);
     return true;
 }
 

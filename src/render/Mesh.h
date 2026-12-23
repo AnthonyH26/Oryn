@@ -8,11 +8,24 @@
 struct Vertex {
     glm::vec3 position;
     glm::vec3 normal;
+    glm::vec2 uv{0.0f};                // (0, 0) is the top left corner of a texture
+    glm::vec4 tangent{0.0f};           // w = handedness, or 0 if unknown (the shader then derives it)
+    uint32_t  color = 0xffffffffu;     // linear RGBA, 8 bits each, red in the lowest byte
+
+    void setColor(const glm::vec4& linear);
+};
+
+// A range of indices drawn with one material.
+struct MeshPart {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    int      material   = 0;
 };
 
 struct MeshData {
     std::vector<Vertex>   vertices;
     std::vector<uint32_t> indices;
+    std::vector<MeshPart> parts;  // of imported models; empty means one part
 };
 
 enum class PrimitiveType : int { Cube, Sphere, Cylinder, Cone, Plane, Torus, Count };

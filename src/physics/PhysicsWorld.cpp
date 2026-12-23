@@ -94,11 +94,12 @@ JPH::Ref<JPH::Shape> triangleMesh(const MeshData& mesh, const glm::vec3& scale) 
 }
 
 // Exact shapes where Jolt has them; otherwise triangles for static bodies and a convex hull for moving ones.
-JPH::Ref<JPH::Shape> makeShape(const Entity& e, bool moving) {
-    const glm::vec3 s = glm::max(e.scale, glm::vec3(0.01f));
-    if (e.meshId < 0) {
+JPH::Ref<JPH::Shape> makeShape(const MeshRenderer* mesh, const glm::vec3& scale, bool moving) {
+    const glm::vec3 s = glm::max(scale, glm::vec3(0.01f));
+    if (!mesh) return box(s * 0.5f);
+    if (mesh->modelId < 0) {
         const bool round = std::abs(s.x - s.z) < 1e-3f * s.x;
-        switch (e.type) {
+        switch (mesh->shape) {
             case PrimitiveType::Cube: return box(s * 0.5f);
             case PrimitiveType::Plane: {
                 // A slab whose top is the visible surface, so that fast objects don't fall through.
@@ -115,9 +116,9 @@ JPH::Ref<JPH::Shape> makeShape(const Entity& e, bool moving) {
             default: break;
         }
     }
-    JPH::Ref<JPH::Shape> shape = moving ? convexHull(e.mesh(), s) : triangleMesh(e.mesh(), s);
+    JPH::Ref<JPH::Shape> shape = moving ? convexHull(mesh->mesh(), s) : triangleMesh(mesh->mesh(), s);
     if (shape) return shape;
-    return box(s * (e.meshId >= 0 ? MeshLibrary::get(e.meshId).halfExtents : glm::vec3(0.5f)));  // degenerate geometry
+    return box(s * (mesh->modelId >= 0 ? MeshLibrary::get(mesh->modelId).halfExtents : glm::vec3(0.5f)));  // degenerate geometry
 }
 
 struct Pose {
@@ -129,9 +130,9 @@ struct Pose {
 
 struct PhysicsWorld::Impl {
     struct Body {
-        size_t      entity = 0;
-        JPH::BodyID id;
-        Pose        previous, current;
+        entt::entity entity = entt::null;
+        JPH::BodyID  id;
+        Pose         previous, current;
     };
 
     JPH::BroadPhaseLayerInterfaceTable      broadPhaseLayers{2, 2};
@@ -153,11 +154,11 @@ struct PhysicsWorld::Impl {
         layerPairs.EnableCollision(kMovingLayer, kMovingLayer);
     }
 
-    void drivePlayer(const Entity& e, const Body& b, const glm::vec3& move) {
+    void drivePlayer(const PlayerController& p, const Body& b, const glm::vec3& move) {
         JPH::BodyInterface& bodies   = system.GetBodyInterface();
         const JPH::Vec3     velocity = bodies.GetLinearVelocity(b.id);
-        JPH::Vec3           wanted(move.x * e.moveSpeed, velocity.GetY(), move.z * e.moveSpeed);
-        if (jumpQueued && gravity > 0.0f && onGround(b)) wanted.SetY(std::sqrt(2.0f * gravity * e.jumpHeight));
+        JPH::Vec3           wanted(move.x * p.moveSpeed, velocity.GetY(), move.z * p.moveSpeed);
+        if (jumpQueued && gravity > 0.0f && onGround(b)) wanted.SetY(std::sqrt(2.0f * gravity * p.jumpHeight));
         bodies.SetLinearVelocity(b.id, wanted);
     }
 
@@ -191,7 +192,7 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
     impl_       = std::make_unique<Impl>();
     Impl& w     = *impl_;
     w.gravity   = scene.environment.gravity;
-    const auto maxBodies = static_cast<JPH::uint>(std::max<size_t>(scene.entities.size() + 1, 1024));
+    const auto maxBodies = static_cast<JPH::uint>(std::max<size_t>(scene.entities().size() + 1, 1024));
     w.system.Init(maxBodies, 0, std::max(maxBodies * 8, 16384u), std::max(maxBodies * 4, 8192u), w.broadPhaseLayers,
                   w.layerVsBroad, w.layerPairs);
     w.system.SetGravity(JPH::Vec3(0, -w.gravity, 0));
@@ -204,32 +205,36 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
         bodies.CreateAndAddBody(ground, JPH::EActivation::DontActivate);
     }
 
-    for (size_t i = 0; i < scene.entities.size(); ++i) {
-        const Entity& e = scene.entities[i];
-        if (e.kind != EntityKind::Mesh || (e.body == BodyType::None && !e.player)) continue;
-        const bool moving = e.player || e.body == BodyType::Dynamic;
+    // In scene order rather than through a view, so that every run of the same scene gives the same result.
+    for (const entt::entity e : scene.entities()) {
+        const RigidBody* component = scene.find<RigidBody>(e);
+        const bool       player    = scene.has<PlayerController>(e);
+        if (!component && !player) continue;
+        const RigidBody  body      = component ? *component : RigidBody{};
+        const Transform& transform = scene.transform(e);
+        const bool       moving    = player || body.type == RigidBody::Type::Dynamic;
 
-        const glm::mat4 m = e.modelMatrix();
+        const glm::mat4 m = transform.matrix();
         const glm::mat3 r(glm::normalize(glm::vec3(m[0])), glm::normalize(glm::vec3(m[1])), glm::normalize(glm::vec3(m[2])));
-        const Pose      pose{e.position, glm::normalize(glm::quat_cast(r))};
+        const Pose      pose{transform.position, glm::normalize(glm::quat_cast(r))};
 
-        JPH::BodyCreationSettings s(makeShape(e, moving), JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
+        JPH::BodyCreationSettings s(makeShape(scene.find<MeshRenderer>(e), transform.scale, moving), JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
                                     JPH::Quat(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w),
                                     moving ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
                                     moving ? kMovingLayer : kStaticLayer);
-        s.mFriction    = e.player ? 0.0f : e.friction;  // a player must not stick to walls
-        s.mRestitution = e.player ? 0.0f : e.bounciness;
+        s.mFriction    = player ? 0.0f : body.friction;  // a player must not stick to walls
+        s.mRestitution = player ? 0.0f : body.bounciness;
         if (moving) {
             s.mOverrideMassProperties       = JPH::EOverrideMassProperties::CalculateInertia;
-            s.mMassPropertiesOverride.mMass = std::max(e.mass, 0.01f);
+            s.mMassPropertiesOverride.mMass = std::max(body.mass, 0.01f);
             s.mMotionQuality                = JPH::EMotionQuality::LinearCast;  // no tunnelling at high speed
         }
-        if (e.player) {
+        if (player) {
             s.mAllowedDOFs   = JPH::EAllowedDOFs::TranslationX | JPH::EAllowedDOFs::TranslationY | JPH::EAllowedDOFs::TranslationZ;
             s.mAllowSleeping = false;
         }
         const JPH::BodyID id = bodies.CreateAndAddBody(s, moving ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
-        if (moving && !id.IsInvalid()) w.moving.push_back({i, id, pose, pose});
+        if (moving && !id.IsInvalid()) w.moving.push_back({e, id, pose, pose});
     }
     w.system.OptimizeBroadPhase();
 }
@@ -244,8 +249,7 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
     while (w.accumulator >= kStep) {
         w.accumulator -= kStep;
         for (Impl::Body& b : w.moving) {
-            const Entity& e = scene.entities[b.entity];
-            if (e.player) w.drivePlayer(e, b, input.move);
+            if (const auto* player = scene.find<PlayerController>(b.entity)) w.drivePlayer(*player, b, input.move);
         }
         w.jumpQueued = false;
         w.system.Update(kStep, 1, &w.tempAllocator, &w.jobs);
@@ -258,12 +262,12 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
     // Blend the last two steps so motion is smooth at any frame rate.
     const float t = w.accumulator / kStep;
     for (const Impl::Body& b : w.moving) {
-        Entity&         e     = scene.entities[b.entity];
-        const glm::vec3 scale = e.scale;
-        const glm::mat4 m     = glm::translate(glm::mat4(1.0f), glm::mix(b.previous.position, b.current.position, t)) *
+        Transform&      transform = scene.transform(b.entity);
+        const glm::vec3 scale     = transform.scale;
+        const glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::mix(b.previous.position, b.current.position, t)) *
                             glm::mat4_cast(glm::slerp(b.previous.rotation, b.current.rotation, t)) *
                             glm::scale(glm::mat4(1.0f), scale);
-        e.setFromMatrix(m);
-        e.scale = scale;  // avoid drift from the decomposition
+        transform.setFromMatrix(m);
+        transform.scale = scale;  // avoid drift from the decomposition
     }
 }

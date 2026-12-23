@@ -22,15 +22,16 @@ int main(int argc, char** argv) {
         Camera camera;
 
         // Starter scene: the original wrap-around gradient cube, on a floor just below the grid lines.
-        int cube = scene.add(PrimitiveType::Cube, {0.0f, 0.5f, 0.0f});
-        scene.entities[cube].gradient = true;
-        scene.entities[cube].name     = "Gradient Cube";
-        Entity& ground  = scene.entities[scene.add(PrimitiveType::Plane, {0.0f, -0.005f, 0.0f})];
-        ground.name     = "Ground";
-        ground.scale    = {20.0f, 1.0f, 20.0f};
-        ground.color    = {0.42f, 0.44f, 0.48f};
-        ground.roughness = 0.9f;
-        scene.selected  = -1;
+        const entt::entity cube = scene.add(PrimitiveType::Cube, {0.0f, 0.5f, 0.0f});
+        scene.name(cube) = "Gradient Cube";
+        scene.find<Surface>(cube)->gradient = true;
+        const entt::entity ground = scene.add(PrimitiveType::Plane, {0.0f, -0.005f, 0.0f});
+        scene.name(ground)            = "Ground";
+        scene.transform(ground).scale = {20.0f, 1.0f, 20.0f};
+        Surface& surface  = *scene.find<Surface>(ground);
+        surface.color     = {0.42f, 0.44f, 0.48f};
+        surface.roughness = 0.9f;
+        scene.selected    = entt::null;
 
         Editor editor(context, window, renderer, scene, camera);
 

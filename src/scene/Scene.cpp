@@ -2,14 +2,8 @@
 
 #include "render/MeshLibrary.h"
 
-#include <imgui.h>
-#include <ImGuizmo.h>
-
-#include <glm/gtc/type_ptr.hpp>
-
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
 
 namespace {
 
@@ -20,122 +14,163 @@ const glm::vec3 kPalette[] = {
 
 }  // namespace
 
-// Compose/decompose through ImGuizmo so the inspector values and the gizmo agree exactly.
-glm::mat4 Entity::modelMatrix() const {
-    glm::mat4 m(1.0f);
-    ImGuizmo::RecomposeMatrixFromComponents(&position.x, &rotation.x, &scale.x, glm::value_ptr(m));
-    return m;
-}
-
-void Entity::setFromMatrix(const glm::mat4& m) {
-    ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(m), &position.x, &rotation.x, &scale.x);
-}
-
-const MeshData& Entity::mesh() const {
-    return meshId >= 0 ? MeshLibrary::get(meshId).data : primitiveMesh(type);
-}
-
 glm::vec3 Environment::directionToSun() const {
     const float a = glm::radians(sunAzimuth), e = glm::radians(sunElevation);
     return {std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)};
 }
 
+entt::entity Scene::findById(EntityId id) const {
+    const auto it = std::find_if(order_.begin(), order_.end(), [&](entt::entity e) { return this->id(e) == id; });
+    return it == order_.end() ? entt::entity{entt::null} : *it;
+}
+
 // "Cube 1", "Cube 2", ...: the lowest number not used yet.
 std::string Scene::uniqueName(const std::string& base) const {
     for (int n = 1;; ++n) {
-        std::string name = base + " " + std::to_string(n);
-        if (std::none_of(entities.begin(), entities.end(), [&](const Entity& e) { return e.name == name; })) return name;
+        std::string candidate = base + " " + std::to_string(n);
+        if (std::none_of(order_.begin(), order_.end(), [&](entt::entity e) { return name(e) == candidate; })) return candidate;
     }
 }
 
-int Scene::insert(Entity e) {
-    entities.push_back(std::move(e));
-    selected = static_cast<int>(entities.size()) - 1;
-    return selected;
+entt::entity Scene::insert(EntityData data, size_t at) {
+    const entt::entity e = registry_.create();
+    if (data.id == 0) data.id = nextId_;
+    nextId_ = std::max(nextId_, data.id + 1);
+    registry_.emplace<Identity>(e, data.id);
+    registry_.emplace<Transform>(e);
+    setData(e, data);
+    order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(at), e);
+    selected = e;
+    return e;
 }
 
-int Scene::add(PrimitiveType type, const glm::vec3& position) {
-    Entity e;
-    e.type     = type;
-    e.name     = uniqueName(primitiveName(type));
-    e.position = position;
-    e.color    = kPalette[colorIndex_++ % std::size(kPalette)];
+entt::entity Scene::add(PrimitiveType type, const glm::vec3& position) {
+    EntityData d;
+    d.name               = uniqueName(primitiveName(type));
+    d.transform.position = position;
+    d.get<MeshRenderer>().emplace().shape = type;
+    d.get<Surface>().emplace().color      = kPalette[colorIndex_++ % std::size(kPalette)];
+    d.get<RigidBody>().emplace();
     if (type == PrimitiveType::Plane) {
-        e.scale = glm::vec3(4.0f, 1.0f, 4.0f);
-        e.body  = BodyType::Static;
+        d.transform.scale        = glm::vec3(4.0f, 1.0f, 4.0f);
+        d.get<RigidBody>()->type = RigidBody::Type::Static;
     }
-    return insert(std::move(e));
+    return append(std::move(d));
 }
 
-int Scene::addLight(const glm::vec3& position) {
-    Entity e;
-    e.kind     = EntityKind::PointLight;
-    e.name     = uniqueName("Light");
-    e.position = position;
-    e.color    = glm::vec3(1.0f, 0.86f, 0.68f);
-    e.body     = BodyType::None;
-    return insert(std::move(e));
+entt::entity Scene::addLight(const glm::vec3& position) {
+    EntityData d;
+    d.name               = uniqueName("Light");
+    d.transform.position = position;
+    d.get<PointLight>().emplace();
+    return append(std::move(d));
 }
 
-int Scene::addPlayer(const glm::vec3& position) {
-    Entity e;
-    e.type     = PrimitiveType::Cylinder;
-    e.name     = uniqueName("Player");
-    e.position = position;
-    e.scale    = glm::vec3(0.6f, 1.0f, 0.6f);
-    e.color    = glm::vec3(0.30f, 0.68f, 0.90f);
-    e.player   = true;
-    return insert(std::move(e));
+entt::entity Scene::addPlayer(const glm::vec3& position) {
+    EntityData d;
+    d.name               = uniqueName("Player");
+    d.transform.position = position;
+    d.transform.scale    = glm::vec3(0.6f, 1.0f, 0.6f);
+    d.get<MeshRenderer>().emplace().shape = PrimitiveType::Cylinder;
+    d.get<Surface>().emplace().color      = glm::vec3(0.30f, 0.68f, 0.90f);
+    d.get<RigidBody>().emplace();
+    d.get<PlayerController>().emplace();
+    return append(std::move(d));
 }
 
-int Scene::addModel(int meshId, const glm::vec3& position) {
-    const MeshLibrary::Asset& asset = MeshLibrary::get(meshId);
-    Entity e;
-    e.name     = uniqueName(MeshLibrary::toUtf8(MeshLibrary::toPath(asset.path).stem()));
-    e.meshPath = asset.path;
-    e.meshId   = meshId;
+entt::entity Scene::addModel(int modelId, const glm::vec3& position) {
+    const MeshLibrary::Asset& asset = MeshLibrary::get(modelId);
+    EntityData                d;
+    d.name                  = uniqueName(MeshLibrary::toUtf8(MeshLibrary::toPath(asset.path).stem()));
+    d.get<MeshRenderer>()   = MeshRenderer{PrimitiveType::Cube, asset.path, modelId};
+    d.get<Surface>()        = defaultSurface(&*d.get<MeshRenderer>());
+    d.get<RigidBody>().emplace();
     // Library meshes are normalised to unit size; restore the authored size when it is sensible.
-    const float size = asset.originalSize >= 0.1f && asset.originalSize <= 20.0f ? asset.originalSize : 1.0f;
-    e.scale          = glm::vec3(size);
-    e.position       = position + glm::vec3(0.0f, asset.halfExtents.y * size, 0.0f);
-    return insert(std::move(e));
+    const float size     = asset.originalSize >= 0.1f && asset.originalSize <= 20.0f ? asset.originalSize : 1.0f;
+    d.transform.scale    = glm::vec3(size);
+    d.transform.position = position + glm::vec3(0.0f, asset.halfExtents.y * size, 0.0f);
+    return append(std::move(d));
 }
 
-int Scene::duplicate(int index) {
-    if (index < 0 || index >= static_cast<int>(entities.size())) return -1;
-    Entity copy = entities[index];
+entt::entity Scene::addEmpty(const glm::vec3& position) {
+    EntityData d;
+    d.name               = uniqueName("Entity");
+    d.transform.position = position;
+    return append(std::move(d));
+}
+
+entt::entity Scene::duplicate(entt::entity e) {
+    const auto it = std::find(order_.begin(), order_.end(), e);
+    if (it == order_.end()) return entt::null;
+    EntityData copy = data(e);
+    copy.id         = 0;
     // Strip a trailing number so that "Cube 1" becomes "Cube 2", not "Cube 1 1".
     std::string  base = copy.name;
     const size_t end  = base.find_last_not_of("0123456789");
     if (end != std::string::npos && end > 0 && end + 1 < base.size() && base[end] == ' ') base.resize(end);
     copy.name = uniqueName(base);
-    copy.position.x += 1.0f;
-    entities.insert(entities.begin() + index + 1, copy);
-    selected = index + 1;
-    return selected;
+    copy.transform.position.x += 1.0f;
+    return insert(std::move(copy), static_cast<size_t>(it - order_.begin()) + 1);
 }
 
-void Scene::remove(int index) {
-    if (index < 0 || index >= static_cast<int>(entities.size())) return;
-    entities.erase(entities.begin() + index);
-    if (selected == index) selected = -1;
-    else if (selected > index) --selected;
+void Scene::remove(entt::entity e) {
+    const auto it = std::find(order_.begin(), order_.end(), e);
+    if (it == order_.end()) return;
+    order_.erase(it);
+    registry_.destroy(e);
+    if (selected == e) selected = entt::null;
 }
 
 void Scene::clear() {
-    setState({}, -1);
+    setState({}, 0);
     colorIndex_ = 0;
 }
 
-void Scene::setState(const SceneState& state, int selection) {
-    static_cast<SceneState&>(*this) = state;
-    selected = selection < static_cast<int>(entities.size()) ? selection : -1;
+EntityData Scene::data(entt::entity e) const {
+    EntityData d{id(e), name(e), transform(e), {}};
+    Components::forEach([&]<typename C>() {
+        if (const C* c = find<C>(e)) d.get<C>() = *c;
+    });
+    return d;
 }
 
-Entity* Scene::selectedEntity() {
-    return (selected >= 0 && selected < static_cast<int>(entities.size())) ? &entities[selected] : nullptr;
+void Scene::setData(entt::entity e, const EntityData& data) {
+    name(e)      = data.name;
+    transform(e) = data.transform;
+    Components::forEach([&]<typename C>() {
+        if (const auto& c = data.get<C>()) registry_.emplace_or_replace<C>(e, *c);
+        else registry_.remove<C>(e);
+    });
 }
 
-const Entity* Scene::selectedEntity() const {
-    return (selected >= 0 && selected < static_cast<int>(entities.size())) ? &entities[selected] : nullptr;
+SceneState Scene::state() const {
+    SceneState s;
+    s.environment = environment;
+    s.entities.reserve(order_.size());
+    for (entt::entity e : order_) s.entities.push_back(data(e));
+    return s;
+}
+
+bool Scene::matches(const SceneState& state) const {
+    if (order_.size() != state.entities.size() || !(environment == state.environment)) return false;
+    for (size_t i = 0; i < order_.size(); ++i) {
+        const entt::entity e    = order_[i];
+        const EntityData&  d    = state.entities[i];
+        bool               same = id(e) == d.id && name(e) == d.name && transform(e) == d.transform;
+        Components::forEach([&]<typename C>() {
+            const C*    live  = find<C>(e);
+            const auto& saved = d.get<C>();
+            same              = same && (live != nullptr) == saved.has_value() && (!live || *live == *saved);
+        });
+        if (!same) return false;
+    }
+    return true;
+}
+
+void Scene::setState(const SceneState& state, EntityId selection) {
+    registry_.clear();
+    order_.clear();
+    environment = state.environment;
+    for (const EntityData& d : state.entities) append(d);
+    selected = selection ? findById(selection) : entt::entity{entt::null};
 }

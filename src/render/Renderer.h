@@ -1,6 +1,8 @@
 #pragma once
 
 #include "agent/EngineHost.h"
+#include "render/GpuTextures.h"
+#include "render/Material.h"
 #include "render/Mesh.h"
 #include "render/Swapchain.h"
 #include "render/VkCommon.h"
@@ -8,12 +10,15 @@
 #include <glm/glm.hpp>
 
 #include <array>
+#include <map>
 #include <string>
 #include <vector>
 
 struct ImDrawData;
 class Camera;
-struct Entity;
+struct MeshRenderer;
+struct Surface;
+struct Transform;
 class Scene;
 class VulkanContext;
 class Window;
@@ -71,7 +76,18 @@ private:
     struct ImportedMesh {
         Buffer    vertices;
         Buffer    indices;
-        MeshRange range;
+        int       version = 0;
+    };
+
+    // One draw call: geometry with its material worked out.
+    struct Draw {
+        MeshRange       range;
+        int             meshId = -1;  // -1: the shared primitive buffers
+        glm::mat4       model{1.0f};
+        glm::vec4       color{1.0f}, params{0.0f}, emissive{0.0f}, extra{1.0f, 0.0f, 0.0f, 0.0f};  // as in PushData
+        VkDescriptorSet textures  = VK_NULL_HANDLE;
+        AlphaMode       alphaMode = AlphaMode::Opaque;
+        float           distance  = 0.0f;  // to the camera, for sorting
     };
 
     struct PipelineDesc {
@@ -79,6 +95,7 @@ private:
         VkPolygonMode       polygonMode = VK_POLYGON_MODE_FILL;
         bool                depthBias   = false;
         bool                shadowMap   = false;  // depth only, no MSAA
+        bool                blend       = false;
     };
 
     void createDescriptors();
@@ -86,12 +103,16 @@ private:
     void createPipelines();
     VkPipeline createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
     void uploadMeshes();
-    void uploadImportedMeshes();
+    void uploadAssets();  // whatever was imported or reloaded since the last frame
+    VkSampler       sampler(const SamplerDesc& desc);
+    VkDescriptorSet textureSet(const std::array<int, 5>& textures);
+    void            resetTextureSets();
+    void            collectDraws(const Transform& transform, const MeshRenderer& mesh, const Surface* surface, const glm::vec3& eye, std::vector<Draw>& draws);
     void createFrames();
     void recreateSwapchain();
     void recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui);
 
-    void drawEntity(VkCommandBuffer cmd, const Entity& e, const glm::vec4& color, const glm::vec4& params);
+    void submitDraw(VkCommandBuffer cmd, const Draw& d);
 
     struct Capture {
         VkRect2D                    area{};
@@ -115,6 +136,21 @@ private:
     VkPipeline            wirePipeline_   = VK_NULL_HANDLE;  // null if fillModeNonSolid unsupported
     VkPipeline            linePipeline_   = VK_NULL_HANDLE;
     VkPipeline            shadowPipeline_ = VK_NULL_HANDLE;
+    VkPipeline            shadowCutoutPipeline_ = VK_NULL_HANDLE;
+    VkPipeline            blendPipeline_  = VK_NULL_HANDLE;
+
+    // Set 1: the textures of a material, one set for each combination in use.
+    GpuTextures                                   gpuTextures_;
+    VkDescriptorSetLayout                         textureLayout_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorPool>                 texturePools_;
+    std::map<std::array<int, 5>, VkDescriptorSet> textureSets_;
+    std::map<int, VkSampler>                      samplers_;
+    GpuImage                                      white_, flatNormal_;
+    struct Texture {
+        GpuImage image;
+        int      version = 0;
+    };
+    std::vector<Texture> textures_;  // by TextureLibrary id
 
     GpuImage  shadowMap_;
     VkSampler shadowSampler_ = VK_NULL_HANDLE;

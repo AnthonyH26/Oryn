@@ -3,6 +3,8 @@
 
 #include "agent/AgentTools.h"
 #include "agent/EngineHost.h"
+#include "assets/AssetDatabase.h"
+#include "assets/Files.h"
 #include "agent/McpServer.h"
 #include "scene/Camera.h"
 #include "scene/History.h"
@@ -13,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <thread>
 
@@ -38,42 +41,63 @@ public:
     bool        undoEdit() override { const bool can = history.canUndo(); history.undo(theScene); return can; }
     bool        redoEdit() override { const bool can = history.canRedo(); history.redo(theScene); return can; }
     std::string sceneFile() const override { return path; }
-    bool        hasUnsavedChanges() const override { return !(theScene.state() == saved); }
-    void        newScene() override { theScene.clear(); saved = theScene; path.clear(); history.reset(theScene); }
+    bool        hasUnsavedChanges() const override { return !theScene.matches(saved); }
+    void        newScene() override { theScene.clear(); saved = theScene.state(); path.clear(); history.reset(theScene); }
     bool        openSceneFile(const std::string& p, std::string& message) override {
         SceneState s;
         if (!loadScene(p, s, theCamera, message)) return false;
-        theScene.setState(s, -1);
-        saved = s;
+        theScene.setState(s, 0);
+        saved = theScene.state();
         path  = p;
         return true;
     }
     bool saveSceneFile(const std::string& p, std::string& message) override {
-        if (!saveScene(p, theScene, theCamera, message)) return false;
-        saved = theScene;
+        if (!saveScene(p, theScene.state(), theCamera, message)) return false;
+        saved = theScene.state();
         path  = p;
         return true;
     }
+    // Watches a folder only once a test asks for it.
+    std::unique_ptr<AssetDatabase> database;
+    std::string                    assetFolder = "no-such-folder", cacheFolder = "no-such-cache";
+    AssetDatabase&                 assets() override {
+        if (!database) database = std::make_unique<AssetDatabase>(assetFolder, cacheFolder);
+        return *database;
+    }
+    bool setAssetFolder(const std::string& p, std::string& message) override {
+        if (!std::filesystem::is_directory(files::toPath(p))) { message = "the folder does not exist"; return false; }
+        assets().setFolder(p);
+        return true;
+    }
+
     bool isPlaying() const override { return physics != nullptr; }
     bool isPaused() const override { return paused; }
     void play() override {
-        if (!physics) { backup = theScene; physics = std::make_unique<PhysicsWorld>(theScene); }
+        if (!physics) { backup = theScene.state(); physics = std::make_unique<PhysicsWorld>(theScene); }
         paused = false;
     }
     void pause() override { paused = true; }
-    void stop() override { if (physics) theScene.setState(backup, -1); physics.reset(); }
+    void stop() override { if (physics) theScene.setState(backup, 0); physics.reset(); }
     void step(float seconds, const PlayerInput& input) override {
         play();
         paused = true;
         PlayerInput now = input;
         for (int i = 0; i < int(seconds * 60.0f + 0.5f); ++i) { physics->update(theScene, 1.0f / 60.0f, now); now.jump = false; }
     }
-    glm::vec3 freeSpot(float) const override { return {float(theScene.entities.size()) * 3.0f, 0, 0}; }
+    glm::vec3 freeSpot(float) const override { return {float(theScene.entities().size()) * 3.0f, 0, 0}; }
     void      capture(bool, CaptureCallback done) override {
         CapturedImage image{200, 100, std::vector<uint8_t>(200 * 100 * 3, 128)};
         done(image, "");
     }
     void notify(const std::string&, bool) override {}
+};
+
+// Components of the n-th entity.
+struct Nth {
+    Scene& scene;
+    template <typename C> C* get(size_t n) { return n < scene.entities().size() ? scene.find<C>(scene.entities()[n]) : nullptr; }
+    size_t   size() { return scene.entities().size(); }
+    EntityId id(size_t n) { return scene.id(scene.entities()[n]); }
 };
 
 struct Caller {
@@ -98,42 +122,115 @@ struct Caller {
 
 }  // namespace
 
+// Models, textures and the asset folder over the agent interface.
+static void testAssetTools() {
+    const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "asset_tools";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "in");
+    const auto png = encodePng({2, 2, std::vector<uint8_t>(16, 255)});
+    for (const char* n : {"in/brick.png", "in/brick_normal.png"}) std::ofstream(dir / n, std::ios::binary).write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+    std::ofstream(dir / "in/tri.obj") << "mtllib tri.mtl\nusemtl Red\nv 0 0 0\nv 2 0 0\nv 0 2 0\nf 1 2 3\n";
+    std::ofstream(dir / "in/tri.mtl") << "newmtl Red\nKd 1 0 0\n";
+
+    FakeHost host;
+    host.assetFolder = files::toUtf8(dir / "in");
+    host.cacheFolder = files::toUtf8(dir / "cache");
+    AgentTools tools(host);
+    Caller     call{tools};
+    Nth        nth{host.theScene};
+
+    for (int i = 0; i < 1000 && (host.assets().update(), !host.assets().scanned() || host.assets().pending()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    json r = call("list_assets");
+    CHECK(!call.failed && r["assets"].size() == 3 && !r.contains("note"));
+    r = call("list_assets", {{"type", "model"}, {"search", "TRI"}});
+    CHECK(r["assets"].size() == 1 && r["assets"][0]["triangles"] == 1 && r["assets"][0]["size"][0] == 2.0);
+    const std::string model = r["assets"][0].value("path", "");
+    const std::string brick = files::toUtf8(dir / "in/brick.png"), normal = files::toUtf8(dir / "in/brick_normal.png");
+    r = call("list_assets", {{"limit", 1}});
+    CHECK(r["assets"].size() == 1 && r["omitted"] == 2);
+    call("preview_asset", {{"asset", "tri.obj"}});
+    CHECK(!call.failed);
+    call("preview_asset", {{"asset", "nope"}});
+    CHECK(call.failed);
+
+    call("create_entities", {{"entities", {{{"mesh", {{"model", model}}}},
+                                                    {{"mesh", {{"shape", "Cube"}}}, {"material", {{"colorMap", brick}, {"normalMap", normal}, {"tiling", 2}}}},
+                                                    {{"mesh", {{"shape", "Cube"}}}, {"material", {{"colorMap", brick}, {"color", {1, 0, 0}}}}}}}});
+    CHECK(!call.failed && nth.size() == 3 && nth.get<Surface>(0)->imported && nth.get<Surface>(0)->color == glm::vec3(1.0f));
+    const Surface bricks = *nth.get<Surface>(1);
+    CHECK(bricks.colorMap.id >= 0 && bricks.normalMap.id >= 0 && bricks.tiling == 2.0f && bricks.color == glm::vec3(1.0f));
+    CHECK(nth.get<Surface>(2)->color == glm::vec3(1, 0, 0));
+    r = call("get_scene");
+    CHECK(r["entities"][0]["modelMaterials"][0] == "Red" && r["entities"][1]["material"]["colorMap"].is_string());
+
+    const SceneState before = host.theScene.state();
+    call("update_entities", {{"updates", {{{"entity", nth.id(1)}, {"material", {{"colorMap", "missing.png"}}}}}}});
+    CHECK(call.failed && host.theScene.state() == before);
+    call("update_entities", {{"updates", {{{"entity", nth.id(1)}, {"material", {{"colorMap", ""}}}}, {{"entity", nth.id(0)}, {"material", {{"imported", false}}}}}}});
+    CHECK(!call.failed && nth.get<Surface>(1)->colorMap.path.empty() && !nth.get<Surface>(0)->imported);
+    // Removing the material and adding it again gives back the one of the model.
+    call("update_entities", {{"updates", {{{"entity", nth.id(0)}, {"material", nullptr}}, {{"entity", nth.id(0)}, {"material", json::object()}}}}});
+    CHECK(!call.failed && nth.get<Surface>(0)->imported);
+    call("set_asset_folder", {{"path", "no/such/folder"}});
+    CHECK(call.failed);
+    host.play();
+    call("list_assets");
+    CHECK(!call.failed);
+}
+
 void testTools() {
+    testAssetTools();
     FakeHost   host;
     AgentTools tools(host);
     Caller     call{tools};
-    auto&      entities = host.theScene.entities;
+    Nth        nth{host.theScene};
 
     // Create several things in one undoable step.
-    json r = call("create_entities", {{"entities", {{{"shape", "Sphere"}, {"name", "Ball"}, {"position", {0, 4, 0}}, {"mass", 3}},
-                                                    {{"kind", "pointLight"}, {"intensity", 9}},
-                                                    {{"player", true}, {"position", {5, 0.5, 0}}},
-                                                    {{"shape", "Plane"}}}}});
-    CHECK(!call.failed && r["created"].size() == 4 && entities.size() == 4);
-    CHECK(entities[0].type == PrimitiveType::Sphere && entities[0].mass == 3.0f && entities[0].body == BodyType::Dynamic);
-    CHECK(entities[1].kind == EntityKind::PointLight && entities[1].lightIntensity == 9.0f);
-    CHECK(entities[2].player && entities[2].scale.x == 0.6f && entities[3].body == BodyType::Static);
+    const json things = {{"entities", {{{"mesh", {{"shape", "Sphere"}}}, {"name", "Ball"}, {"position", {0, 4, 0}}, {"rigidBody", {{"mass", 3}}}},
+                                       {{"light", {{"intensity", 9}}}},
+                                       {{"player", json::object()}, {"position", {5, 0.5, 0}}},
+                                       {{"mesh", {{"shape", "Plane"}}}}}}};
+    json r = call("create_entities", things);
+    CHECK(!call.failed && r["created"].size() == 4 && nth.size() == 4);
+    CHECK(nth.get<MeshRenderer>(0)->shape == PrimitiveType::Sphere && nth.get<RigidBody>(0)->mass == 3.0f && nth.get<RigidBody>(0)->type == RigidBody::Type::Dynamic);
+    CHECK(nth.get<PointLight>(1)->intensity == 9.0f && !nth.get<MeshRenderer>(1) && !nth.get<RigidBody>(1));
+    CHECK(nth.get<PlayerController>(2) && nth.get<Transform>(2)->scale.x == 0.6f && nth.get<RigidBody>(3)->type == RigidBody::Type::Static);
     call("undo");
-    CHECK(!call.failed && entities.empty());
-    call("create_entities", {{"entities", {{{"shape", "Sphere"}, {"player", true}}}}});
-    CHECK(!call.failed && entities[0].player && entities[0].scale == glm::vec3(1.0f));  // a given shape keeps its proportions
+    CHECK(!call.failed && nth.size() == 0);
+
+    // Any combination of components.
+    call("create_entities", {{"entities", {{{"mesh", {{"shape", "Sphere"}}}, {"player", json::object()}},
+                                           {{"mesh", {{"shape", "Sphere"}}}, {"light", {{"range", 5}}}, {"rigidBody", nullptr}},
+                                           {{"rigidBody", {{"type", "static"}}}, {"scale", {4, 1, 4}}},
+                                           {{"player", json::object()}, {"mesh", nullptr}},
+                                           {{"name", "Marker"}}}}});
+    CHECK(!call.failed && nth.size() == 5);
+    CHECK(nth.get<PlayerController>(0) && nth.get<Transform>(0)->scale == glm::vec3(1.0f));  // a given shape keeps its proportions
+    CHECK(nth.get<MeshRenderer>(1) && nth.get<PointLight>(1)->range == 5.0f && !nth.get<RigidBody>(1));
+    CHECK(nth.get<RigidBody>(2) && !nth.get<MeshRenderer>(2) && nth.get<PlayerController>(3) && !nth.get<MeshRenderer>(3));
+    CHECK(!nth.get<MeshRenderer>(4) && !nth.get<RigidBody>(4));
+    call("update_entities", {{"updates", {{{"entity", "Marker"}, {"light", json::object()}}, {{"entity", nth.id(1)}, {"light", nullptr}, {"mesh", nullptr}}}}});
+    CHECK(!call.failed && nth.get<PointLight>(4) && !nth.get<PointLight>(1) && !nth.get<MeshRenderer>(1));
     call("undo");
-    call("create_entities", {{"entities", {{{"shape", "Sphere"}, {"name", "Ball"}, {"position", {0, 4, 0}}, {"mass", 3}}, {{"kind", "pointLight"}, {"intensity", 9}},
-                                           {{"player", true}, {"position", {5, 0.5, 0}}}, {{"shape", "Plane"}}}}});
+    CHECK(!nth.get<PointLight>(4) && nth.get<PointLight>(1) && nth.get<MeshRenderer>(1));
+    call("undo");
+    r = call("create_entities", things);
+    const json ids = {r["created"][0]["id"], r["created"][3]["id"]};
     call("undo");
     call("redo");
-    CHECK(entities.size() == 4);
+    CHECK(nth.size() == 4 && ids[0] == nth.id(0) && ids[1] == nth.id(3));
 
     // A mistake anywhere in a batch changes nothing, and is explained.
-    const SceneState before = host.theScene;
-    for (const json& bad : {json{{"shape", "Cube"}, {"colour", {1, 0, 0}}}, json{{"shape", "Blob"}}, json{{"name", "Ball"}}, json{{"name", ""}},
-                            json{{"position", {1, 2}}}, json{{"model", "missing.obj"}}, json{{"kind", "pointLight"}, {"mass", 1}},
-                            json{{"scale", "big"}}, json(5)}) {
-        call("create_entities", {{"entities", {{{"shape", "Cube"}}, bad}}});
+    const SceneState before = host.theScene.state();
+    for (const json& bad : {json{{"mesh", json::object()}, {"colour", {1, 0, 0}}}, json{{"mesh", json::object()}, {"material", {{"colour", {1, 0, 0}}}}},
+                            json{{"mesh", {{"shape", "Blob"}}}}, json{{"name", "Ball"}}, json{{"name", ""}}, json{{"position", {1, 2}}},
+                            json{{"mesh", {{"model", "missing.obj"}}}}, json{{"material", {{"metallic", 1}}}}, json{{"light", true}},
+                            json{{"rigidBody", {{"type", "none"}}}}, json{{"scale", "big"}}, json(5)}) {
+        call("create_entities", {{"entities", {{{"mesh", {{"shape", "Cube"}}}}, bad}}});
         CHECK(call.failed && call.text.find("entities[1]") != std::string::npos);
         CHECK(host.theScene.state() == before);
     }
-    call("update_entities", {{"updates", {{{"entity", "Ball"}, {"mass", 7}}, {{"entity", "Nobody"}, {"mass", 7}}}}});
+    call("update_entities", {{"updates", {{{"entity", "Ball"}, {"rigidBody", {{"mass", 7}}}}, {{"entity", "Nobody"}, {"name", "x"}}}}});
     CHECK(call.failed && host.theScene.state() == before);
     call("create_entities");
     CHECK(call.failed);
@@ -145,29 +242,29 @@ void testTools() {
     CHECK(call.failed);
 
     // Updates touch only what they mention.
-    call("update_entities", {{"updates", {{{"entity", "Ball"}, {"color", {0, 0.3, 1}}}, {{"entity", 3}, {"name", "Floor"}}}}});
-    CHECK(!call.failed && entities[0].color.z == 1.0f && entities[0].mass == 3.0f && entities[3].name == "Floor");
+    call("update_entities", {{"updates", {{{"entity", "Ball"}, {"material", {{"color", {0, 0.3, 1}}}}}, {{"entity", ids[1]}, {"name", "Floor"}}}}});
+    CHECK(!call.failed && nth.get<Surface>(0)->color.z == 1.0f && nth.get<RigidBody>(0)->mass == 3.0f && host.theScene.name(host.theScene.entities()[3]) == "Floor");
     call("set_environment", {{"gravity", 1.6}});
     CHECK(!call.failed && host.theScene.environment.gravity == 1.6f && host.theScene.environment.shadows);
     call("undo");
     CHECK(host.theScene.environment.gravity == 9.81f);
 
     r = call("get_scene");
-    CHECK(r["entities"].size() == 4 && r["entities"][0]["name"] == "Ball" && r["entities"][0]["color"][1] == 0.3 && r["unsaved"] == true);
+    CHECK(r["entities"].size() == 4 && r["entities"][0]["name"] == "Ball" && r["entities"][0]["material"]["color"][1] == 0.3 && r["entities"][0]["id"] == ids[0] && r["unsaved"] == true);
     call("set_camera", {{"focus", "Ball"}, {"yaw", 90}, {"pitch", 200}});
     CHECK(!call.failed && host.theCamera.target.y == 4.0f && host.theCamera.pitch < 1.56f);
     call("select_entity", {{"entity", "Ball"}});
-    CHECK(host.theScene.selected == 0);
+    CHECK(host.theScene.selectedId() == ids[0]);
     call("screenshot");
     CHECK(!call.failed);
 
     // Play: the ball falls, the player walks, edits are refused, stopping restores.
-    const SceneState edited = host.theScene;
+    const SceneState edited = host.theScene.state();
     r = call("step_simulation", {{"seconds", 2}, {"move", {0, 1}}});
     CHECK(!call.failed && r["moved"].size() == 2);
-    CHECK(entities[0].position.y < 0.7f && std::abs(entities[2].position.z - 10.0f) < 0.5f);
-    call("create_entities", {{"entities", {{{"shape", "Cube"}}}}});
-    CHECK(call.failed && entities.size() == 4);
+    CHECK(nth.get<Transform>(0)->position.y < 0.7f && std::abs(nth.get<Transform>(2)->position.z - 10.0f) < 0.5f);
+    call("create_entities", {{"entities", {{{"mesh", {{"shape", "Cube"}}}}}}});
+    CHECK(call.failed && nth.size() == 4);
     call("control_play", {{"action", "stop"}});
     CHECK(!call.failed && host.theScene.state() == edited);
     for (const json& bad : {json{{"seconds", 100}}, json{{"seconds", 0}}, json{{"seconds", 1}, {"move", {1}}}, json::object()}) {
@@ -181,27 +278,27 @@ void testTools() {
     std::filesystem::create_directories(dir);
     const std::string file = (dir / "a.scene").string();
     call("new_scene");
-    CHECK(call.failed && entities.size() == 4);
+    CHECK(call.failed && nth.size() == 4);
     call("save_scene");
     CHECK(call.failed);
     call("save_scene", {{"path", (dir / "a.txt").string()}});
     CHECK(call.failed && !std::filesystem::exists(dir / "a.txt"));
     call("save_scene", {{"path", file}});
     CHECK(!call.failed && std::filesystem::exists(file));
-    call("delete_entities", {{"entities", {"Ball", 1, 0}}});
-    CHECK(!call.failed && entities.size() == 2 && entities[1].name == "Floor");
+    call("delete_entities", {{"entities", {"Ball", nth.id(1), ids[0]}}});
+    CHECK(!call.failed && nth.size() == 2 && nth.id(1) == ids[1]);
     call("save_scene");
     CHECK(!call.failed);
     call("new_scene");
-    CHECK(!call.failed && entities.empty());
+    CHECK(!call.failed && nth.size() == 0);
     call("save_scene", {{"path", file}});
     CHECK(call.failed);
     call("open_scene", {{"path", file}});
-    CHECK(!call.failed && entities.size() == 2);
+    CHECK(!call.failed && nth.size() == 2);
 
     tools.readOnly = true;
-    call("delete_entities", {{"entities", {0}}});
-    CHECK(call.failed && entities.size() == 2);
+    call("delete_entities", {{"entities", {nth.id(0)}}});
+    CHECK(call.failed && nth.size() == 2);
     call("get_scene");
     CHECK(!call.failed);
 }

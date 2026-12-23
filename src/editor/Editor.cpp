@@ -2,6 +2,7 @@
 
 #include "core/Window.h"
 #include "editor/Theme.h"
+#include "editor/ThumbnailAtlas.h"
 #include "physics/PhysicsWorld.h"
 #include "plugins/PluginManager.h"
 #include "render/Mesh.h"
@@ -95,13 +96,16 @@ Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& sc
     if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("Failed to initialize ImGui Vulkan backend");
 
     sceneReplaced("");
+    initAssets();
     EngineHost& host = *this;  // a private base, so it has to be converted here
     plugins_         = std::make_unique<PluginManager>(host);
 }
 
 Editor::~Editor() {
     plugins_.reset();  // stops background threads first
+    assets_.reset();
     vkDeviceWaitIdle(ctx_.device);
+    thumbnails_.reset();
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
@@ -118,6 +122,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     ImGui::NewFrame();
     ImGuizmo::BeginFrame();  // creates the gizmo's background window first, so panels draw over it
 
+    updateAssets();
     plugins_->update();  // before anything holds on to scene objects
     updatePlay(deltaSeconds);
     drawMenuBar();
@@ -127,6 +132,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawHierarchy();
     drawEnvironment();
     drawInspector();
+    drawAssets();
     drawToolbar();
     drawUnsavedPrompt();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
@@ -135,6 +141,8 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawViewportOverlay();
     drawGizmo();            // before picking so ImGuizmo::IsOver() is current
     handleViewportInput();
+    handleDrops();
+    thumbnails_->endFrame(assets_->assets());
 
     // Anything that changed becomes an undo step as soon as the edit is finished.
     if (!playing() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing()) history_.commit(scene_);
@@ -165,6 +173,17 @@ void Editor::setupDockspace() {
             ImGui::DockBuilderDockWindow("Hierarchy", left);
             ImGui::DockBuilderDockWindow("Inspector", right);
             ImGui::DockBuilderDockWindow("Environment", right);
+            ImGui::DockBuilderFinish(dockId);
+        }
+    }
+
+    // Put the asset browser below the viewport, also in layouts saved before it existed.
+    static bool assetsDocked = ImGui::FindWindowSettingsByID(ImHashStr("Assets")) != nullptr;
+    if (!assetsDocked) {
+        if (ImGuiDockNode* node = ImGui::DockBuilderGetCentralNode(dockId); node && node->Size.y > 0.0f) {
+            assetsDocked       = true;
+            const float height = std::min(ui::px(210), node->Size.y * 0.35f);
+            ImGui::DockBuilderDockWindow("Assets", ImGui::DockBuilderSplitNode(node->ID, ImGuiDir_Down, height / node->Size.y, nullptr, nullptr));
             ImGui::DockBuilderFinish(dockId);
         }
     }
@@ -204,10 +223,10 @@ void Editor::drawMenuBar() {
         if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !playing() && history_.canUndo())) history_.undo(scene_);
         if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !playing() && history_.canRedo())) history_.redo(scene_);
         ImGui::Separator();
-        const bool hasSel = !playing() && scene_.selectedEntity() != nullptr;
+        const bool hasSel = !playing() && scene_.selected != entt::null;
         if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, hasSel)) scene_.duplicate(scene_.selected);
         if (ImGui::MenuItem("Delete", "Del", false, hasSel)) scene_.remove(scene_.selected);
-        if (ImGui::MenuItem("Deselect", "Esc", false, hasSel)) scene_.selected = -1;
+        if (ImGui::MenuItem("Deselect", "Esc", false, hasSel)) scene_.selected = entt::null;
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Add", !playing())) {
@@ -218,14 +237,17 @@ void Editor::drawMenuBar() {
         ImGui::Separator();
         if (ImGui::MenuItem("Point Light")) addLight();
         if (ImGui::MenuItem("Player")) addPlayer();
+        if (ImGui::MenuItem("Empty")) scene_.addEmpty({camera_.target.x, 0.5f, camera_.target.z});
+        ImGui::SetItemTooltip("An entity without components; add them in the Inspector");
         if (ImGui::MenuItem("Import Model...")) importModel();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
+        ImGui::MenuItem("Assets", nullptr, &showAssets_);
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();
-        if (ImGui::MenuItem("Focus Selected", "F", false, scene_.selectedEntity() != nullptr)) focusSelected();
+        if (ImGui::MenuItem("Focus Selected", "F", false, scene_.selected != entt::null)) focusSelected();
         if (ImGui::MenuItem("Reset Camera")) camera_.reset();
         ImGui::Separator();
         ImGui::MenuItem("ImGui Demo", nullptr, &showDemo_);
@@ -261,24 +283,24 @@ void Editor::drawHierarchy() {
     ImGui::EndDisabled();
 
     ImGui::Dummy(ImVec2(0, ui::px(4)));
-    ui::sectionHeader("Scene", std::to_string(scene_.entities.size()).c_str());
+    ui::sectionHeader("Scene", std::to_string(scene_.entities().size()).c_str());
 
-    int pendingDelete = -1, pendingDuplicate = -1;
+    entt::entity pendingDelete = entt::null, pendingDuplicate = entt::null;
     if (ImGui::BeginChild("##entities")) {
-        if (scene_.entities.empty()) {
+        if (scene_.entities().empty()) {
             ui::emptyState(ui::Icon::Cube, "Empty scene", "Add something above to get started.");
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, ui::px(2)));
-        for (int i = 0; i < static_cast<int>(scene_.entities.size()); ++i) {
-            ImGui::PushID(i);
-            drawEntityRow(i);
+        for (const entt::entity e : scene_.entities()) {
+            ImGui::PushID(static_cast<int>(scene_.id(e)));
+            drawEntityRow(e);
             // Style vars would otherwise leak into the context menu.
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ui::px(8), ui::px(7)));
             if (ImGui::BeginPopupContextItem("##context")) {
-                scene_.selected = i;
+                scene_.selected = e;
                 if (ImGui::MenuItem("Focus", "F")) focusSelected();
-                if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !playing())) pendingDuplicate = i;
-                if (ImGui::MenuItem("Delete", "Del", false, !playing())) pendingDelete = i;
+                if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !playing())) pendingDuplicate = e;
+                if (ImGui::MenuItem("Delete", "Del", false, !playing())) pendingDelete = e;
                 ImGui::EndPopup();
             }
             ImGui::PopStyleVar();
@@ -288,26 +310,25 @@ void Editor::drawHierarchy() {
     }
     ImGui::EndChild();
 
-    if (pendingDuplicate >= 0) scene_.duplicate(pendingDuplicate);
-    if (pendingDelete >= 0) scene_.remove(pendingDelete);
+    scene_.duplicate(pendingDuplicate);
+    scene_.remove(pendingDelete);
 
     ImGui::End();
 }
 
-// One hierarchy entry: the shape's icon in the object's colour, then its name.
-void Editor::drawEntityRow(int index) {
-    const Entity& e = scene_.entities[index];
+// One hierarchy entry: an icon for its main component in the object's colour, then its name.
+void Editor::drawEntityRow(entt::entity e) {
     const ImVec2  p = ImGui::GetCursorScreenPos();
     const ImVec2  size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), ui::px(28));
 
-    if (ImGui::InvisibleButton("##row", size)) scene_.selected = index;
+    if (ImGui::InvisibleButton("##row", size)) scene_.selected = e;
     const bool hovered = ImGui::IsItemHovered();
     if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        scene_.selected = index;
+        scene_.selected = e;
         focusSelected();
     }
 
-    const bool   selected = scene_.selected == index;
+    const bool   selected = scene_.selected == e;
     const ImVec2 q(p.x + size.x, p.y + size.y);
     ImDrawList*  dl = ImGui::GetWindowDrawList();
     if (selected || hovered) {
@@ -315,14 +336,19 @@ void Editor::drawEntityRow(int index) {
         dl->AddRectFilled(p, q, bg, ImGui::GetStyle().FrameRounding);
     }
 
-    const ui::Icon icon = e.kind == EntityKind::PointLight ? ui::Icon::Light
-                        : e.player                         ? ui::Icon::Player
-                                                           : ui::primitiveIcon(e.type);
+    const MeshRenderer* mesh    = scene_.find<MeshRenderer>(e);
+    const PointLight*   light   = scene_.find<PointLight>(e);
+    const Surface*      surface = mesh ? scene_.find<Surface>(e) : nullptr;
+    const ui::Icon      icon    = scene_.has<PlayerController>(e) ? ui::Icon::Player
+                                : mesh                            ? ui::primitiveIcon(mesh->shape)
+                                : light                           ? ui::Icon::Light
+                                                                  : ui::Icon::Move;  // only a place
+    const glm::vec3     color   = surface ? surface->color : light && !mesh ? light->color : glm::vec3(0.6f);
     const ImVec2   iconCenter(p.x + ui::px(17), p.y + size.y * 0.5f);
-    if (e.gradient && e.kind == EntityKind::Mesh) ui::drawIconRainbow(dl, icon, iconCenter, ui::px(16));
-    else ui::drawIcon(dl, icon, iconCenter, ui::px(16), ImGui::GetColorU32(ImVec4(e.color.x, e.color.y, e.color.z, 1.0f)));
+    if (surface && surface->gradient) ui::drawIconRainbow(dl, icon, iconCenter, ui::px(16));
+    else ui::drawIcon(dl, icon, iconCenter, ui::px(16), ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, 1.0f)));
 
-    const char*  name  = e.name.empty() ? "(unnamed)" : e.name.c_str();
+    const char*  name  = scene_.name(e).empty() ? "(unnamed)" : scene_.name(e).c_str();
     const float  right = q.x - ui::px(6);
     const ImVec2 textPos(p.x + ui::px(34), std::round(p.y + (size.y - ImGui::GetFontSize()) * 0.5f));
     if (right > textPos.x) {
@@ -330,138 +356,190 @@ void Editor::drawEntityRow(int index) {
     }
 }
 
+template <typename C>
+bool Editor::componentSection(entt::entity e, const char* title) {
+    if (!scene_.has<C>(e)) return false;
+    ImGui::PushID(title);
+    ImGui::Dummy(ImVec2(0, ui::px(4)));
+    const float width = ImGui::GetContentRegionAvail().x, size = ui::px(24);
+    const float left  = ImGui::GetCursorPosX();
+    ui::sectionHeader(title);
+    ImGui::SameLine(left + width - size);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ui::px(2));
+    const bool remove = ui::iconButton("##remove", ui::Icon::Trash, nullptr, ImVec2(size, size), false, ui::color::kTextDim);
+    ImGui::SetItemTooltip("Remove component");
+    ImGui::PopID();
+    if (remove) scene_.registry().remove<C>(e);
+    return !remove;
+}
+
 void Editor::drawInspector() {
     ImGui::Begin("Inspector");
-    Entity* e = scene_.selectedEntity();
-    if (!e) {
+    const entt::entity e = scene_.selected;
+    if (e == entt::null) {
         ui::emptyState(ui::Icon::Focus, "Nothing selected", "Click an object in the viewport or the hierarchy to edit it.");
         ImGui::End();
         return;
     }
-
-    const bool isLight = e->kind == EntityKind::PointLight;
     ImGui::BeginDisabled(playing());  // changes would be lost when play mode stops
 
     ui::sectionHeader("Object");
     ui::propertyLabel("Name");
-    ImGui::InputText("##name", &e->name);
-
-    if (!isLight) {
-        ui::propertyLabel("Shape");
-        const std::string model = e->meshPath.empty() ? std::string() : MeshLibrary::toUtf8(MeshLibrary::toPath(e->meshPath).filename());
-        if (ImGui::BeginCombo("##shape", model.empty() ? primitiveName(e->type) : model.c_str())) {
-            for (int i = 0; i < kPrimitiveCount; ++i) {
-                const auto type = static_cast<PrimitiveType>(i);
-                if (ImGui::Selectable(primitiveName(type), model.empty() && e->type == type)) {
-                    e->type = type;
-                    e->meshPath.clear();
-                    e->meshId = -1;
-                }
-            }
-            ImGui::EndCombo();
-        }
-    }
+    ImGui::InputText("##name", &scene_.name(e));
 
     ImGui::Dummy(ImVec2(0, ui::px(4)));
     ui::sectionHeader("Transform");
+    Transform& transform = scene_.transform(e);
     ui::propertyLabel("Position");
-    ui::dragVec3("position", &e->position.x, 0.02f, 0.0f, 0.0f, "%.2f");
-    if (!isLight) {
+    ui::dragVec3("position", &transform.position.x, 0.02f, 0.0f, 0.0f, "%.2f");
+    if (hasExtent(e)) {
         ui::propertyLabel("Rotation");
-        ui::dragVec3("rotation", &e->rotation.x, 0.5f, 0.0f, 0.0f, "%.1f°");
+        ui::dragVec3("rotation", &transform.rotation.x, 0.5f, 0.0f, 0.0f, "%.1f°");
         ui::propertyLabel("Scale");
-        ui::dragVec3("scale", &e->scale.x, 0.01f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ui::dragVec3("scale", &transform.scale.x, 0.01f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     }
     ui::propertyLabel("");
     if (ui::iconButton("##reset", ui::Icon::Reset, "Reset transform", ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-        e->position = glm::vec3(0.0f, 0.5f, 0.0f);
-        e->rotation = glm::vec3(0.0f);
-        e->scale    = glm::vec3(1.0f);
+        transform = {glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(0.0f), glm::vec3(1.0f)};
     }
 
-    ImGui::Dummy(ImVec2(0, ui::px(4)));
-    if (isLight) {
-        ui::sectionHeader("Light");
-        ui::propertyLabel("Color");
-        ImGui::ColorEdit3("##lightColor", &e->color.x);
-        ui::propertyLabel("Intensity");
-        ImGui::DragFloat("##intensity", &e->lightIntensity, 0.05f, 0.0f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        ui::propertyLabel("Range");
-        ImGui::DragFloat("##range", &e->lightRange, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
-    } else {
-        drawMaterial(*e);
-        ImGui::Dummy(ImVec2(0, ui::px(4)));
-        drawPhysics(*e);
-    }
+    if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(*scene_.find<MeshRenderer>(e));
+    if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
+    if (componentSection<PointLight>(e, "Light")) drawLight(*scene_.find<PointLight>(e));
+    if (componentSection<RigidBody>(e, "Physics")) drawPhysics(*scene_.find<RigidBody>(e), scene_.has<PlayerController>(e));
+    if (componentSection<PlayerController>(e, "Player")) drawPlayer(*scene_.find<PlayerController>(e));
+    ImGui::Dummy(ImVec2(0, ui::px(6)));
+    drawAddComponent(e);
 
     ImGui::Dummy(ImVec2(0, ui::px(4)));
     ui::sectionHeader("Actions");
-    // Last, because duplicating or deleting invalidates `e`.
     const float  gap = ui::px(6);
     const ImVec2 size(std::floor((ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f), 0);
     if (ui::iconButton("##focus", ui::Icon::Focus, "Focus", size)) focusSelected();
     ImGui::SetItemTooltip("Focus (F)");
     ImGui::SameLine(0.0f, gap);
-    if (ui::iconButton("##duplicate", ui::Icon::Duplicate, "Duplicate", size)) scene_.duplicate(scene_.selected);
+    if (ui::iconButton("##duplicate", ui::Icon::Duplicate, "Duplicate", size)) scene_.duplicate(e);
     ImGui::SetItemTooltip("Duplicate (Ctrl+D)");
     ImGui::SameLine(0.0f, gap);
-    if (ui::iconButton("##delete", ui::Icon::Trash, "Delete", size, false, ui::color::kDanger)) scene_.remove(scene_.selected);
+    if (ui::iconButton("##delete", ui::Icon::Trash, "Delete", size, false, ui::color::kDanger)) scene_.remove(e);
     ImGui::SetItemTooltip("Delete (Del)");
 
     ImGui::EndDisabled();
     ImGui::End();
 }
 
-void Editor::drawMaterial(Entity& e) {
-    ui::sectionHeader("Material");
-    ui::propertyLabel("Rainbow");
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);  // keeps the empty box visible
-    ImGui::Checkbox("##gradient", &e.gradient);
-    ImGui::PopStyleVar();
-    ImGui::SetItemTooltip("Wrap-around rainbow gradient (overrides the colour)");
-    ImGui::BeginDisabled(e.gradient);
-    ui::propertyLabel("Color");
-    ImGui::ColorEdit3("##color", &e.color.x);
-    ImGui::EndDisabled();
-    ui::propertyLabel("Roughness");
-    ImGui::SliderFloat("##roughness", &e.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ui::propertyLabel("Metallic");
-    ImGui::SliderFloat("##metallic", &e.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    ui::propertyLabel("Glow");
-    ImGui::SliderFloat("##emissive", &e.emissive, 0.0f, 3.0f, "%.2f");
+void Editor::drawAddComponent(entt::entity e) {
+    entt::registry& registry = scene_.registry();
+    if (ImGui::Button("Add component", ImVec2(-FLT_MIN, 0))) ImGui::OpenPopup("##components");
+    if (!ImGui::BeginPopup("##components")) return;
+    auto item = [&]<typename C>(const char* name, const char* tip) {
+        if (ImGui::MenuItem(name, nullptr, false, !scene_.has<C>(e))) {
+            if constexpr (std::is_same_v<C, Surface>) registry.emplace<C>(e, defaultSurface(scene_.find<MeshRenderer>(e)));
+            else registry.emplace<C>(e);
+        }
+        ImGui::SetItemTooltip("%s", tip);
+    };
+    item.operator()<MeshRenderer>("Mesh", "A shape or model that can be seen");
+    item.operator()<Surface>("Material", "Colour, roughness, metal and textures of the mesh");
+    item.operator()<PointLight>("Light", "Shines in all directions");
+    item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
+    item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode; the camera follows it");
+    ImGui::EndPopup();
 }
 
-void Editor::drawPhysics(Entity& e) {
-    ui::sectionHeader("Physics");
-    static const char* const kBodies[] = {"None", "Static", "Dynamic"};
-    ImGui::BeginDisabled(e.player);
+void Editor::drawMesh(MeshRenderer& mesh) {
+    ui::propertyLabel("Shape");
+    const std::string model = mesh.modelPath.empty() ? std::string() : files::fileName(mesh.modelPath);
+    if (ImGui::BeginCombo("##shape", model.empty() ? primitiveName(mesh.shape) : model.c_str())) {
+        for (int i = 0; i < kPrimitiveCount; ++i) {
+            const auto type = static_cast<PrimitiveType>(i);
+            if (ImGui::Selectable(primitiveName(type), model.empty() && mesh.shape == type)) mesh.setShape(type);
+        }
+        ImGui::EndCombo();
+    }
+}
+
+void Editor::drawLight(PointLight& light) {
+    ui::propertyLabel("Color");
+    ImGui::ColorEdit3("##lightColor", &light.color.x);
+    ui::propertyLabel("Intensity");
+    ImGui::DragFloat("##intensity", &light.intensity, 0.05f, 0.0f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Range");
+    ImGui::DragFloat("##range", &light.range, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+}
+
+void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
+    if (mesh && mesh->hasMaterials()) {
+        ui::propertyLabel("Source");
+        int source = s.imported ? 0 : 1;
+        if (ImGui::Combo("##source", &source, "From the model file\0Custom\0")) s.imported = source == 0;
+        ImGui::SetItemTooltip("The model file comes with its own materials. Custom replaces them with the settings here.");
+        if (s.imported) {
+            for (const Material& m : MeshLibrary::get(mesh->modelId).materials) {
+                ImGui::PushID(&m);
+                ui::propertyLabel("");
+                const int maps = (m.baseColorMap >= 0) + (m.metallicRoughnessMap >= 0) + (m.normalMap >= 0) + (m.occlusionMap >= 0) + (m.emissiveMap >= 0);
+                ImGui::TextUnformatted(m.name.c_str());
+                ImGui::SameLine();
+                ImGui::TextDisabled(maps == 1 ? "%d texture" : "%d textures", maps);
+                ImGui::PopID();
+            }
+            ui::propertyLabel("Tint");
+            ImGui::ColorEdit3("##color", &s.color.x);
+            ui::propertyLabel("Glow");
+            ImGui::SliderFloat("##emissive", &s.emissive, 0.0f, 3.0f, "%.2f");
+            return;
+        }
+    }
+    ui::propertyLabel("Rainbow");
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);  // keeps the empty box visible
+    ImGui::Checkbox("##gradient", &s.gradient);
+    ImGui::PopStyleVar();
+    ImGui::SetItemTooltip("Wrap-around rainbow gradient (overrides the colour)");
+    ImGui::BeginDisabled(s.gradient);
+    ui::propertyLabel("Color");
+    ImGui::ColorEdit3("##color", &s.color.x);
+    ImGui::EndDisabled();
+    ui::propertyLabel("Roughness");
+    ImGui::SliderFloat("##roughness", &s.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Metallic");
+    ImGui::SliderFloat("##metallic", &s.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Glow");
+    ImGui::SliderFloat("##emissive", &s.emissive, 0.0f, 3.0f, "%.2f");
+    drawTextureSlot(s, TextureSlot::Color, "Color map");
+    drawTextureSlot(s, TextureSlot::Normal, "Normal map");
+    drawTextureSlot(s, TextureSlot::MetallicRoughness, "Metal/rough");
+    if (!s.colorMap.path.empty() || !s.normalMap.path.empty() || !s.metallicRoughnessMap.path.empty()) {
+        ui::propertyLabel("Tiling");
+        ImGui::DragFloat("##tiling", &s.tiling, 0.02f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
+}
+
+void Editor::drawPhysics(RigidBody& body, bool player) {
+    static const char* const kTypes[] = {"Static", "Dynamic"};
+    ImGui::BeginDisabled(player);
     ui::propertyLabel("Body");
-    int body = static_cast<int>(e.player ? BodyType::Dynamic : e.body);
-    if (ImGui::Combo("##body", &body, kBodies, IM_ARRAYSIZE(kBodies))) e.body = static_cast<BodyType>(body);
+    int type = static_cast<int>(player ? RigidBody::Type::Dynamic : body.type);
+    if (ImGui::Combo("##body", &type, kTypes, IM_ARRAYSIZE(kTypes))) body.type = static_cast<RigidBody::Type>(type);
     ImGui::SetItemTooltip("Static objects never move; dynamic ones fall and collide in play mode");
     ImGui::EndDisabled();
 
-    if (e.player || e.body == BodyType::Dynamic) {
+    if (player || body.type == RigidBody::Type::Dynamic) {
         ui::propertyLabel("Mass");
-        ImGui::DragFloat("##mass", &e.mass, 0.05f, 0.01f, 100000.0f, "%.2f kg", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::DragFloat("##mass", &body.mass, 0.05f, 0.01f, 100000.0f, "%.2f kg", ImGuiSliderFlags_AlwaysClamp);
     }
-    if (!e.player && e.body != BodyType::None) {
-        ui::propertyLabel("Friction");
-        ImGui::SliderFloat("##friction", &e.friction, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        ui::propertyLabel("Bounce");
-        ImGui::SliderFloat("##bounce", &e.bounciness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-    }
-    ui::propertyLabel("Player");
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-    ImGui::Checkbox("##player", &e.player);
-    ImGui::PopStyleVar();
-    ImGui::SetItemTooltip("Controlled with WASD and Space in play mode; the camera follows it");
-    if (e.player) {
-        ui::propertyLabel("Speed");
-        ImGui::DragFloat("##speed", &e.moveSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", ImGuiSliderFlags_AlwaysClamp);
-        ui::propertyLabel("Jump");
-        ImGui::DragFloat("##jump", &e.jumpHeight, 0.02f, 0.0f, 100.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
-    }
+    if (player) return;  // slides along walls and doesn't bounce
+    ui::propertyLabel("Friction");
+    ImGui::SliderFloat("##friction", &body.friction, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Bounce");
+    ImGui::SliderFloat("##bounce", &body.bounciness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+}
+
+void Editor::drawPlayer(PlayerController& player) {
+    ui::propertyLabel("Speed");
+    ImGui::DragFloat("##speed", &player.moveSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Jump");
+    ImGui::DragFloat("##jump", &player.jumpHeight, 0.02f, 0.0f, 100.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
 }
 
 void Editor::drawEnvironment() {
@@ -654,20 +732,22 @@ void Editor::drawViewportOverlay() {
                     paused_ ? ui::color::kTextDim : ui::color::kAccent, 0.0f, 0, ui::px(3));
         return;
     }
-    for (int i = 0; i < static_cast<int>(scene_.entities.size()); ++i) {
-        const Entity& e = scene_.entities[i];
-        glm::vec2     p;
-        if (e.kind != EntityKind::PointLight || !projectToScreen(e.position, p)) continue;
+    for (const auto [e, transform, light] : scene_.registry().view<const Transform, const PointLight>().each()) {
+        glm::vec2 p;
+        if (!projectToScreen(transform.position, p)) continue;
         const ImVec2 center(p.x, p.y);
         dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
-        dl->AddCircle(center, ui::px(kLightIconRadius), i == scene_.selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
-        ui::drawIcon(dl, ui::Icon::Light, center, ui::px(15), ImGui::GetColorU32(ImVec4(e.color.x, e.color.y, e.color.z, 1.0f)));
+        dl->AddCircle(center, ui::px(kLightIconRadius), e == scene_.selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
+        ui::drawIcon(dl, ui::Icon::Light, center, ui::px(15), ImGui::GetColorU32(ImVec4(light.color.x, light.color.y, light.color.z, 1.0f)));
     }
 }
 
+// Whether rotation and scale make a difference.
+bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e); }
+
 void Editor::drawGizmo() {
-    Entity* e = scene_.selectedEntity();
-    if (!e || playing()) return;
+    if (scene_.selected == entt::null || playing()) return;
+    Transform& transform = scene_.transform(scene_.selected);
 
     const ImGuiIO& io = ImGui::GetIO();
     ImGuizmo::SetOrthographic(false);
@@ -675,9 +755,9 @@ void Editor::drawGizmo() {
 
     glm::mat4 view  = camera_.view();
     glm::mat4 proj  = camera_.projection(io.DisplaySize.x / std::max(io.DisplaySize.y, 1.0f));
-    glm::mat4 model = e->modelMatrix();
+    glm::mat4 model = transform.matrix();
 
-    const bool          moveOnly = e->kind == EntityKind::PointLight;
+    const bool          moveOnly = !hasExtent(scene_.selected);
     ImGuizmo::OPERATION op = gizmoOp_ == GizmoOp::Translate || moveOnly ? ImGuizmo::TRANSLATE
                            : gizmoOp_ == GizmoOp::Rotate    ? ImGuizmo::ROTATE
                                                             : ImGuizmo::SCALE;
@@ -689,8 +769,8 @@ void Editor::drawGizmo() {
 
     if (ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), op, mode, glm::value_ptr(model), nullptr,
                              doSnap ? snap : nullptr)) {
-        e->setFromMatrix(model);
-        e->scale = glm::max(e->scale, glm::vec3(0.01f));
+        transform.setFromMatrix(model);
+        transform.scale = glm::max(transform.scale, glm::vec3(0.01f));
     }
 }
 
@@ -713,7 +793,7 @@ void Editor::handleShortcuts() {
         return;
     }
     if (ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelected();
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) scene_.selected = -1;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) scene_.selected = entt::null;
     if (playing()) return;  // the other keys belong to the game
 
     if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmoOp_ = GizmoOp::Translate;
@@ -747,42 +827,43 @@ void Editor::handleViewportInput() {
     }
 }
 
-int Editor::pick(const glm::vec2& mousePos) const {
-    const ImGuiIO& io  = ImGui::GetIO();
-    const Ray      ray = camera_.screenRay(mousePos, {io.DisplaySize.x, io.DisplaySize.y});
-
+entt::entity Editor::pick(const glm::vec2& mousePos) const {
     // Light icons are drawn on top of everything, so they come first.
     if (!playing()) {
-        for (int i = static_cast<int>(scene_.entities.size()) - 1; i >= 0; --i) {
+        entt::entity found = entt::null;  // the last one drawn is on top
+        for (const auto [e, transform, light] : scene_.registry().view<const Transform, const PointLight>().each()) {
             glm::vec2 p;
-            if (scene_.entities[i].kind == EntityKind::PointLight && projectToScreen(scene_.entities[i].position, p) &&
-                glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) {
-                return i;
-            }
+            if (projectToScreen(transform.position, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
         }
+        if (found != entt::null) return found;
     }
 
-    int   best  = -1;
-    float bestT = std::numeric_limits<float>::max();
-    for (int i = 0; i < static_cast<int>(scene_.entities.size()); ++i) {
-        const Entity& e = scene_.entities[i];
-        if (e.kind != EntityKind::Mesh) continue;
+    return pickMesh(mousePos, nullptr);
+}
+
+entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const {
+    const ImGuiIO& io    = ImGui::GetIO();
+    const Ray      ray   = camera_.screenRay(mousePos, {io.DisplaySize.x, io.DisplaySize.y});
+    entt::entity   best  = entt::null;
+    float          bestT = std::numeric_limits<float>::max();
+    for (const auto [e, transform, renderer] : scene_.registry().view<const Transform, const MeshRenderer>().each()) {
         // Test in object space: the ray parameter t is preserved by the (affine) inverse transform.
-        const glm::mat4 inv = glm::inverse(e.modelMatrix());
+        const glm::mat4 inv = glm::inverse(transform.matrix());
         const glm::vec3 o   = glm::vec3(inv * glm::vec4(ray.origin, 1.0f));
         const glm::vec3 d   = glm::vec3(inv * glm::vec4(ray.direction, 0.0f));
 
-        const MeshData& mesh = e.mesh();
+        const MeshData& mesh = renderer.mesh();
         for (size_t k = 0; k + 2 < mesh.indices.size(); k += 3) {
             float t = intersectTriangle(o, d, mesh.vertices[mesh.indices[k]].position,
                                         mesh.vertices[mesh.indices[k + 1]].position,
                                         mesh.vertices[mesh.indices[k + 2]].position);
             if (t > 0.0f && t < bestT) {
                 bestT = t;
-                best  = i;
+                best  = e;
             }
         }
     }
+    if (distance) *distance = bestT;
     return best;
 }
 
@@ -791,12 +872,12 @@ int Editor::pick(const glm::vec2& mousePos) const {
 glm::vec3 Editor::freeSpot(float radius) const {
     const glm::vec2 c = glm::round(glm::vec2(camera_.target.x, camera_.target.z));
     auto isFree = [&](const glm::vec2& p) {
-        for (const Entity& e : scene_.entities) {
-            // Lights take no room, and things are meant to be placed on top of static planes.
-            if (e.kind != EntityKind::Mesh) continue;
-            if (e.meshId < 0 && e.type == PrimitiveType::Plane && e.body == BodyType::Static) continue;
-            const float minDist = radius + 0.72f * std::max(e.scale.x, e.scale.z) + 0.2f;
-            if (glm::distance(glm::vec2(e.position.x, e.position.z), p) < minDist) return false;
+        // Lights take no room, and things are meant to be placed on top of static planes.
+        for (const auto [e, transform, mesh] : scene_.registry().view<const Transform, const MeshRenderer>().each()) {
+            const RigidBody* body = scene_.find<RigidBody>(e);
+            if (mesh.modelId < 0 && mesh.shape == PrimitiveType::Plane && body && body->type == RigidBody::Type::Static) continue;
+            const float minDist = radius + 0.72f * std::max(transform.scale.x, transform.scale.z) + 0.2f;
+            if (glm::distance(glm::vec2(transform.position.x, transform.position.z), p) < minDist) return false;
         }
         return true;
     };
@@ -822,7 +903,7 @@ void Editor::addLight() { scene_.addLight({camera_.target.x, 2.5f, camera_.targe
 void Editor::addPlayer() { scene_.addPlayer(freeSpot(0.6f) + glm::vec3(0.0f, 0.5f, 0.0f)); }
 
 void Editor::focusSelected() {
-    if (const Entity* e = scene_.selectedEntity()) {
-        camera_.focus(e->position, std::max({e->scale.x, e->scale.y, e->scale.z}) * 0.75f);
-    }
+    if (scene_.selected == entt::null) return;
+    const Transform& t = scene_.transform(scene_.selected);
+    camera_.focus(t.position, std::max({t.scale.x, t.scale.y, t.scale.z}) * 0.75f);
 }

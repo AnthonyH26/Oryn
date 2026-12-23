@@ -1,0 +1,43 @@
+#pragma once
+
+#include "assets/Files.h"
+#include "assets/Image.h"
+
+#include <glm/glm.hpp>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct ImportedModel;
+
+constexpr int kThumbnailSize = 160;
+
+// What the asset browser shows without loading an asset.
+struct AssetPreview {
+    Image                     thumbnail;  // kThumbnailSize square, transparent background
+    int                       width = 0, height = 0;               // textures
+    uint32_t                  triangles = 0;                        // models, from here on
+    int                       materials = 0, textures = 0;
+    glm::vec3                 size{0.0f};  // in the file's units, normally metres
+    std::vector<std::string>  notes;
+    std::vector<files::Stamp> sources;
+};
+
+// These throw std::exception, use no shared state and can run on any thread.
+AssetPreview makePreview(const std::string& path);  // by importing the file
+Image        renderThumbnail(const ImportedModel& model);
+
+// Previews kept on disk. An entry is valid only as long as none of the files it was made from has changed.
+class PreviewCache {
+public:
+    explicit PreviewCache(std::string folder) : folder_(std::move(folder)) {}
+
+    bool load(const std::string& path, AssetPreview& preview) const;
+    void save(const std::string& path, const AssetPreview& preview) const;  // failing is harmless and ignored
+
+private:
+    std::string entry(const std::string& path, const char* extension) const;
+
+    std::string folder_;
+};

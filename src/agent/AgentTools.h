@@ -1,5 +1,6 @@
 #pragma once
 
+#include <entt/entity/fwd.hpp>
 #include <nlohmann/json.hpp>
 
 #include <functional>
@@ -33,10 +34,12 @@ private:
     json setCamera(const json& args, std::string& summary);
     json stepSimulation(const json& args, std::string& summary);
     json saveScene(const json& args, std::string& summary);
+    json listAssets(const json& args, std::string& summary) const;
+    void previewAsset(const json& args, const Respond& respond);
     void screenshot(const json& args, const Respond& respond);
 
     json state() const;
-    int  findEntity(const json& ref) const;
+    entt::entity findEntity(const json& ref) const;
     void requireEditable() const;
     void requireNoUnsavedChanges(const json& args) const;
 

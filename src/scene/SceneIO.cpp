@@ -1,6 +1,7 @@
 #include "scene/SceneIO.h"
 
 #include "render/MeshLibrary.h"
+#include "render/TextureLibrary.h"
 #include "scene/Camera.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
@@ -14,10 +15,9 @@ using SceneJson::json;
 
 namespace {
 
-constexpr int kVersion = 1;
+constexpr int kVersion = 2;
 
-const char* const kKinds[]  = {"mesh", "pointLight"};
-const char* const kBodies[] = {"none", "static", "dynamic"};
+const char* const kBodies[] = {"static", "dynamic"};
 
 template <typename T>
 void read(const json& j, const char* key, T& out) {
@@ -38,9 +38,28 @@ void readEnum(const json& j, const char* key, Enum& out, NameOf nameOf) {
     throw std::runtime_error("unknown " + std::string(key) + " \"" + name + "\" (expected " + known + ")");
 }
 
-const char* kindName(int i) { return kKinds[i]; }
+// Relative to the scene file where possible, so that a project folder can be moved.
+std::string relativePath(const std::string& path, const std::filesystem::path& dir) {
+    const std::filesystem::path full = files::toPath(path);
+    const std::filesystem::path rel  = full.lexically_relative(dir);  // empty on another drive
+    const std::u8string         s    = (rel.empty() ? full : rel).generic_u8string();
+    return std::string(s.begin(), s.end());
+}
+
+// operator/ keeps absolute paths as they are.
+std::string absolutePath(const std::string& path, const std::filesystem::path& dir) {
+    return files::normalized(files::toUtf8(dir / files::toPath(path)));
+}
+
+struct MapKey {
+    const char* key;
+    TextureSlot slot;
+};
+constexpr MapKey kMaps[] = {{"colorMap", TextureSlot::Color}, {"normalMap", TextureSlot::Normal}, {"metallicRoughnessMap", TextureSlot::MetallicRoughness}};
+
 const char* bodyName(int i) { return kBodies[i]; }
 const char* shapeName(int i) { return primitiveName(static_cast<PrimitiveType>(i)); }
+
 }  // namespace
 
 json SceneJson::toJson(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
@@ -61,75 +80,176 @@ void SceneJson::read(const json& j, const char* key, float& out, float min, floa
     if (std::isfinite(v)) out = std::clamp(v, min, max);
 }
 
-json SceneJson::toJson(const Entity& e, const std::filesystem::path& sceneDir) {
-    json j;
-    j["name"]     = e.name;
-    j["kind"]     = kindName(static_cast<int>(e.kind));
-    j["position"] = toJson(e.position);
-    j["rotation"] = toJson(e.rotation);
-    j["scale"]    = toJson(e.scale);
-    j["color"]    = toJson(e.color);
-    if (e.kind == EntityKind::PointLight) {
-        j["intensity"] = e.lightIntensity;
-        j["range"]     = e.lightRange;
-        return j;
+namespace {
+
+// Each component has a key, toJson() and read(). These read only what is present in the JSON.
+struct Context {
+    const std::filesystem::path& dir;
+    std::string&                 warning;
+};
+
+template <typename C> constexpr const char* kKey = nullptr;
+template <> constexpr const char* kKey<MeshRenderer>     = "mesh";
+template <> constexpr const char* kKey<Surface>          = "material";
+template <> constexpr const char* kKey<PointLight>       = "light";
+template <> constexpr const char* kKey<RigidBody>        = "rigidBody";
+template <> constexpr const char* kKey<PlayerController> = "player";
+
+json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
+    if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
+    return {{"shape", primitiveName(c.shape)}};
+}
+
+void read(const json& j, MeshRenderer& c, Context& ctx) {
+    if (j.contains("shape")) {
+        readEnum(j, "shape", c.shape, shapeName);
+        c.setShape(c.shape);
     }
-    j["shape"] = primitiveName(e.type);
-    if (!e.meshPath.empty()) {
-        const std::filesystem::path full = MeshLibrary::toPath(e.meshPath);
-        const std::filesystem::path rel  = full.lexically_relative(sceneDir);  // empty on another drive
-        const std::u8string         s    = (rel.empty() ? full : rel).generic_u8string();
-        j["model"]                       = std::string(s.begin(), s.end());
+    std::string model;
+    read(j, "model", model);
+    if (model.empty()) return;
+    std::string error;
+    c.modelPath = absolutePath(model, ctx.dir);
+    c.modelId   = MeshLibrary::load(c.modelPath, error);
+    if (c.modelId < 0) ctx.warning = "Model \"" + model + "\" is missing or unreadable: " + error;
+}
+
+json toJson(const Surface& c, const std::filesystem::path& dir) {
+    json j = {{"color", SceneJson::toJson(c.color)}, {"gradient", c.gradient}, {"roughness", c.roughness}, {"metallic", c.metallic}, {"emissive", c.emissive}};
+    if (c.imported) j["imported"] = true;
+    for (const MapKey& m : kMaps) {
+        const Surface::TextureRef& ref = textureRef(c, m.slot);
+        if (!ref.path.empty()) j[m.key] = relativePath(ref.path, dir);
     }
-    j["gradient"]   = e.gradient;
-    j["roughness"]  = e.roughness;
-    j["metallic"]   = e.metallic;
-    j["emissive"]   = e.emissive;
-    j["body"]       = bodyName(static_cast<int>(e.body));
-    j["mass"]       = e.mass;
-    j["friction"]   = e.friction;
-    j["bounciness"] = e.bounciness;
-    j["player"]     = e.player;
-    j["moveSpeed"]  = e.moveSpeed;
-    j["jumpHeight"] = e.jumpHeight;
+    if (c.tiling != 1.0f) j["tiling"] = c.tiling;
     return j;
 }
 
-void SceneJson::read(const json& j, Entity& e, const std::filesystem::path& sceneDir, std::string& warning) {
+void read(const json& j, Surface& c, Context& ctx) {
+    read(j, "imported", c.imported);
+    // Before the values they are multiplied with, which assigning a texture resets.
+    for (const MapKey& m : kMaps) {
+        const auto it = j.find(m.key);
+        if (it == j.end()) continue;
+        const std::string path = it->is_null() ? std::string() : it->get<std::string>();
+        std::string       error;
+        const bool        imported = c.imported;
+        if (assignTexture(c, m.slot, path.empty() ? path : absolutePath(path, ctx.dir), error)) {
+            if (j.contains("imported")) c.imported = imported;
+            continue;
+        }
+        textureRef(c, m.slot) = {absolutePath(path, ctx.dir), -1};
+        ctx.warning           = "Texture \"" + path + "\" is missing or unreadable: " + error;
+    }
+    SceneJson::read(j, "color", c.color);
+    read(j, "gradient", c.gradient);
+    SceneJson::read(j, "roughness", c.roughness, 0.0f, 1.0f);
+    SceneJson::read(j, "metallic", c.metallic, 0.0f, 1.0f);
+    SceneJson::read(j, "emissive", c.emissive, 0.0f, 100.0f);
+    SceneJson::read(j, "tiling", c.tiling, 0.01f, 1000.0f);
+}
+
+json toJson(const PointLight& c, const std::filesystem::path&) {
+    return {{"color", SceneJson::toJson(c.color)}, {"intensity", c.intensity}, {"range", c.range}};
+}
+
+void read(const json& j, PointLight& c, Context&) {
+    SceneJson::read(j, "color", c.color);
+    SceneJson::read(j, "intensity", c.intensity, 0.0f, 1000.0f);
+    SceneJson::read(j, "range", c.range, 0.1f, 1000.0f);
+}
+
+json toJson(const RigidBody& c, const std::filesystem::path&) {
+    return {{"type", bodyName(static_cast<int>(c.type))}, {"mass", c.mass}, {"friction", c.friction}, {"bounciness", c.bounciness}};
+}
+
+void read(const json& j, RigidBody& c, Context&) {
+    readEnum(j, "type", c.type, bodyName);
+    SceneJson::read(j, "mass", c.mass, 0.01f, 100000.0f);
+    SceneJson::read(j, "friction", c.friction, 0.0f, 2.0f);
+    SceneJson::read(j, "bounciness", c.bounciness, 0.0f, 1.0f);
+}
+
+json toJson(const PlayerController& c, const std::filesystem::path&) { return {{"moveSpeed", c.moveSpeed}, {"jumpHeight", c.jumpHeight}}; }
+
+void read(const json& j, PlayerController& c, Context&) {
+    SceneJson::read(j, "moveSpeed", c.moveSpeed, 0.0f, 100.0f);
+    SceneJson::read(j, "jumpHeight", c.jumpHeight, 0.0f, 100.0f);
+}
+
+// Version 1 files had one flat list of properties, and an entity was either a mesh or a light.
+json upgradeV1(const json& old) {
+    json j;
+    auto move = [&](json& to, const char* from, const char* key = nullptr) {
+        if (const auto it = old.find(from); it != old.end()) to[key ? key : from] = *it;
+    };
+    for (const char* key : {"name", "position", "rotation", "scale"}) move(j, key);
+    const json color = old.value("color", json::array({0.8, 0.8, 0.8}));
+
+    const std::string kind = old.value("kind", "mesh");
+    if (kind == "pointLight") {
+        json& light    = j["light"];
+        light["color"] = color;
+        move(light, "intensity");
+        move(light, "range");
+        return j;
+    }
+    if (kind != "mesh") throw std::runtime_error("unknown kind \"" + kind + "\"");
+    json& mesh = j["mesh"] = json::object();
+    move(mesh, "shape");
+    move(mesh, "model");
+    json& material    = j["material"];
+    material["color"] = color;
+    material["imported"] = old.value("importedMaterial", false);
+    for (const char* key : {"gradient", "roughness", "metallic", "emissive", "colorMap", "normalMap", "metallicRoughnessMap", "tiling"}) move(material, key);
+    const bool        player = old.value("player", false);
+    const std::string body   = player ? "dynamic" : old.value("body", "dynamic");
+    if (body != "none") {
+        json& rigidBody   = j["rigidBody"];
+        rigidBody["type"] = body;
+        for (const char* key : {"mass", "friction", "bounciness"}) move(rigidBody, key);
+    }
+    if (player) {
+        json& controller = j["player"] = json::object();
+        move(controller, "moveSpeed");
+        move(controller, "jumpHeight");
+    }
+    return j;
+}
+
+}  // namespace
+
+json SceneJson::toJson(const EntityData& e, const std::filesystem::path& dir) {
+    json j = {{"name", e.name}, {"position", toJson(e.transform.position)}, {"rotation", toJson(e.transform.rotation)}, {"scale", toJson(e.transform.scale)}};
+    Components::forEach([&]<typename C>() {
+        if (const auto& c = e.get<C>()) j[kKey<C>] = ::toJson(*c, dir);
+    });
+    // Written even if false, because the materials of a model are the default.
+    const auto& mesh = e.get<MeshRenderer>();
+    if (const auto& s = e.get<Surface>(); s && mesh && !mesh->modelPath.empty()) j[kKey<Surface>]["imported"] = s->imported;
+    return j;
+}
+
+void SceneJson::read(const json& j, EntityData& e, const std::filesystem::path& dir, std::string& warning) {
     ::read(j, "name", e.name);
-    readEnum(j, "kind", e.kind, kindName);
-    read(j, "position", e.position);
-    read(j, "rotation", e.rotation);
-    read(j, "scale", e.scale);
-    e.scale = glm::max(e.scale, glm::vec3(0.01f));
-    read(j, "color", e.color);
-    if (e.kind == EntityKind::PointLight) {
-        e.body = BodyType::None;
-        read(j, "intensity", e.lightIntensity, 0.0f, 1000.0f);
-        read(j, "range", e.lightRange, 0.1f, 1000.0f);
-        return;
-    }
-    readEnum(j, "shape", e.type, shapeName);
-    std::string model;
-    ::read(j, "model", model);
-    if (!model.empty()) {
-        // operator/ keeps absolute paths as they are.
-        e.meshPath = MeshLibrary::toUtf8((sceneDir / MeshLibrary::toPath(model)).lexically_normal().make_preferred());
-        std::string error;
-        e.meshId = MeshLibrary::load(e.meshPath, error);
-        if (e.meshId < 0) warning = "Model \"" + model + "\" is missing or unreadable: " + error;
-    }
-    ::read(j, "gradient", e.gradient);
-    read(j, "roughness", e.roughness, 0.0f, 1.0f);
-    read(j, "metallic", e.metallic, 0.0f, 1.0f);
-    read(j, "emissive", e.emissive, 0.0f, 100.0f);
-    readEnum(j, "body", e.body, bodyName);
-    read(j, "mass", e.mass, 0.01f, 100000.0f);
-    read(j, "friction", e.friction, 0.0f, 2.0f);
-    read(j, "bounciness", e.bounciness, 0.0f, 1.0f);
-    ::read(j, "player", e.player);
-    read(j, "moveSpeed", e.moveSpeed, 0.0f, 100.0f);
-    read(j, "jumpHeight", e.jumpHeight, 0.0f, 100.0f);
+    read(j, "position", e.transform.position);
+    read(j, "rotation", e.transform.rotation);
+    read(j, "scale", e.transform.scale);
+    e.transform.scale = glm::max(e.transform.scale, glm::vec3(0.01f));
+    Context ctx{dir, warning};
+    Components::forEach([&]<typename C>() {
+        static_assert(kKey<C> != nullptr, "the component needs a key");
+        const auto it = j.find(kKey<C>);
+        if (it == j.end()) return;
+        auto& c = e.get<C>();
+        if (it->is_null()) return c.reset();
+        if (!it->is_object()) throw std::runtime_error(std::string("\"") + kKey<C> + "\" must be an object, or null to remove it");
+        if (!c) {
+            c.emplace();
+            if constexpr (std::is_same_v<C, Surface>) *c = defaultSurface(e.get<MeshRenderer>() ? &*e.get<MeshRenderer>() : nullptr);
+        }
+        ::read(*it, *c, ctx);
+    });
 }
 
 json SceneJson::toJson(const Environment& env) {
@@ -161,7 +281,7 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
                             {"distance", camera.distance}};
         j["environment"] = SceneJson::toJson(state.environment);
         j["entities"]    = json::array();
-        for (const Entity& e : state.entities) j["entities"].push_back(SceneJson::toJson(e, file.parent_path()));
+        for (const EntityData& e : state.entities) j["entities"].push_back(SceneJson::toJson(e, file.parent_path()));
         const std::string text = j.dump(2, ' ', false, json::error_handler_t::replace);
 
         // Write a temporary file first, so a failed save cannot destroy the previous version.
@@ -188,13 +308,14 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         if (!in) throw std::runtime_error("the file could not be opened");
         const json j = json::parse(in);
         if (!j.is_object() || !j.contains("entities")) throw std::runtime_error("this is not a scene file");
-        if (j.value("version", 0) > kVersion) throw std::runtime_error("the scene was made by a newer version");
+        const int version = j.value("version", 1);
+        if (version > kVersion) throw std::runtime_error("the scene was made by a newer version");
 
         SceneState  loaded;
         std::string warning;
         for (const json& item : j.at("entities")) {
-            Entity e;
-            SceneJson::read(item, e, file.parent_path(), warning);
+            EntityData e;
+            SceneJson::read(version < 2 ? upgradeV1(item) : item, e, file.parent_path(), warning);
             loaded.entities.push_back(std::move(e));
         }
 

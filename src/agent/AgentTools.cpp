@@ -1,6 +1,7 @@
 #include "agent/AgentTools.h"
 
 #include "agent/EngineHost.h"
+#include "assets/AssetDatabase.h"
 #include "render/MeshLibrary.h"
 #include "scene/Camera.h"
 #include "scene/Scene.h"
@@ -9,6 +10,7 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <stdexcept>
@@ -21,24 +23,19 @@ using json = AgentTools::json;
 constexpr size_t kMaxBatch   = 500;
 constexpr float  kMaxSeconds = 10.0f;
 
-const std::vector<std::string> kKindKey    = {"kind"};
-const std::vector<std::string> kCommonKeys = {"name", "position", "color"};
-const std::vector<std::string> kLightKeys  = {"intensity", "range"};
-const std::vector<std::string> kMeshKeys   = {"rotation", "scale", "shape", "model", "gradient", "roughness", "metallic", "emissive",
-                                              "body", "mass", "friction", "bounciness", "player", "moveSpeed", "jumpHeight"};
-const std::vector<std::string> kEnvironmentKeys = {"sunAzimuth", "sunElevation", "sunColor", "sunIntensity", "ambient",
-                                                   "shadows", "background", "gravity", "groundCollision"};
-
-// Misspelt properties are reported instead of silently ignored.
-void checkKeys(const json& j, std::initializer_list<const std::vector<std::string>*> allowed) {
-    if (!j.is_object()) throw std::runtime_error("expected an object");
+// Checks property names against a tool's schema, including nested objects, so that misspelt ones are reported
+// instead of silently ignored.
+void checkKeys(const json& j, const json& schema, const std::string& path = "") {
+    const json& properties = schema["properties"];
+    if (!j.is_object()) throw std::runtime_error((path.empty() ? std::string("expected") : "\"" + path + "\" must be") + " an object");
     for (const auto& [key, value] : j.items()) {
-        bool ok = false;
-        for (const auto* list : allowed) ok |= std::find(list->begin(), list->end(), key) != list->end();
-        if (ok) continue;
-        std::string names;
-        for (const auto* list : allowed) for (const std::string& n : *list) names += (names.empty() ? "" : ", ") + n;
-        throw std::runtime_error("unknown property \"" + key + "\"; allowed: " + names);
+        const auto known = properties.find(key);
+        if (known == properties.end()) {
+            std::string names;
+            for (const auto& [name, unused] : properties.items()) names += (names.empty() ? "" : ", ") + name;
+            throw std::runtime_error("unknown property \"" + (path.empty() ? "" : path + ".") + key + "\"; allowed: " + names);
+        }
+        if (known->contains("properties") && !value.is_null()) checkKeys(value, *known, path.empty() ? key : path + "." + key);
     }
 }
 
@@ -71,11 +68,18 @@ std::filesystem::path baseDir(const std::string& sceneFile) {
     return sceneFile.empty() ? std::filesystem::current_path() : MeshLibrary::toPath(sceneFile).parent_path();
 }
 
-json entityJson(const Scene& scene, int index, const std::filesystem::path& dir) {
-    const Entity& e = scene.entities[static_cast<size_t>(index)];
-    json          j = {{"index", index}};
-    j.update(SceneJson::toJson(e, dir));
-    if (e.meshId >= 0) j["size"] = SceneJson::toJson(MeshLibrary::get(e.meshId).halfExtents * 2.0f * e.scale);
+json entityJson(const Scene& scene, entt::entity e, const std::filesystem::path& dir) {
+    json j = {{"id", scene.id(e)}};
+    j.update(SceneJson::toJson(scene.data(e), dir));
+    if (const MeshRenderer* mesh = scene.find<MeshRenderer>(e); mesh && mesh->modelId >= 0) {
+        const MeshLibrary::Asset& asset = MeshLibrary::get(mesh->modelId);
+        j["size"]                       = SceneJson::toJson(asset.halfExtents * 2.0f * scene.transform(e).scale);
+        if (!asset.materials.empty()) {
+            j["modelMaterials"] = json::array();
+            for (const Material& m : asset.materials) j["modelMaterials"].push_back(m.name);
+        }
+        if (!asset.notes.empty()) j["importNotes"] = asset.notes;
+    }
     return j;
 }
 
@@ -141,8 +145,12 @@ json vector3(const char* description) {
 json text(const char* description) { return {{"type", "string"}, {"description", description}}; }
 json flag(const char* description) { return {{"type", "boolean"}, {"description", description}}; }
 json choice(const char* description, json values) { return {{"type", "string"}, {"enum", std::move(values)}, {"description", description}}; }
-json entityRef() { return {{"type", {"string", "integer"}}, {"description", "Name, or index from get_scene"}}; }
+json entityRef() { return {{"type", {"string", "integer"}}, {"description", "Name, or id from get_scene"}}; }
 json discard() { return flag("Required if there are unsaved changes, which will be lost. Ask the user first."); }
+
+json component(const char* description, json properties) {
+    return {{"type", {"object", "null"}}, {"description", description}, {"properties", std::move(properties)}, {"additionalProperties", false}};
+}
 
 json entityProperties() {
     json shapes = json::array();
@@ -150,40 +158,49 @@ json entityProperties() {
     return {{"name", text("Unique name")},
             {"position", vector3("Centre in metres. An object of height h rests on the ground at y = h/2")},
             {"rotation", vector3("Euler angles in degrees")},
-            {"scale", vector3("Size in metres along each axis: primitives are 1 m, except Torus, which is 0.3 m high")},
-            {"color", vector3("sRGB, 0 to 1")},
-            {"shape", choice("Primitive to use", std::move(shapes))},
-            {"model", text("Path of a .obj file to use instead of a shape, absolute or relative to the scene file")},
-            {"gradient", flag("Rainbow colours instead of `color`")},
-            {"roughness", number("0 mirror-like, 1 matte", 0, 1)},
-            {"metallic", number("0 plastic, 1 metal", 0, 1)},
-            {"emissive", number("Glow strength; lights nothing else", 0, 100)},
-            {"body", choice("Physics: none (no collision), static (never moves) or dynamic (falls and collides)", {"none", "static", "dynamic"})},
-            {"mass", number("Kilograms", 0.01, 100000)},
-            {"friction", number("Surface friction", 0, 2)},
-            {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)},
-            {"player", flag("Controlled with WASD and Space while playing; the camera follows it. Without a shape, an upright cylinder of 0.6 x 1 x 0.6 m")},
-            {"moveSpeed", number("Player speed in m/s", 0, 100)},
-            {"jumpHeight", number("Player jump height in metres", 0, 100)},
-            {"intensity", number("Point lights only", 0, 1000)},
-            {"range", number("Point lights only: reach in metres", 0.1, 1000)}};
+            {"scale", vector3("Size in metres along each axis: primitives are 1 m, except Torus, which is 0.3 m high. Omit it for models to keep the file's size")},
+            {"mesh", component("What it looks like: a shape or a model",
+                {{"shape", choice("Primitive", std::move(shapes))},
+                 {"model", text("Path of a .glb, .gltf (preferred) or .obj file to use instead of a shape, absolute or relative to the scene file; see list_assets")}})},
+            {"material", component("Material of the mesh",
+                {{"color", vector3("sRGB, 0 to 1")},
+                 {"gradient", flag("Rainbow colours instead of `color`")},
+                 {"roughness", number("0 mirror-like, 1 matte", 0, 1)},
+                 {"metallic", number("0 plastic, 1 metal", 0, 1)},
+                 {"emissive", number("Glow strength; lights nothing else", 0, 100)},
+                 {"imported", flag("Models only: use the materials of the file (default if it has any); `color` then tints them, and roughness, metallic and textures are ignored")},
+                 {"colorMap", text("Image file, multiplied with `color`, which becomes white unless given. \"\" removes it. Paths work as for `model`")},
+                 {"normalMap", text("Tangent-space normal map, +Y up as in glTF. \"\" removes it")},
+                 {"metallicRoughnessMap", text("glTF layout: green = roughness, blue = metallic; multiplied with those values, which become 1 unless given. \"\" removes it")},
+                 {"tiling", number("Texture repetitions, default 1", 0.01, 1000)}})},
+            {"light", component("Point light",
+                {{"color", vector3("sRGB, 0 to 1")},
+                 {"intensity", number("Default 4", 0, 1000)},
+                 {"range", number("Reach in metres, default 8", 0.1, 1000)}})},
+            {"rigidBody", component("Collides while playing, in the shape of the mesh; without a mesh, as an invisible box of size `scale`",
+                {{"type", choice("static never moves, dynamic falls and can be pushed", {"static", "dynamic"})},
+                 {"mass", number("Kilograms", 0.01, 100000)},
+                 {"friction", number("Surface friction", 0, 2)},
+                 {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)}})},
+            {"player", component("Controlled with WASD and Space while playing; the camera follows it",
+                {{"moveSpeed", number("m/s, default 5", 0, 100)}, {"jumpHeight", number("Metres, default 1.2", 0, 100)}})}};
 }
 
 }  // namespace
 
 const char* AgentTools::instructions() {
     return "Controls a running 3D game engine whose editor a person may be using at the same time; they see every change live.\n"
-           "World: metres, Y up, ground at y = 0. Start with get_scene. After visual changes, call screenshot to check the result.\n"
+           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, light, rigidBody, player), which can be combined freely. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
            "\"stop\" to restore the scene. The scene cannot be edited while playing.\n"
+           "Use list_assets to find models and textures, and preview_asset to look at one before using it.\n"
            "Nothing is written to disk until save_scene is called.";
 }
 
 json AgentTools::definitions() {
-    json create       = entityProperties();
-    create["kind"]    = choice("Default mesh", {"mesh", "pointLight"});
-    json update       = entityProperties();
+    const json create = entityProperties();
+    json       update = create;
     update["entity"]  = entityRef();
     json createItem   = {{"type", "object"}, {"properties", create}, {"additionalProperties", false}};
     json updateItem   = {{"type", "object"}, {"properties", update}, {"required", {"entity"}}, {"additionalProperties", false}};
@@ -194,11 +211,19 @@ json AgentTools::definitions() {
         tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it.",
              {{"full_window", flag("Include the editor's panels")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
              none, true),
+        tool("list_assets", "List assets",
+             "Returns the models and textures in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
+             {{"search", text("Only names that contain this")}, {"type", choice("Default both", {"model", "texture"})},
+              {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 200"}}}}, none, true),
+        tool("preview_asset", "Preview asset", "Returns the thumbnail of an asset.", {{"asset", text("Name or path from list_assets")}}, {"asset"}, true),
+        tool("set_asset_folder", "Set asset folder", "Changes the folder that list_assets and the editor's asset browser show. Remembered for the next start.",
+             {{"path", text("Existing folder")}}, {"path"}),
         tool("create_entities", "Create entities",
-             "Adds meshes, models, point lights or players. Omitted properties get defaults; without a position, a free spot on the ground is used. "
-             "Meshes are dynamic by default, planes static. At most 16 point lights are rendered.",
+             "Adds entities made of the given components; {} adds one with defaults. Omitted properties get defaults; without a position, a free spot on the ground is used. "
+             "Anything with a mesh also gets a material and a rigidBody (dynamic, but static for Plane) unless that is null. A player without a mesh gets an "
+             "upright cylinder of 0.6 x 1 x 0.6 m unless mesh is null. At most 16 lights are rendered.",
              {{"entities", {{"type", "array"}, {"items", createItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
-        tool("update_entities", "Update entities", "Changes the given properties of existing entities and leaves the others alone.",
+        tool("update_entities", "Update entities", "Changes the given properties of existing entities and leaves the others alone. Giving a component that an entity lacks adds it; null removes it.",
              {{"updates", {{"type", "array"}, {"items", updateItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"updates"}),
         tool("delete_entities", "Delete entities", "Removes entities. Can be undone.",
              {{"entities", {{"type", "array"}, {"items", entityRef()}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
@@ -247,13 +272,12 @@ void AgentTools::call(const std::string& name, const json& args, const Respond& 
         const auto def   = std::find_if(tools.begin(), tools.end(), [&](const json& t) { return t["name"] == name; });
         if (def == tools.end()) throw std::runtime_error("unknown tool \"" + name + "\"");
         if (readOnly && !(*def)["annotations"]["readOnlyHint"].get<bool>()) {
-            throw std::runtime_error("the user has set agent access to read-only, so only get_scene and screenshot are available");
+            throw std::runtime_error("the user has set agent access to read-only, so only the tools that look at things are available");
         }
-        std::vector<std::string> keys;
-        for (const auto& [key, value] : (*def)["inputSchema"]["properties"].items()) keys.push_back(key);
-        checkKeys(args, {&keys});
+        checkKeys(args, (*def)["inputSchema"]);
 
         if (name == "screenshot") return screenshot(args, respond);
+        if (name == "preview_asset") return previewAsset(args, respond);
         result = textResult(run(name, args, summary));
     } catch (const std::exception& e) {
         summary = std::string("failed: ") + e.what();
@@ -264,6 +288,13 @@ void AgentTools::call(const std::string& name, const json& args, const Respond& 
 
 json AgentTools::run(const std::string& name, const json& args, std::string& summary) {
     if (name == "get_scene") { summary = "read the scene"; return getScene(); }
+    if (name == "list_assets") return listAssets(args, summary);
+    if (name == "set_asset_folder") {
+        std::string message;
+        if (!host_.setAssetFolder(args.at("path").get<std::string>(), message)) throw std::runtime_error(message);
+        summary = "changed the asset folder";
+        return {{"folder", host_.assets().folder()}};
+    }
     if (name == "create_entities") return createEntities(args, summary);
     if (name == "update_entities") return updateEntities(args, summary);
     if (name == "delete_entities") return deleteEntities(args, summary);
@@ -273,7 +304,6 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
 
     if (name == "set_environment") {
         requireEditable();
-        checkKeys(args, {&kEnvironmentKeys});
         Environment env = host_.scene().environment;
         SceneJson::read(args, env);
         host_.commitEdit();
@@ -283,10 +313,10 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         return {{"environment", SceneJson::toJson(env)}};
     }
     if (name == "select_entity") {
-        const int index        = args.contains("entity") ? findEntity(args["entity"]) : -1;
-        host_.scene().selected = index;
-        summary                = index < 0 ? "cleared the selection" : "selected " + host_.scene().entities[size_t(index)].name;
-        return {{"selected", index < 0 ? json() : json(host_.scene().entities[size_t(index)].name)}};
+        const entt::entity e   = args.contains("entity") ? findEntity(args["entity"]) : entt::entity{entt::null};
+        host_.scene().selected = e;
+        summary                = e == entt::null ? "cleared the selection" : "selected " + host_.scene().name(e);
+        return {{"selected", e == entt::null ? json() : json(host_.scene().name(e))}};
     }
     if (name == "control_play") {
         const std::string action = args.value("action", "");
@@ -330,42 +360,40 @@ json AgentTools::state() const {
     json j       = {{"play", !host_.isPlaying() ? "stopped" : host_.isPaused() ? "paused" : "playing"}};
     j["file"]    = host_.sceneFile().empty() ? json() : json(host_.sceneFile());
     j["unsaved"] = host_.hasUnsavedChanges();
-    j["entityCount"] = host_.scene().entities.size();
+    j["entityCount"] = host_.scene().entities().size();
     return j;
 }
 
 json AgentTools::getScene() const {
     const Scene&  scene = host_.scene();
     const Camera& cam   = host_.camera();
-    const Entity* sel   = scene.selectedEntity();
     json          j     = state();
-    j["selected"]       = sel ? json(sel->name) : json();
+    j["selected"]       = scene.selected != entt::null ? json(scene.name(scene.selected)) : json();
     j["camera"]         = {{"target", SceneJson::toJson(cam.target)}, {"yaw", glm::degrees(cam.yaw)},
                            {"pitch", glm::degrees(cam.pitch)},        {"distance", cam.distance}};
     j["environment"]    = SceneJson::toJson(scene.environment);
     j["entities"]       = json::array();
-    for (int i = 0; i < static_cast<int>(scene.entities.size()); ++i) {
-        j["entities"].push_back(entityJson(scene, i, baseDir(host_.sceneFile())));
-    }
+    for (const entt::entity e : scene.entities()) j["entities"].push_back(entityJson(scene, e, baseDir(host_.sceneFile())));
     return j;
 }
 
-int AgentTools::findEntity(const json& ref) const {
-    const auto& entities = host_.scene().entities;
+entt::entity AgentTools::findEntity(const json& ref) const {
+    const Scene& scene = host_.scene();
     if (ref.is_number_integer()) {
-        const int64_t i = ref.get<int64_t>();
-        if (i < 0 || i >= static_cast<int64_t>(entities.size())) throw std::runtime_error("there is no entity with index " + ref.dump());
-        return static_cast<int>(i);
+        const int64_t      id    = ref.get<int64_t>();
+        const entt::entity found = id > 0 && id <= UINT32_MAX ? scene.findById(static_cast<EntityId>(id)) : entt::entity{entt::null};
+        if (found == entt::null) throw std::runtime_error("there is no entity with id " + ref.dump());
+        return found;
     }
-    if (!ref.is_string()) throw std::runtime_error("an entity must be given by name or index");
+    if (!ref.is_string()) throw std::runtime_error("an entity must be given by name or id");
     const std::string name  = ref.get<std::string>();
-    int               found = -1;
-    for (int i = 0; i < static_cast<int>(entities.size()); ++i) {
-        if (entities[size_t(i)].name != name) continue;
-        if (found >= 0) throw std::runtime_error("several entities are named \"" + name + "\"; use the index");
-        found = i;
+    entt::entity      found = entt::null;
+    for (const entt::entity e : scene.entities()) {
+        if (scene.name(e) != name) continue;
+        if (found != entt::null) throw std::runtime_error("several entities are named \"" + name + "\"; use the id");
+        found = e;
     }
-    if (found < 0) throw std::runtime_error("there is no entity named \"" + name + "\"");
+    if (found == entt::null) throw std::runtime_error("there is no entity named \"" + name + "\"");
     return found;
 }
 
@@ -381,11 +409,11 @@ void AgentTools::requireNoUnsavedChanges(const json& args) const {
 
 namespace {
 
-void checkName(const Scene& scene, int index) {
-    const std::string& name = scene.entities[size_t(index)].name;
+void checkName(const Scene& scene, entt::entity entity) {
+    const std::string& name = scene.name(entity);
     if (name.empty()) throw std::runtime_error("names must not be empty");
-    for (int i = 0; i < static_cast<int>(scene.entities.size()); ++i) {
-        if (i != index && scene.entities[size_t(i)].name == name) throw std::runtime_error("the name \"" + name + "\" is already used");
+    for (const entt::entity e : scene.entities()) {
+        if (e != entity && scene.name(e) == name) throw std::runtime_error("the name \"" + name + "\" is already used");
     }
 }
 
@@ -393,47 +421,66 @@ void checkName(const Scene& scene, int index) {
 template <typename Edit>
 void transaction(EngineHost& host, Edit edit) {
     host.commitEdit();
-    const Scene before = host.scene();
+    Scene&           scene    = host.scene();
+    const SceneState before   = scene.state();
+    const EntityId   selected = scene.selectedId();
     try {
-        edit(host.scene());
+        edit(scene);
     } catch (...) {
-        host.scene() = before;
+        scene.setState(before, selected);
         throw;
     }
     host.commitEdit();
+}
+
+// Changes the entity as described; throws if a file cannot be loaded.
+void apply(Scene& scene, entt::entity e, const json& item, const std::filesystem::path& dir) {
+    EntityData  data = scene.data(e);
+    std::string warning;
+    SceneJson::read(item, data, dir, warning);
+    if (!warning.empty()) throw std::runtime_error(warning);
+    scene.setData(e, data);
 }
 
 }  // namespace
 
 json AgentTools::createEntities(const json& args, std::string& summary) {
     requireEditable();
-    const json& items = batch(args, "entities");
-    const auto  dir   = baseDir(host_.sceneFile());
-    const auto  first = static_cast<int>(host_.scene().entities.size());
+    const json&               items  = batch(args, "entities");
+    const json                schema = {{"properties", entityProperties()}};
+    const auto                dir    = baseDir(host_.sceneFile());
+    std::vector<entt::entity> created;
 
     transaction(host_, [&](Scene& scene) {
-        const int selected = scene.selected;  // leave the user's selection alone
+        const entt::entity selected = scene.selected;  // leave the user's selection alone
         for (size_t i = 0; i < items.size(); ++i) {
             try {
-                const json& item  = items[i];
-                const bool  light = item.is_object() && item.value("kind", "mesh") == "pointLight";
-                checkKeys(item, {&kKindKey, &kCommonKeys, light ? &kLightKeys : &kMeshKeys});
+                const json& item = items[i];
+                checkKeys(item, schema);
+                auto given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
 
-                Entity      parsed;
+                EntityData  parsed;  // to know which defaults to start from
                 std::string warning;
                 SceneJson::read(item, parsed, dir, warning);
                 if (!warning.empty()) throw std::runtime_error(warning);
 
-                int index;
-                if (light) index = scene.addLight({host_.camera().target.x, 2.5f, host_.camera().target.z});
-                else if (parsed.meshId >= 0) index = scene.addModel(parsed.meshId, host_.freeSpot(0.92f));
-                else if (parsed.player && !item.contains("shape")) index = scene.addPlayer(host_.freeSpot(0.6f) + glm::vec3(0, 0.5f, 0));
-                else {
-                    const bool plane = parsed.type == PrimitiveType::Plane;
-                    index = scene.add(parsed.type, host_.freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0, plane ? 0.001f : 0.5f, 0));
+                entt::entity e;
+                if (const auto& mesh = parsed.get<MeshRenderer>()) {
+                    const bool plane = mesh->shape == PrimitiveType::Plane;
+                    if (mesh->modelId >= 0) e = scene.addModel(mesh->modelId, host_.freeSpot(0.92f));
+                    else e = scene.add(mesh->shape, host_.freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0, plane ? 0.001f : 0.5f, 0));
+                } else if (given("material")) {
+                    throw std::runtime_error("a material needs a mesh");
+                } else if (given("player")) {
+                    e = scene.addPlayer(host_.freeSpot(0.6f) + glm::vec3(0, 0.5f, 0));
+                } else if (given("light")) {
+                    e = scene.addLight({host_.camera().target.x, 2.5f, host_.camera().target.z});
+                } else {
+                    e = scene.addEmpty(host_.freeSpot(0.92f) + glm::vec3(0, 0.5f, 0));
                 }
-                SceneJson::read(item, scene.entities[size_t(index)], dir, warning);
-                checkName(scene, index);
+                apply(scene, e, item, dir);
+                checkName(scene, e);
+                created.push_back(e);
             } catch (const std::exception& e) {
                 throw std::runtime_error("entities[" + std::to_string(i) + "]: " + e.what() + " (nothing was created)");
             }
@@ -441,34 +488,30 @@ json AgentTools::createEntities(const json& args, std::string& summary) {
         scene.selected = selected;
     });
 
-    json created = json::array();
-    for (int i = first; i < static_cast<int>(host_.scene().entities.size()); ++i) created.push_back(entityJson(host_.scene(), i, dir));
-    summary = "created " + (created.size() == 1 ? host_.scene().entities.back().name : plural(created.size(), "object"));
-    return {{"created", created}};
+    json result = json::array();
+    for (const entt::entity e : created) result.push_back(entityJson(host_.scene(), e, dir));
+    summary = "created " + (created.size() == 1 ? host_.scene().name(created[0]) : plural(created.size(), "object"));
+    return {{"created", result}};
 }
 
 json AgentTools::updateEntities(const json& args, std::string& summary) {
     requireEditable();
-    static const std::vector<std::string> kRef = {"entity"};
-    const json&      items = batch(args, "updates");
-    const auto       dir   = baseDir(host_.sceneFile());
-    std::vector<int> changed;
+    const json& items = batch(args, "updates");
+    json        schema = {{"properties", entityProperties()}};
+    schema["properties"]["entity"] = entityRef();
+    const auto                dir = baseDir(host_.sceneFile());
+    std::vector<entt::entity> changed;
 
     transaction(host_, [&](Scene& scene) {
         for (size_t i = 0; i < items.size(); ++i) {
             try {
                 const json& item = items[i];
-                if (!item.is_object() || !item.contains("entity")) throw std::runtime_error("\"entity\" is missing");
-                if (item.contains("kind")) throw std::runtime_error("the kind of an entity cannot be changed");
-                const int index = findEntity(item["entity"]);
-                Entity&   e     = scene.entities[size_t(index)];
-                checkKeys(item, {&kRef, &kCommonKeys, e.kind == EntityKind::PointLight ? &kLightKeys : &kMeshKeys});
-                std::string warning;
-                if (item.contains("shape") && !item.contains("model")) { e.meshPath.clear(); e.meshId = -1; }
-                SceneJson::read(item, e, dir, warning);
-                if (item.contains("model") && !warning.empty()) throw std::runtime_error(warning);
-                if (item.contains("name")) checkName(scene, index);
-                if (std::find(changed.begin(), changed.end(), index) == changed.end()) changed.push_back(index);
+                checkKeys(item, schema);
+                if (!item.contains("entity")) throw std::runtime_error("\"entity\" is missing");
+                const entt::entity e = findEntity(item["entity"]);
+                apply(scene, e, item, dir);
+                if (item.contains("name")) checkName(scene, e);
+                if (std::find(changed.begin(), changed.end(), e) == changed.end()) changed.push_back(e);
             } catch (const std::exception& e) {
                 throw std::runtime_error("updates[" + std::to_string(i) + "]: " + e.what() + " (nothing was changed)");
             }
@@ -476,23 +519,24 @@ json AgentTools::updateEntities(const json& args, std::string& summary) {
     });
 
     json updated = json::array();
-    for (int i : changed) updated.push_back(entityJson(host_.scene(), i, dir));
-    summary = "changed " + (changed.size() == 1 ? host_.scene().entities[size_t(changed[0])].name : plural(changed.size(), "object"));
+    for (const entt::entity e : changed) updated.push_back(entityJson(host_.scene(), e, dir));
+    summary = "changed " + (changed.size() == 1 ? host_.scene().name(changed[0]) : plural(changed.size(), "object"));
     return {{"updated", updated}};
 }
 
 json AgentTools::deleteEntities(const json& args, std::string& summary) {
     requireEditable();
-    std::vector<int> indices;
-    for (const json& ref : batch(args, "entities")) indices.push_back(findEntity(ref));
-    std::sort(indices.rbegin(), indices.rend());  // from the back, so the remaining indices stay valid
-    indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+    std::vector<entt::entity> entities;
+    for (const json& ref : batch(args, "entities")) {
+        const entt::entity e = findEntity(ref);
+        if (std::find(entities.begin(), entities.end(), e) == entities.end()) entities.push_back(e);
+    }
 
     json names = json::array();
     transaction(host_, [&](Scene& scene) {
-        for (int i : indices) {
-            names.push_back(scene.entities[size_t(i)].name);
-            scene.remove(i);
+        for (const entt::entity e : entities) {
+            names.push_back(scene.name(e));
+            scene.remove(e);
         }
     });
     summary = "deleted " + (names.size() == 1 ? names[0].get<std::string>() : plural(names.size(), "object"));
@@ -502,7 +546,7 @@ json AgentTools::deleteEntities(const json& args, std::string& summary) {
 json AgentTools::setCamera(const json& args, std::string& summary) {
     Camera cam = host_.camera();
     if (args.contains("focus")) {
-        const Entity& e = host_.scene().entities[size_t(findEntity(args["focus"]))];
+        const Transform& e = host_.scene().transform(findEntity(args["focus"]));
         cam.focus(e.position, std::max({e.scale.x, e.scale.y, e.scale.z}) * 0.75f);
     }
     SceneJson::read(args, "target", cam.target);
@@ -529,17 +573,21 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     }
     input.jump = args.value("jump", false);
 
-    const std::vector<Entity> before = host_.scene().entities;
+    host_.play();  // so that the handles below stay valid
+    const Scene&                                     scene = host_.scene();
+    std::vector<std::pair<entt::entity, Transform>> before;
+    for (const entt::entity e : scene.entities()) before.emplace_back(e, scene.transform(e));
     host_.step(seconds, input);
-    const auto& after = host_.scene().entities;
 
     json moved = json::array();
-    for (size_t i = 0; i < after.size() && i < before.size(); ++i) {
-        if (glm::distance(before[i].position, after[i].position) < 1e-3f && glm::distance(before[i].rotation, after[i].rotation) < 0.05f) continue;
-        moved.push_back({{"name", after[i].name},
-                         {"from", SceneJson::toJson(before[i].position)},
-                         {"position", SceneJson::toJson(after[i].position)},
-                         {"rotation", SceneJson::toJson(after[i].rotation)}});
+    for (const auto& [e, from] : before) {
+        const Transform& to = scene.transform(e);
+        if (glm::distance(from.position, to.position) < 1e-3f && glm::distance(from.rotation, to.rotation) < 0.05f) continue;
+        moved.push_back({{"id", scene.id(e)},
+                         {"name", scene.name(e)},
+                         {"from", SceneJson::toJson(from.position)},
+                         {"position", SceneJson::toJson(to.position)},
+                         {"rotation", SceneJson::toJson(to.rotation)}});
     }
     char buffer[48];
     std::snprintf(buffer, sizeof(buffer), "simulated %.2f s", static_cast<double>(seconds));
@@ -566,6 +614,54 @@ json AgentTools::saveScene(const json& args, std::string& summary) {
     if (!host_.saveSceneFile(path, message)) throw std::runtime_error("the scene could not be saved: " + message);
     summary = "saved the scene";
     return {{"file", path}};
+}
+
+json AgentTools::listAssets(const json& args, std::string& summary) const {
+    const AssetDatabase& db     = host_.assets();
+    const std::string    type   = args.value("type", "");
+    const int            limit  = std::clamp(args.value("limit", 200), 1, 1000);
+    auto                 lower  = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
+    const std::string search = lower(args.value("search", ""));
+    if (!type.empty() && type != "model" && type != "texture") throw std::runtime_error("\"type\" must be model or texture");
+
+    json list  = json::array();
+    int  total = 0;
+    for (const AssetInfo& a : db.assets()) {
+        if (!type.empty() && (type == "model") != (a.type == AssetType::Model)) continue;
+        if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
+        if (++total > limit) continue;
+        json j = {{"name", a.name}, {"type", a.type == AssetType::Model ? "model" : "texture"}, {"path", a.path}};
+        if (a.state == AssetInfo::State::Failed) j["error"] = a.error;
+        else if (a.state == AssetInfo::State::Pending) j["pending"] = true;
+        else if (a.type == AssetType::Texture) j["pixels"] = {a.preview.width, a.preview.height};
+        else {
+            j["size"]      = SceneJson::toJson(a.preview.size);
+            j["triangles"] = a.preview.triangles;
+            j["materials"] = a.preview.materials;
+            j["textures"]  = a.preview.textures;
+            if (!a.preview.notes.empty()) j["notes"] = a.preview.notes;
+        }
+        list.push_back(std::move(j));
+    }
+    summary     = "listed the assets";
+    json result = {{"folder", db.folder()}, {"assets", list}};
+    if (total > limit) result["omitted"] = total - limit;
+    if (!db.scanned()) result["note"] = "the folder is still being read; try again in a moment";
+    else if (db.pending() > 0) result["note"] = "details of pending assets are still being worked out; they can be used already";
+    return result;
+}
+
+void AgentTools::previewAsset(const json& args, const Respond& respond) {
+    const std::string name = args.at("asset").get<std::string>();
+    const AssetInfo*  a    = host_.assets().find(name);
+    if (!a) throw std::runtime_error("there is no asset \"" + name + "\"");
+    if (a->state == AssetInfo::State::Failed) throw std::runtime_error("the asset cannot be used: " + a->error);
+    if (a->state == AssetInfo::State::Pending) throw std::runtime_error("the preview is not ready yet; try again in a moment");
+    const std::vector<uint8_t> png = encodePng(a->preview.thumbnail);
+    respond({{"content", json::array({{{"type", "image"}, {"data", base64(png)}, {"mimeType", "image/png"}}})}}, "looked at " + a->name);
 }
 
 void AgentTools::screenshot(const json& args, const Respond& respond) {

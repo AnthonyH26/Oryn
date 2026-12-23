@@ -172,6 +172,11 @@ void VulkanContext::pickPhysicalDevice() {
     VkPhysicalDeviceFeatures features;
     vkGetPhysicalDeviceFeatures(physicalDevice, &features);
     wireframeSupported = features.fillModeNonSolid == VK_TRUE;
+    if (features.samplerAnisotropy) {
+        VkPhysicalDeviceProperties limits;
+        vkGetPhysicalDeviceProperties(physicalDevice, &limits);
+        maxAnisotropy = std::min(limits.limits.maxSamplerAnisotropy, 8.0f);
+    }
 
     VkSampleCountFlags counts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
     if (counts & VK_SAMPLE_COUNT_4_BIT)      msaaSamples = VK_SAMPLE_COUNT_4_BIT;
@@ -192,9 +197,11 @@ void VulkanContext::createDevice() {
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
+    f13.shaderDemoteToHelperInvocation = VK_TRUE;  // "discard"; always supported by Vulkan 1.3
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext                     = &f13;
-    f2.features.fillModeNonSolid = wireframeSupported ? VK_TRUE : VK_FALSE;
+    f2.features.fillModeNonSolid  = wireframeSupported ? VK_TRUE : VK_FALSE;
+    f2.features.samplerAnisotropy = maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
 
     const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
