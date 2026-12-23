@@ -1,93 +1,101 @@
-# Oryn
+# VulkanEngine
 
+C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
+## Build (Windows, Visual Studio 2022 + Vulkan SDK)
 
-## Getting started
+Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
+GLFW, GLM, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib and stb are downloaded by CMake.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://gitlab.com/a09hopper/oryn.git
-git branch -M main
-git push -uf origin main
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Debug
+.\build\Debug\VulkanEngine.exe
 ```
 
-## Integrate with your tools
+Or open the folder in Visual Studio ("Open a local folder") and press F5.
+Debug builds enable the validation layer automatically.
 
-* [Set up project integrations](https://gitlab.com/a09hopper/oryn/-/settings/integrations)
+## Editor controls
 
-## Collaborate with your team
+| Input | Action |
+|---|---|
+| Hierarchy buttons / **Add** menu | Add Cube, Sphere, Cylinder, Cone, Plane, Torus |
+| LMB in viewport | Select object (ray picking) |
+| RMB drag | Orbit camera |
+| MMB drag / Shift+RMB drag | Pan |
+| Mouse wheel | Zoom |
+| W / E / R | Move / Rotate / Scale gizmo |
+| L | Toggle local/world gizmo space |
+| Ctrl (while dragging) | Snap |
+| F | Focus selected (also: double-click in hierarchy) |
+| Ctrl+D / Del / Esc | Duplicate / Delete / Deselect |
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+The Inspector edits name, shape, position/rotation/scale, colour, and the wrap-around
+rainbow gradient material. Panels are dockable; the layout is saved to `editor_layout_v2.ini`.
 
-## Test and Deploy
+## Features
 
-Use the built-in continuous integration in GitLab.
+- **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
+  `VulkanEngine.exe scenes\demo.scene` opens one directly.
+- **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
+- **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
+- **Player**: any object with *Player* ticked is moved with WASD, jumps with Space, and is followed by the camera.
+- **Lighting**: sun with soft shadows, up to 16 point lights (no shadows), roughness / metallic / glow materials.
+- **Model import**: Wavefront `.obj` geometry (no textures or materials). Models are referenced by the scene, not copied.
+  Moving models collide as their convex hull; static ones use their exact triangles.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+## Plugins and AI agents
 
-***
+The engine is meant to be used by people and AI agents alike. The **plugin ribbon** below the menu bar holds optional
+parts of the editor, each with a switch (*Plugins > Show Ribbon* hides it). Settings are kept in `editor_plugins.json`.
 
-# Editing this README
+**AI Agent** is an [MCP](https://modelcontextprotocol.io) server built into the editor. It is off until you turn it on.
+Agents then work in the same live scene as you: every change they make is visible at once and is one undo step.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+1. Turn on *AI Agent* in the ribbon, or start the engine with `VulkanEngine.exe --mcp [port]` (for that run only).
+2. Claude Code finds the server through this folder's `.mcp.json`. Elsewhere, run
+   `claude mcp add --transport http vulkan-engine http://127.0.0.1:8765/mcp` (*Connect...* has a copy button).
 
-## Suggestions for a good README
+| Tools | |
+|---|---|
+| `get_scene`, `screenshot` | Look at the scene. The only ones available in *Read-only* mode |
+| `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches |
+| `set_camera`, `select_entity` | Show something to the user |
+| `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
+| `undo`, `redo`, `new_scene`, `open_scene`, `save_scene` | History and files |
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+The server accepts connections only from this computer and refuses requests made by web pages. It has no password, so any
+program you run can use it while it is on. Agents cannot discard unsaved changes or replace another file without saying so
+explicitly. **When adding an engine feature, add it to `src/agent/AgentTools.cpp` too.**
 
-## Name
-Choose a self-explaining name for your project.
+To add a plugin, derive from `Plugin` (`src/plugins/Plugin.h`) and register it in `PluginManager`'s constructor.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+## Tests
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+Headless tests cover undo, model import, scene files, physics, the agent tools and the MCP server:
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+```powershell
+cmake --build build --config Debug --target engine_tests
+ctest --test-dir build -C Debug -j4
+```
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+## Layout
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+| Path | Purpose |
+|---|---|
+| `src/core/Window.*` | GLFW window, resize/minimize handling |
+| `src/render/VulkanContext.*` | Instance, validation, surface, GPU selection, device/queue, MSAA level |
+| `src/render/Swapchain.*` | Swapchain, MSAA colour + depth targets, recreation on resize |
+| `src/render/Mesh.*` | Procedural primitives and grid |
+| `src/render/MeshLibrary.*` | `.obj` import and cache |
+| `src/render/Renderer.*` | Pipelines (solid, outline, lines, sun shadow map), per-frame UBO, draws scene + UI |
+| `src/scene/Scene.*`, `Camera.*` | Entities, environment, orbit camera, picking rays |
+| `src/scene/SceneIO.*`, `History.h` | Scene files, undo/redo |
+| `src/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
+| `src/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |
+| `src/editor/EditorSession.cpp` | Scene file handling, play mode |
+| `src/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
+| `src/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
+| `src/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |
+| `shaders/mesh.vert/.frag` | Lit / rainbow-gradient / unlit shading |

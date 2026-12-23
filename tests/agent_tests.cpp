@@ -1,0 +1,285 @@
+// Tests of the agent tools (against a fake editor) and of the MCP server (over real HTTP).
+#include <httplib.h>  // before windows.h
+
+#include "agent/AgentTools.h"
+#include "agent/EngineHost.h"
+#include "agent/McpServer.h"
+#include "scene/Camera.h"
+#include "scene/History.h"
+#include "scene/SceneIO.h"
+
+#include "check.h"
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <thread>
+
+using json = nlohmann::ordered_json;
+
+namespace {
+
+class FakeHost : public EngineHost {
+public:
+    Scene                         theScene;
+    Camera                        theCamera;
+    History                       history;
+    SceneState                    saved, backup;
+    std::string                   path;
+    std::unique_ptr<PhysicsWorld> physics;
+    bool                          paused = false;
+
+    FakeHost() { history.reset(theScene); }
+
+    Scene&      scene() override { return theScene; }
+    Camera&     camera() override { return theCamera; }
+    void        commitEdit() override { history.commit(theScene); }
+    bool        undoEdit() override { const bool can = history.canUndo(); history.undo(theScene); return can; }
+    bool        redoEdit() override { const bool can = history.canRedo(); history.redo(theScene); return can; }
+    std::string sceneFile() const override { return path; }
+    bool        hasUnsavedChanges() const override { return !(theScene.state() == saved); }
+    void        newScene() override { theScene.clear(); saved = theScene; path.clear(); history.reset(theScene); }
+    bool        openSceneFile(const std::string& p, std::string& message) override {
+        SceneState s;
+        if (!loadScene(p, s, theCamera, message)) return false;
+        theScene.setState(s, -1);
+        saved = s;
+        path  = p;
+        return true;
+    }
+    bool saveSceneFile(const std::string& p, std::string& message) override {
+        if (!saveScene(p, theScene, theCamera, message)) return false;
+        saved = theScene;
+        path  = p;
+        return true;
+    }
+    bool isPlaying() const override { return physics != nullptr; }
+    bool isPaused() const override { return paused; }
+    void play() override {
+        if (!physics) { backup = theScene; physics = std::make_unique<PhysicsWorld>(theScene); }
+        paused = false;
+    }
+    void pause() override { paused = true; }
+    void stop() override { if (physics) theScene.setState(backup, -1); physics.reset(); }
+    void step(float seconds, const PlayerInput& input) override {
+        play();
+        paused = true;
+        PlayerInput now = input;
+        for (int i = 0; i < int(seconds * 60.0f + 0.5f); ++i) { physics->update(theScene, 1.0f / 60.0f, now); now.jump = false; }
+    }
+    glm::vec3 freeSpot(float) const override { return {float(theScene.entities.size()) * 3.0f, 0, 0}; }
+    void      capture(bool, CaptureCallback done) override {
+        CapturedImage image{200, 100, std::vector<uint8_t>(200 * 100 * 3, 128)};
+        done(image, "");
+    }
+    void notify(const std::string&, bool) override {}
+};
+
+struct Caller {
+    AgentTools& tools;
+    bool        failed = false;
+    std::string text;
+
+    json operator()(const std::string& name, const json& args = json::object()) {
+        int answers = 0;
+        text.clear();
+        tools.call(name, args, [&](const json& result, const std::string& summary) {
+            ++answers;
+            failed = result.value("isError", false);
+            CHECK(!summary.empty());
+            if (result["content"][0]["type"] == "text") text = result["content"][0]["text"];
+        });
+        CHECK(answers == 1);
+        const json parsed = json::parse(text, nullptr, false);
+        return parsed.is_discarded() ? json() : parsed;
+    }
+};
+
+}  // namespace
+
+void testTools() {
+    FakeHost   host;
+    AgentTools tools(host);
+    Caller     call{tools};
+    auto&      entities = host.theScene.entities;
+
+    // Create several things in one undoable step.
+    json r = call("create_entities", {{"entities", {{{"shape", "Sphere"}, {"name", "Ball"}, {"position", {0, 4, 0}}, {"mass", 3}},
+                                                    {{"kind", "pointLight"}, {"intensity", 9}},
+                                                    {{"player", true}, {"position", {5, 0.5, 0}}},
+                                                    {{"shape", "Plane"}}}}});
+    CHECK(!call.failed && r["created"].size() == 4 && entities.size() == 4);
+    CHECK(entities[0].type == PrimitiveType::Sphere && entities[0].mass == 3.0f && entities[0].body == BodyType::Dynamic);
+    CHECK(entities[1].kind == EntityKind::PointLight && entities[1].lightIntensity == 9.0f);
+    CHECK(entities[2].player && entities[2].scale.x == 0.6f && entities[3].body == BodyType::Static);
+    call("undo");
+    CHECK(!call.failed && entities.empty());
+    call("create_entities", {{"entities", {{{"shape", "Sphere"}, {"player", true}}}}});
+    CHECK(!call.failed && entities[0].player && entities[0].scale == glm::vec3(1.0f));  // a given shape keeps its proportions
+    call("undo");
+    call("create_entities", {{"entities", {{{"shape", "Sphere"}, {"name", "Ball"}, {"position", {0, 4, 0}}, {"mass", 3}}, {{"kind", "pointLight"}, {"intensity", 9}},
+                                           {{"player", true}, {"position", {5, 0.5, 0}}}, {{"shape", "Plane"}}}}});
+    call("undo");
+    call("redo");
+    CHECK(entities.size() == 4);
+
+    // A mistake anywhere in a batch changes nothing, and is explained.
+    const SceneState before = host.theScene;
+    for (const json& bad : {json{{"shape", "Cube"}, {"colour", {1, 0, 0}}}, json{{"shape", "Blob"}}, json{{"name", "Ball"}}, json{{"name", ""}},
+                            json{{"position", {1, 2}}}, json{{"model", "missing.obj"}}, json{{"kind", "pointLight"}, {"mass", 1}},
+                            json{{"scale", "big"}}, json(5)}) {
+        call("create_entities", {{"entities", {{{"shape", "Cube"}}, bad}}});
+        CHECK(call.failed && call.text.find("entities[1]") != std::string::npos);
+        CHECK(host.theScene.state() == before);
+    }
+    call("update_entities", {{"updates", {{{"entity", "Ball"}, {"mass", 7}}, {{"entity", "Nobody"}, {"mass", 7}}}}});
+    CHECK(call.failed && host.theScene.state() == before);
+    call("create_entities");
+    CHECK(call.failed);
+    call("create_entities", {{"entities", json::array()}});
+    CHECK(call.failed);
+    call("nonsense");
+    CHECK(call.failed);
+    call("get_scene", {{"extra", 1}});
+    CHECK(call.failed);
+
+    // Updates touch only what they mention.
+    call("update_entities", {{"updates", {{{"entity", "Ball"}, {"color", {0, 0.3, 1}}}, {{"entity", 3}, {"name", "Floor"}}}}});
+    CHECK(!call.failed && entities[0].color.z == 1.0f && entities[0].mass == 3.0f && entities[3].name == "Floor");
+    call("set_environment", {{"gravity", 1.6}});
+    CHECK(!call.failed && host.theScene.environment.gravity == 1.6f && host.theScene.environment.shadows);
+    call("undo");
+    CHECK(host.theScene.environment.gravity == 9.81f);
+
+    r = call("get_scene");
+    CHECK(r["entities"].size() == 4 && r["entities"][0]["name"] == "Ball" && r["entities"][0]["color"][1] == 0.3 && r["unsaved"] == true);
+    call("set_camera", {{"focus", "Ball"}, {"yaw", 90}, {"pitch", 200}});
+    CHECK(!call.failed && host.theCamera.target.y == 4.0f && host.theCamera.pitch < 1.56f);
+    call("select_entity", {{"entity", "Ball"}});
+    CHECK(host.theScene.selected == 0);
+    call("screenshot");
+    CHECK(!call.failed);
+
+    // Play: the ball falls, the player walks, edits are refused, stopping restores.
+    const SceneState edited = host.theScene;
+    r = call("step_simulation", {{"seconds", 2}, {"move", {0, 1}}});
+    CHECK(!call.failed && r["moved"].size() == 2);
+    CHECK(entities[0].position.y < 0.7f && std::abs(entities[2].position.z - 10.0f) < 0.5f);
+    call("create_entities", {{"entities", {{{"shape", "Cube"}}}}});
+    CHECK(call.failed && entities.size() == 4);
+    call("control_play", {{"action", "stop"}});
+    CHECK(!call.failed && host.theScene.state() == edited);
+    for (const json& bad : {json{{"seconds", 100}}, json{{"seconds", 0}}, json{{"seconds", 1}, {"move", {1}}}, json::object()}) {
+        call("step_simulation", bad);
+        CHECK(call.failed && !host.isPlaying());
+    }
+
+    // Files: nothing is lost or replaced without saying so.
+    const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "tools";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string file = (dir / "a.scene").string();
+    call("new_scene");
+    CHECK(call.failed && entities.size() == 4);
+    call("save_scene");
+    CHECK(call.failed);
+    call("save_scene", {{"path", (dir / "a.txt").string()}});
+    CHECK(call.failed && !std::filesystem::exists(dir / "a.txt"));
+    call("save_scene", {{"path", file}});
+    CHECK(!call.failed && std::filesystem::exists(file));
+    call("delete_entities", {{"entities", {"Ball", 1, 0}}});
+    CHECK(!call.failed && entities.size() == 2 && entities[1].name == "Floor");
+    call("save_scene");
+    CHECK(!call.failed);
+    call("new_scene");
+    CHECK(!call.failed && entities.empty());
+    call("save_scene", {{"path", file}});
+    CHECK(call.failed);
+    call("open_scene", {{"path", file}});
+    CHECK(!call.failed && entities.size() == 2);
+
+    tools.readOnly = true;
+    call("delete_entities", {{"entities", {0}}});
+    CHECK(call.failed && entities.size() == 2);
+    call("get_scene");
+    CHECK(!call.failed);
+}
+
+void testMcp() {
+    json        tools = json::array({{{"name", "echo"}}, {{"name", "never"}}});
+    McpServer   server(tools, "Hello");
+    std::string error;
+    CHECK(server.start(0, error));
+
+    // Stands in for the editor's main loop.
+    std::atomic<bool> quit{false};
+    std::thread       editor([&] {
+        while (!quit) {
+            server.pump([](const std::string& tool, const json& args, const McpServer::Respond& respond) {
+                if (tool == "echo") respond({{"content", json::array({{{"type", "text"}, {"text", args.dump()}}})}});
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+
+    const std::string address = "http://127.0.0.1:" + std::to_string(server.port());
+    auto post = [&](const std::string& body, httplib::Headers headers = {}, const char* type = "application/json") {
+        httplib::Client client(address);
+        client.set_read_timeout(20);
+        const auto r = client.Post("/mcp", headers, body, type);
+        return r ? std::pair(r->status, r->body) : std::pair(-1, std::string());
+    };
+    auto rpc = [&](const json& method, const json& params) {
+        return json::parse(post(json{{"jsonrpc", "2.0"}, {"id", 7}, {"method", method}, {"params", params}}.dump()).second, nullptr, false);
+    };
+
+    json r = rpc("initialize", {{"protocolVersion", "2025-03-26"}, {"clientInfo", {{"name", "tester"}}}});
+    CHECK(r["id"] == 7 && r["result"]["protocolVersion"] == "2025-03-26" && r["result"]["instructions"] == "Hello");
+    CHECK(server.clientName() == "tester");
+    CHECK(rpc("initialize", {{"protocolVersion", "1999-01-01"}})["result"]["protocolVersion"] == "2025-06-18");
+    CHECK(post(R"({"jsonrpc":"2.0","method":"notifications/initialized"})") == std::pair(202, std::string()));
+    CHECK(rpc("ping", json::object())["result"] == json::object());
+    CHECK(rpc("tools/list", json::object())["result"]["tools"] == tools);
+    CHECK(rpc("tools/call", {{"name", "echo"}, {"arguments", {{"x", 1}}}})["result"]["content"][0]["text"] == R"({"x":1})");
+    CHECK(rpc("tools/call", {{"name", "nope"}})["error"]["code"] == -32602);
+    CHECK(rpc("resources/list", json::object())["error"]["code"] == -32601);
+
+    // Malformed input is answered, not fatal.
+    CHECK(post("{oops").first == 400);
+    CHECK(post("[]").first == 400);
+    CHECK(post("5").first == 400);
+    CHECK(post(R"({"jsonrpc":"2.0","id":1,"method":5})").second.find("-32600") != std::string::npos);
+    CHECK(post(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":[]})").second.find("-32602") != std::string::npos);
+
+    // Web pages are kept out.
+    const std::string ping = R"({"jsonrpc":"2.0","id":1,"method":"ping"})";
+    CHECK(post(ping, {{"Origin", "https://evil.example"}}).first == 403);
+    CHECK(post(ping, {{"Origin", "null"}}).first == 403);
+    CHECK(post(ping, {{"Host", "evil.example"}}).first == 403);
+    CHECK(post(ping, {}, "text/plain").first == 415);
+    CHECK(post(ping, {{"Origin", address}}).first == 200);
+    {
+        httplib::Client client(address);
+        CHECK(client.Get("/mcp")->status == 405);
+    }
+
+    // The port cannot be shared.
+    McpServer second(tools, "");
+    CHECK(!second.start(server.port(), error) && !error.empty() && !second.running());
+
+    // Turning the server off answers waiting calls and is quick, and it can be turned on again.
+    std::string waiting;
+    std::thread caller([&] { waiting = rpc("tools/call", {{"name", "never"}}).dump(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto begin = std::chrono::steady_clock::now();
+    server.stop();
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(3));
+    caller.join();
+    CHECK(waiting.find("turned the MCP server off") != std::string::npos);
+    CHECK(post(ping).first == -1);
+    CHECK(server.start(0, error) && server.port() > 0);
+
+    quit = true;
+    editor.join();
+}

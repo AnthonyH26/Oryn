@@ -1,0 +1,13 @@
+# Build output
+/build*/
+/out/
+.vs/
+
+# Written by the editor, per user
+editor_layout*.ini
+editor_plugins.json
+imgui.ini
+
+# Personal Claude Code settings
+.claude/settings.local.json
+CLAUDE.local.md

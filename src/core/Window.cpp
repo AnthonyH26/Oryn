@@ -1,0 +1,105 @@
+#include "core/Window.h"
+
+#include <algorithm>
+
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#include <dwmapi.h>
+#endif
+
+namespace {
+
+// Matches the title bar to the dark editor UI. Older Windows versions ignore unknown attributes.
+void useDarkTitleBar([[maybe_unused]] GLFWwindow* window) {
+#ifdef _WIN32
+    constexpr DWORD kUseImmersiveDarkMode = 20;  // Windows 10 2004+
+    constexpr DWORD kCaptionColor         = 35;  // Windows 11
+    const HWND      hwnd    = glfwGetWin32Window(window);
+    const BOOL      dark    = TRUE;
+    const COLORREF  caption = RGB(20, 21, 25);  // ui::color::kChrome
+    DwmSetWindowAttribute(hwnd, kUseImmersiveDarkMode, &dark, sizeof(dark));
+    DwmSetWindowAttribute(hwnd, kCaptionColor, &caption, sizeof(caption));
+#endif
+}
+
+}  // namespace
+
+Window::Window(int width, int height, const char* title) {
+    if (!glfwInit()) {
+        throw std::runtime_error("Failed to initialize GLFW");
+    }
+    if (!glfwVulkanSupported()) {
+        glfwTerminate();
+        throw std::runtime_error("GLFW reports that Vulkan is not supported on this system");
+    }
+
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);  // we render with Vulkan, not OpenGL
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);  // shown once positioned and themed
+
+    int minWidth = 960, minHeight = 600;
+    int areaX = 0, areaY = 0, areaW = 0, areaH = 0;
+    if (GLFWmonitor* monitor = glfwGetPrimaryMonitor()) {
+        float scale = 1.0f;
+        glfwGetMonitorContentScale(monitor, &scale, nullptr);
+        glfwGetMonitorWorkarea(monitor, &areaX, &areaY, &areaW, &areaH);
+        width  = std::min(static_cast<int>(width * scale), areaW * 9 / 10);
+        height = std::min(static_cast<int>(height * scale), areaH * 9 / 10);
+        minWidth  = std::min(static_cast<int>(minWidth * scale), width);
+        minHeight = std::min(static_cast<int>(minHeight * scale), height);
+    }
+
+    window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
+    if (!window_) {
+        glfwTerminate();
+        throw std::runtime_error("Failed to create window");
+    }
+
+    glfwSetWindowUserPointer(window_, this);
+    glfwSetFramebufferSizeCallback(window_, onFramebufferResize);
+
+    useDarkTitleBar(window_);
+    glfwSetWindowSizeLimits(window_, minWidth, minHeight, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    if (areaW > 0) glfwSetWindowPos(window_, areaX + (areaW - width) / 2, areaY + (areaH - height) / 2);
+    glfwShowWindow(window_);
+}
+
+Window::~Window() {
+    glfwDestroyWindow(window_);
+    glfwTerminate();
+}
+
+bool Window::shouldClose() const { return glfwWindowShouldClose(window_); }
+
+void Window::pollEvents() { glfwPollEvents(); }
+
+void Window::waitEvents() { glfwWaitEvents(); }
+
+VkExtent2D Window::framebufferExtent() const {
+    int w = 0, h = 0;
+    glfwGetFramebufferSize(window_, &w, &h);
+    return {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+}
+
+bool Window::isMinimized() const {
+    VkExtent2D e = framebufferExtent();
+    return e.width == 0 || e.height == 0;
+}
+
+float Window::contentScale() const {
+    float x = 1.0f, y = 1.0f;
+    glfwGetWindowContentScale(window_, &x, &y);
+    return x;
+}
+
+bool Window::consumeResized() {
+    bool r = resized_;
+    resized_ = false;
+    return r;
+}
+
+void Window::onFramebufferResize(GLFWwindow* window, int, int) {
+    static_cast<Window*>(glfwGetWindowUserPointer(window))->resized_ = true;
+}

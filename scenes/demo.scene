@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "environment": {
+    "sunElevation": 40
+  },
+  "entities": [
+    {
+      "name": "Ground",
+      "shape": "Plane",
+      "position": [
+        0,
+        -0.005,
+        0
+      ],
+      "scale": [
+        20,
+        1,
+        20
+      ],
+      "color": [
+        0.42,
+        0.44,
+        0.48
+      ],
+      "roughness": 0.9,
+      "body": "static"
+    },
+    {
+      "name": "Box 1",
+      "shape": "Cube",
+      "position": [
+        -2,
+        0.5,
+        0
+      ],
+      "color": [
+        0.9,
+        0.4,
+        0.3
+      ],
+      "body": "dynamic"
+    },
+    {
+      "name": "Box 2",
+      "shape": "Cube",
+      "position": [
+        -2,
+        1.5,
+        0
+      ],
+      "color": [
+        0.9,
+        0.5,
+        0.3
+      ],
+      "body": "dynamic"
+    },
+    {
+      "name": "Box 3",
+      "shape": "Cube",
+      "position": [
+        -2,
+        2.5,
+        0
+      ],
+      "color": [
+        0.9,
+        0.6000000000000001,
+        0.3
+      ],
+      "body": "dynamic"
+    },
+    {
+      "name": "Box 4",
+      "shape": "Cube",
+      "position": [
+        -2,
+        3.5,
+        0
+      ],
+      "color": [
+        0.9,
+        0.7000000000000001,
+        0.3
+      ],
+      "body": "dynamic"
+    },
+    {
+      "name": "Metal ball",
+      "shape": "Sphere",
+      "position": [
+        1.5,
+        3,
+        0
+      ],
+      "color": [
+        0.95,
+        0.78,
+        0.45
+      ],
+      "metallic": 1,
+      "roughness": 0.25,
+      "bounciness": 0.7
+    },
+    {
+      "name": "Gem",
+      "model": "models/gem.obj",
+      "position": [
+        0,
+        2.5,
+        1.5
+      ],
+      "rotation": [
+        20,
+        0,
+        25
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "color": [
+        0.3,
+        0.8,
+        0.7
+      ]
+    },
+    {
+      "name": "Torus",
+      "shape": "Torus",
+      "position": [
+        3,
+        2,
+        -1.5
+      ],
+      "rotation": [
+        70,
+        0,
+        0
+      ],
+      "color": [
+        0.6,
+        0.5,
+        0.9
+      ]
+    },
+    {
+      "name": "Player 1",
+      "shape": "Cylinder",
+      "position": [
+        0,
+        0.5,
+        -2.5
+      ],
+      "scale": [
+        0.6,
+        1,
+        0.6
+      ],
+      "color": [
+        0.3,
+        0.68,
+        0.9
+      ],
+      "player": true
+    },
+    {
+      "name": "Lamp",
+      "kind": "pointLight",
+      "position": [
+        -0.5,
+        1.6,
+        2.5
+      ],
+      "color": [
+        1,
+        0.5,
+        0.2
+      ],
+      "intensity": 8,
+      "range": 7
+    }
+  ],
+  "camera": {
+    "target": [
+      0,
+      1,
+      0
+    ],
+    "yaw": 0.6,
+    "pitch": 0.4,
+    "distance": 12
+  }
+}

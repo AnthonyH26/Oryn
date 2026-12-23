@@ -1,0 +1,44 @@
+#pragma once
+
+#include <nlohmann/json.hpp>
+
+#include <functional>
+#include <string>
+
+class EngineHost;
+
+// The engine's functions as MCP tools. Main thread only.
+class AgentTools {
+public:
+    using json = nlohmann::ordered_json;
+    // Receives an MCP tool result ({"content": [...], "isError": bool}) and a one-line summary for the activity log.
+    using Respond = std::function<void(const json& result, const std::string& summary)>;
+
+    explicit AgentTools(EngineHost& host) : host_(host) {}
+
+    static json        definitions();   // for tools/list
+    static const char* instructions();  // for initialize
+
+    // Responds exactly once, possibly after this returns (screenshots need a rendered frame).
+    void call(const std::string& name, const json& args, const Respond& respond);
+
+    bool readOnly = false;  // only looking is allowed
+
+private:
+    json run(const std::string& name, const json& args, std::string& summary);
+    json getScene() const;
+    json createEntities(const json& args, std::string& summary);
+    json updateEntities(const json& args, std::string& summary);
+    json deleteEntities(const json& args, std::string& summary);
+    json setCamera(const json& args, std::string& summary);
+    json stepSimulation(const json& args, std::string& summary);
+    json saveScene(const json& args, std::string& summary);
+    void screenshot(const json& args, const Respond& respond);
+
+    json state() const;
+    int  findEntity(const json& ref) const;
+    void requireEditable() const;
+    void requireNoUnsavedChanges(const json& args) const;
+
+    EngineHost& host_;
+};

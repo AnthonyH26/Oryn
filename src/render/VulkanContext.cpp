@@ -1,0 +1,222 @@
+#include "render/VulkanContext.h"
+
+#include "core/Window.h"
+
+#include <cstring>
+#include <iostream>
+#include <vector>
+
+namespace {
+
+#ifdef NDEBUG
+constexpr bool kWantValidation = false;
+#else
+constexpr bool kWantValidation = true;
+#endif
+
+const char* const kValidationLayer = "VK_LAYER_KHRONOS_validation";
+
+VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                             VkDebugUtilsMessageTypeFlagsEXT,
+                                             const VkDebugUtilsMessengerCallbackDataEXT* data,
+                                             void*) {
+    const char* tag = (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ? "ERROR" : "WARN";
+    std::cerr << "[Vulkan " << tag << "] " << data->pMessage << "\n";
+    return VK_FALSE;
+}
+
+bool instanceLayerAvailable(const char* name) {
+    uint32_t count = 0;
+    vkEnumerateInstanceLayerProperties(&count, nullptr);
+    std::vector<VkLayerProperties> layers(count);
+    vkEnumerateInstanceLayerProperties(&count, layers.data());
+    for (const auto& l : layers) {
+        if (std::strcmp(l.layerName, name) == 0) return true;
+    }
+    return false;
+}
+
+bool deviceExtensionAvailable(VkPhysicalDevice device, const char* name) {
+    uint32_t count = 0;
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> exts(count);
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &count, exts.data());
+    for (const auto& e : exts) {
+        if (std::strcmp(e.extensionName, name) == 0) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+VulkanContext::VulkanContext(Window& window) {
+    VK_CHECK(volkInitialize());
+    createInstance();
+    VK_CHECK(glfwCreateWindowSurface(instance, window.handle(), nullptr, &surface));
+    pickPhysicalDevice();
+    createDevice();
+}
+
+VulkanContext::~VulkanContext() {
+    if (device) vkDestroyDevice(device, nullptr);
+    if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
+    if (debugMessenger_) vkDestroyDebugUtilsMessengerEXT(instance, debugMessenger_, nullptr);
+    if (instance) vkDestroyInstance(instance, nullptr);
+}
+
+void VulkanContext::createInstance() {
+    if (volkGetInstanceVersion() < VK_API_VERSION_1_3) {
+        throw std::runtime_error("A Vulkan 1.3 capable loader/driver is required. Try updating your GPU driver.");
+    }
+
+    validationEnabled_ = kWantValidation && instanceLayerAvailable(kValidationLayer);
+    if (kWantValidation && !validationEnabled_) {
+        std::cerr << "Note: validation layer not found (install the Vulkan SDK to enable it). Continuing without it.\n";
+    }
+
+    uint32_t glfwExtCount = 0;
+    const char** glfwExts = glfwGetRequiredInstanceExtensions(&glfwExtCount);
+    if (!glfwExts) throw std::runtime_error("GLFW could not determine required Vulkan instance extensions");
+
+    std::vector<const char*> extensions(glfwExts, glfwExts + glfwExtCount);
+    if (validationEnabled_) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+
+    VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    appInfo.pApplicationName   = "Gradient Cube";
+    appInfo.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    appInfo.pEngineName        = "VulkanEngine";
+    appInfo.engineVersion      = VK_MAKE_VERSION(0, 1, 0);
+    appInfo.apiVersion         = VK_API_VERSION_1_3;
+
+    VkDebugUtilsMessengerCreateInfoEXT debugInfo{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    debugInfo.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                                VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    debugInfo.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                            VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                            VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    debugInfo.pfnUserCallback = debugCallback;
+
+    VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    createInfo.pApplicationInfo        = &appInfo;
+    createInfo.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
+    createInfo.ppEnabledExtensionNames = extensions.data();
+    if (validationEnabled_) {
+        createInfo.enabledLayerCount   = 1;
+        createInfo.ppEnabledLayerNames = &kValidationLayer;
+        createInfo.pNext               = &debugInfo;  // also catch messages from vkCreate/DestroyInstance
+    }
+
+    VK_CHECK(vkCreateInstance(&createInfo, nullptr, &instance));
+    volkLoadInstance(instance);
+
+    if (validationEnabled_) {
+        VK_CHECK(vkCreateDebugUtilsMessengerEXT(instance, &debugInfo, nullptr, &debugMessenger_));
+    }
+}
+
+void VulkanContext::pickPhysicalDevice() {
+    uint32_t count = 0;
+    vkEnumeratePhysicalDevices(instance, &count, nullptr);
+    if (count == 0) throw std::runtime_error("No Vulkan-capable GPU found");
+    std::vector<VkPhysicalDevice> devices(count);
+    vkEnumeratePhysicalDevices(instance, &count, devices.data());
+
+    int bestScore = -1;
+    for (VkPhysicalDevice pd : devices) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(pd, &props);
+        if (props.apiVersion < VK_API_VERSION_1_3) continue;
+        if (!deviceExtensionAvailable(pd, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+
+        VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        f2.pNext = &f13;
+        vkGetPhysicalDeviceFeatures2(pd, &f2);
+        if (!f13.dynamicRendering || !f13.synchronization2) continue;
+
+        uint32_t qfCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(pd, &qfCount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(qfCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(pd, &qfCount, families.data());
+
+        int family = -1;
+        for (uint32_t i = 0; i < qfCount; ++i) {
+            VkBool32 present = VK_FALSE;
+            vkGetPhysicalDeviceSurfaceSupportKHR(pd, i, surface, &present);
+            if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present) {
+                family = static_cast<int>(i);
+                break;
+            }
+        }
+        if (family < 0) continue;
+
+        int score = 0;
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score = 2;
+        else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score = 1;
+
+        if (score > bestScore) {
+            bestScore      = score;
+            physicalDevice = pd;
+            queueFamily    = static_cast<uint32_t>(family);
+        }
+    }
+
+    if (!physicalDevice) {
+        throw std::runtime_error("No GPU supports Vulkan 1.3 with dynamic rendering, synchronization2 and presentation");
+    }
+
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physicalDevice, &props);
+    deviceName = props.deviceName;
+
+    VkPhysicalDeviceFeatures features;
+    vkGetPhysicalDeviceFeatures(physicalDevice, &features);
+    wireframeSupported = features.fillModeNonSolid == VK_TRUE;
+
+    VkSampleCountFlags counts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
+    if (counts & VK_SAMPLE_COUNT_4_BIT)      msaaSamples = VK_SAMPLE_COUNT_4_BIT;
+    else if (counts & VK_SAMPLE_COUNT_2_BIT) msaaSamples = VK_SAMPLE_COUNT_2_BIT;
+
+    std::cout << "Using GPU: " << props.deviceName << " (Vulkan " << VK_API_VERSION_MAJOR(props.apiVersion) << "."
+              << VK_API_VERSION_MINOR(props.apiVersion) << "." << VK_API_VERSION_PATCH(props.apiVersion) << ")\n";
+}
+
+void VulkanContext::createDevice() {
+    float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueFamilyIndex = queueFamily;
+    queueInfo.queueCount       = 1;
+    queueInfo.pQueuePriorities = &priority;
+
+    // Modern Vulkan: no render pass/framebuffer objects, simpler barriers.
+    VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    f13.dynamicRendering = VK_TRUE;
+    f13.synchronization2 = VK_TRUE;
+    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    f2.pNext                     = &f13;
+    f2.features.fillModeNonSolid = wireframeSupported ? VK_TRUE : VK_FALSE;
+
+    const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+
+    VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    createInfo.pNext                   = &f2;
+    createInfo.queueCreateInfoCount    = 1;
+    createInfo.pQueueCreateInfos       = &queueInfo;
+    createInfo.enabledExtensionCount   = 1;
+    createInfo.ppEnabledExtensionNames = extensions;
+
+    VK_CHECK(vkCreateDevice(physicalDevice, &createInfo, nullptr, &device));
+    volkLoadDevice(device);
+    vkGetDeviceQueue(device, queueFamily, 0, &queue);
+}
+
+uint32_t VulkanContext::findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags properties) const {
+    VkPhysicalDeviceMemoryProperties mem;
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mem);
+    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
+        if ((typeBits & (1u << i)) && (mem.memoryTypes[i].propertyFlags & properties) == properties) {
+            return i;
+        }
+    }
+    throw std::runtime_error("No suitable GPU memory type found");
+}

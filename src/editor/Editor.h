@@ -1,0 +1,151 @@
+#pragma once
+
+#include "agent/EngineHost.h"
+#include "render/VkCommon.h"
+#include "scene/Camera.h"
+#include "scene/History.h"
+#include "scene/Scene.h"
+#include "scene/SceneIO.h"
+
+#include <glm/glm.hpp>
+
+#include <memory>
+#include <string>
+
+struct ImDrawData;
+class PhysicsWorld;
+class PluginManager;
+class Renderer;
+class VulkanContext;
+class Window;
+
+// Real-time scene editor UI: menus, hierarchy, inspector, gizmos, picking, camera controls,
+// scene files, undo and play mode (the last three are in EditorSession.cpp).
+// It is also the EngineHost through which plugins, and so AI agents, work with the engine (EditorHost.cpp).
+class Editor final : private EngineHost {
+public:
+    Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& scene, Camera& camera);
+    ~Editor() override;
+
+    Editor(const Editor&) = delete;
+    Editor& operator=(const Editor&) = delete;
+
+    // Builds the UI for this frame and applies user input; returns the draw data to render.
+    ImDrawData* frame(float deltaSeconds);
+
+    void openScene(const std::string& path);
+    void enableMcp(int port);  // for this run only; port 0 keeps the configured one
+    void updateInBackground();  // instead of frame() while minimized, so that agents can keep working
+    // Call when the window is asked to close. False if unsaved changes need an answer first.
+    bool allowClose();
+
+private:
+    enum class GizmoOp { Translate, Rotate, Scale };
+    enum class FileAction { None, New, Open, Exit };
+
+    void setupDockspace();
+    void drawMenuBar();
+    void drawHierarchy();
+    void drawEntityRow(int index);
+    void drawInspector();
+    void drawMaterial(Entity& e);
+    void drawPhysics(Entity& e);
+    void drawEnvironment();
+    void drawToolbar();
+    void drawViewportOverlay();
+    void drawStatusBar(float deltaSeconds);
+    void drawGizmo();
+    void handleShortcuts();
+    void handleViewportInput();
+
+    // EngineHost.
+    Scene&      scene() override { return scene_; }
+    Camera&     camera() override { return camera_; }
+    void        commitEdit() override;
+    bool        undoEdit() override;
+    bool        redoEdit() override;
+    std::string sceneFile() const override { return scenePath_; }
+    bool        hasUnsavedChanges() const override { return isDirty(); }
+    void        newScene() override;
+    bool        openSceneFile(const std::string& path, std::string& message) override;
+    bool        saveSceneFile(const std::string& path, std::string& message) override;
+    bool        isPlaying() const override { return playing(); }
+    bool        isPaused() const override { return paused_; }
+    void        play() override;
+    void        pause() override { paused_ = playing(); }
+    void        stop() override { stopPlaying(); }
+    void        step(float seconds, const PlayerInput& input) override;
+    glm::vec3   freeSpot(float radius) const override;
+    void        capture(bool fullWindow, CaptureCallback done) override;
+    void        notify(const std::string& message, bool isError) override;
+
+    // Scene files and history.
+    bool isDirty() const;
+    void request(FileAction action);
+    void perform(FileAction action);
+    void sceneReplaced(const std::string& path);
+    bool save(bool chooseFile);
+    void importModel();
+    void notify(const std::string& message) { notify(message, false); }
+    void updateTitle();
+    void drawUnsavedPrompt();
+
+    // Play mode.
+    bool playing() const { return physics_ != nullptr; }
+    void startPlaying();
+    void stopPlaying();
+    void updatePlay(float deltaSeconds);
+    void followPlayer(float deltaSeconds);
+    void drawPlayControls();
+
+    bool projectToScreen(const glm::vec3& world, glm::vec2& screen) const;
+    void addPrimitive(PrimitiveType type);
+    void addLight();
+    void addPlayer();
+    void focusSelected();
+    int  pick(const glm::vec2& mousePos) const;
+
+    VulkanContext& ctx_;
+    Window&        window_;
+    Renderer&      renderer_;
+    Scene&         scene_;
+    Camera&        camera_;
+
+    VkDescriptorPool imguiPool_   = VK_NULL_HANDLE;
+    VkFormat         colorFormat_ = VK_FORMAT_UNDEFINED;  // must outlive ImGui init info
+
+    GizmoOp gizmoOp_     = GizmoOp::Translate;
+    bool    gizmoLocal_  = false;
+    bool    snapEnabled_ = false;
+    float   snapMove_    = 0.5f;
+    float   snapAngle_   = 15.0f;
+    float   snapScale_   = 0.25f;
+
+    float smoothedMs_ = 16.0f;
+
+    History     history_;
+    SceneState  savedState_;
+    std::string scenePath_;  // empty until first saved
+    std::string title_;
+    FileAction  pendingAction_  = FileAction::None;
+    bool        closeConfirmed_ = false;
+
+    std::string notice_;
+    bool        noticeIsError_ = false;
+    float       noticeSeconds_ = 0.0f;
+
+    std::unique_ptr<PhysicsWorld> physics_;  // exists only while playing
+    bool                          paused_ = false;
+    SceneState                    playBackup_;
+    int                           playSelected_ = -1;
+    Camera                        playCamera_;
+
+    std::unique_ptr<PluginManager> plugins_;
+
+    bool showDemo_   = false;
+    bool layoutInit_ = false;
+
+    // Central (empty) dock area where the 3D viewport shows through.
+    glm::vec2 viewportPos_{0.0f};
+    glm::vec2 viewportSize_{0.0f};
+};

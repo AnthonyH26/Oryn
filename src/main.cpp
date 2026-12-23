@@ -1,0 +1,70 @@
+#include "core/Window.h"
+#include "editor/Editor.h"
+#include "render/Renderer.h"
+#include "render/MeshLibrary.h"
+#include "render/VulkanContext.h"
+#include "scene/Camera.h"
+#include "scene/Scene.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <string>
+
+int main(int argc, char** argv) {
+    try {
+        Window        window(1600, 900, "Vulkan Engine - Editor");
+        VulkanContext context(window);
+        Renderer      renderer(context, window);
+
+        Scene scene;
+        Camera camera;
+
+        // Starter scene: the original wrap-around gradient cube, on a floor just below the grid lines.
+        int cube = scene.add(PrimitiveType::Cube, {0.0f, 0.5f, 0.0f});
+        scene.entities[cube].gradient = true;
+        scene.entities[cube].name     = "Gradient Cube";
+        Entity& ground  = scene.entities[scene.add(PrimitiveType::Plane, {0.0f, -0.005f, 0.0f})];
+        ground.name     = "Ground";
+        ground.scale    = {20.0f, 1.0f, 20.0f};
+        ground.color    = {0.42f, 0.44f, 0.48f};
+        ground.roughness = 0.9f;
+        scene.selected  = -1;
+
+        Editor editor(context, window, renderer, scene, camera);
+
+        // VulkanEngine.exe [my.scene] [--mcp [port]]
+        for (int i = 1; i < argc; ++i) {
+            if (std::string(argv[i]) == "--mcp") {
+                const int port = i + 1 < argc ? std::atoi(argv[i + 1]) : 0;
+                if (port > 0) ++i;
+                editor.enableMcp(port);
+            } else {
+                editor.openScene(MeshLibrary::toUtf8(argv[i]));
+            }
+        }
+
+        auto last = std::chrono::steady_clock::now();
+        while (true) {
+            window.pollEvents();
+            if (window.shouldClose() && editor.allowClose()) break;
+            if (window.isMinimized()) {
+                window.waitEvents();  // don't spin while minimized
+                editor.updateInBackground();
+                continue;
+            }
+            const auto  now = std::chrono::steady_clock::now();
+            const float dt  = std::chrono::duration<float>(now - last).count();
+            last            = now;
+
+            ImDrawData* ui = editor.frame(dt);
+            renderer.drawFrame(scene, camera, ui);
+        }
+        vkDeviceWaitIdle(context.device);
+    } catch (const std::exception& e) {
+        std::cerr << "Fatal error: " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}
