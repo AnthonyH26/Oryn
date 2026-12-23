@@ -6,7 +6,7 @@ and be saved in scenes, covered by undo and tested.
 | | Topic | Why at this place |
 |---|---|---|
 | 1 | [Game runtime and gameplay API](#1-game-runtime-and-gameplay-api) | Done, except for small things |
-| 2 | [Animation](#2-animation) | The largest gap in what can be shown |
+| 2 | [Animation](#2-animation) | Done, except for refinements |
 | 3 | [Audio](#3-audio) | Small and independent; can be moved forward at any time |
 | 4 | [Character controller](#4-character-controller) | Needs input mapping (1); looks right only with animation (2) |
 | 5 | [Python scripting](#5-python-scripting) | Exposes the API of 1, which by then has been proven by 2 to 4 |
@@ -25,25 +25,17 @@ Done: runtime library and `OrynPlayer`, input mapping, gameplay API in C++ (`src
 and go during a game. Left over:
 
 - [ ] **Try a real gamepad**: only tested with simulated values so far.
-- [ ] Animation and audio in the gameplay API, together with 2 and 3.
+- [ ] Audio in the gameplay API, together with 3.
 
 ## 2. Animation
 
-The glTF importer turns a file into one mesh in its default pose, so skeletons are read but not kept.
+Done: skeletal animation and morph targets of glTF files, playback, blending, state machines, layers, events, blend spaces, inverse
+kinematics, and attaching entities to bones. Left over:
 
-High:
-- [ ] **glTF skeletal animation**: import skeletons, skin weights and clips; skin on the GPU (compute), so that culling, shadows and
-      levels of detail keep working. Includes models with animated but unskinned parts.
-- [ ] **Playback**: an animation component with clip, speed, loop and time; preview in the editor without playing.
-- [ ] **Blending**: cross-fades, and layers for parts of the body.
-- [ ] **State machines**: states, transitions and parameters, as data that agents can write.
-
-Medium:
-- [ ] **Attaching entities to bones**, such as a sword to a hand.
-- [ ] **Animation events**, for example for footsteps; uses the events of 1.
-- [ ] **Blend spaces** (1D and 2D).
-- [ ] **Morph targets**.
-- [ ] **Inverse kinematics**: feet on the ground, looking at something.
+- [ ] **Root motion**: moving the character by its animation instead of the other way round.
+- [ ] **Sharing clips** between models with the same skeleton, and clips from separate files.
+- [ ] **Bodies on bones**: hit boxes and ragdolls. A character collides in its default pose so far.
+- [ ] **Lowering the hips** when a foot has to reach further down than the leg is long.
 
 ## 3. Audio
 
@@ -64,6 +56,7 @@ The `PlayerController` is driven from within `PhysicsWorld` and pushed around as
 - [ ] **Ground detection, slopes and stairs**.
 - [ ] **Movement settings**: acceleration, air control, sprinting, crouching.
 - [ ] **Jump buffering**, and jumping shortly after leaving an edge.
+- [ ] **Turning** towards where the character walks.
 - [ ] **Camera controls**: sensitivity, inversion, and third-person cameras that do not pass through walls.
 
 ## 5. Python scripting

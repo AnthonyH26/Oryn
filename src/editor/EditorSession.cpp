@@ -145,6 +145,7 @@ void Editor::startPlaying() {
     playCamera_   = camera_;
     paused_       = false;
     listening_    = -1;
+    previewed_    = 0;
     runtime_      = std::make_unique<Runtime>(scene_, camera_);
 }
 

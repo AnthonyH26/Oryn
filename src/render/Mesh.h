@@ -15,6 +15,26 @@ struct Vertex {
     void setColor(const glm::vec4& linear);
 };
 
+// Where a vertex of a model that can move is before its joints and morph targets are applied. Must match vertex.glsl.
+struct SkinVertex {
+    glm::vec3 position{0.0f};
+    uint16_t  joints01[2]{};  // into Rig::joints
+    glm::vec3 normal{0.0f};
+    uint16_t  joints23[2]{};
+    glm::vec4 tangent{0.0f};
+    uint16_t  weights[4]{};  // 65535 = 1
+    uint32_t  firstMorph = 0, morphCount = 0;  // into MeshData::morphs
+};
+static_assert(sizeof(SkinVertex) == 64);
+
+// What one morph target does to one vertex.
+struct MorphDelta {
+    glm::vec3 position{0.0f};
+    uint32_t  target = 0;  // into Rig::morphs
+    glm::vec3 normal{0.0f};
+    float     pad = 0.0f;
+};
+
 // A range of indices drawn with one material.
 struct MeshPart {
     uint32_t firstIndex = 0;
@@ -35,6 +55,9 @@ struct MeshData {
     std::vector<Vertex>   vertices;
     std::vector<uint32_t> indices;
     std::vector<MeshPart> parts;  // of imported models; empty means one part
+
+    std::vector<SkinVertex> skin;    // of models with a rig: as many as vertices, which hold the default pose
+    std::vector<MorphDelta> morphs;
 
     std::vector<uint32_t> lodIndices;  // from buildLods()
     std::vector<MeshLod>  lods;        // from fine to coarse, without the original

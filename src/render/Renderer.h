@@ -65,10 +65,12 @@ private:
         VkQueryPool     timestamps     = VK_NULL_HANDLE;
 
         // Written by the CPU. The larger ones grow with the scene.
-        GpuBuffer uniforms, instances, lights, commandTemplate, views;
+        GpuBuffer uniforms, instances, lights, commandTemplate, views, palettes;
         // Written by the GPU: what to draw, and which lights reach which part of the view.
         GpuBuffer commands, visible, cells;
         GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
+
+        VkBuffer skins = VK_NULL_HANDLE, morphs = VK_NULL_HANDLE;  // that the descriptors refer to
 
         GpuGarbage  garbage;
         RenderStats stats;
@@ -120,6 +122,7 @@ private:
     void           recreateSwapchain();
 
     void     reserve(Frame& frame, GpuBuffer& buffer, uint32_t binding, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory);
+    void     bind(Frame& frame, VkBuffer buffer, uint32_t binding);
     Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
     void     recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui);
     void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);

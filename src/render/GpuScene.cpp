@@ -82,6 +82,8 @@ GpuScene::~GpuScene() {
     }
     ctx_.destroy(vertices_);
     ctx_.destroy(indices_);
+    ctx_.destroy(skins_);
+    ctx_.destroy(morphs_);
     for (Texture& t : textures_) ctx_.destroy(t.image);
     ctx_.destroy(white_);
     ctx_.destroy(flatNormal_);
@@ -212,7 +214,63 @@ void GpuScene::updateMeshes(VkCommandBuffer cmd, GpuGarbage& garbage) {
         vkCmdPipelineBarrier2(cmd, &d);
     }
     listDrawables();
+    updateSkins(cmd, garbage);
     ++version_;
+}
+
+// These are few and rarely change, so they are simply copied again together when one is added.
+void GpuScene::updateSkins(VkCommandBuffer cmd, GpuGarbage& garbage) {
+    std::vector<std::pair<int, int>> wanted;
+    size_t                           vertices = 0, deltas = 0;
+    for (int id = 0; id < MeshLibrary::count(); ++id) {
+        const MeshLibrary::Asset& a = MeshLibrary::get(id);
+        if (a.data.skin.empty()) continue;
+        wanted.emplace_back(id, a.version);
+        vertices += a.data.skin.size();
+        deltas += a.data.morphs.size();
+    }
+    // Where each one starts, relative to its vertices, which may have moved.
+    skinOffset_.assign(static_cast<size_t>(MeshLibrary::count()), 0);
+    uint32_t at = 0;
+    for (const auto& [id, version] : wanted) {
+        skinOffset_[static_cast<size_t>(id)] = at - static_cast<uint32_t>(meshes_[builtIn_.size() + static_cast<size_t>(id)].vertices.offset);
+        at += static_cast<uint32_t>(MeshLibrary::get(id).data.skin.size());
+    }
+    if (skins_.buffer && wanted == skinned_) return;
+    skinned_ = wanted;
+    if (skins_.buffer) garbage.buffers.push_back(skins_);
+    if (morphs_.buffer) garbage.buffers.push_back(morphs_);
+    const VkDeviceSize skinBytes = vertices * sizeof(SkinVertex), morphBytes = deltas * sizeof(MorphDelta);
+    constexpr auto     kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    skins_  = ctx_.createBuffer(std::max<VkDeviceSize>(skinBytes, sizeof(SkinVertex)), kUsage, Memory::Gpu);
+    morphs_ = ctx_.createBuffer(std::max<VkDeviceSize>(morphBytes, sizeof(MorphDelta)), kUsage, Memory::Gpu);
+    if (!skinBytes) return;
+    withStaging(ctx_, garbage, skinBytes + morphBytes, [&](const GpuBuffer& staging) {
+        VkDeviceSize skinAt = 0, morphAt = skinBytes;
+        uint32_t     firstMorph = 0;
+        for (const auto& [id, version] : wanted) {
+            const MeshData& d   = MeshLibrary::get(id).data;
+            auto*           out = reinterpret_cast<SkinVertex*>(staging.mapped + skinAt);
+            std::memcpy(out, d.skin.data(), d.skin.size() * sizeof(SkinVertex));
+            if (firstMorph) for (size_t i = 0; i < d.skin.size(); ++i) out[i].firstMorph = d.skin[i].firstMorph + firstMorph;
+            if (!d.morphs.empty()) std::memcpy(staging.mapped + morphAt, d.morphs.data(), d.morphs.size() * sizeof(MorphDelta));
+            skinAt += d.skin.size() * sizeof(SkinVertex);
+            morphAt += d.morphs.size() * sizeof(MorphDelta);
+            firstMorph += static_cast<uint32_t>(d.morphs.size());
+        }
+        const VkBufferCopy skin{0, 0, skinBytes}, morph{skinBytes, 0, morphBytes};
+        vkCmdCopyBuffer(cmd, staging.buffer, skins_.buffer, 1, &skin);
+        if (morphBytes) vkCmdCopyBuffer(cmd, staging.buffer, morphs_.buffer, 1, &morph);
+    });
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask  = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+    b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1;
+    d.pMemoryBarriers    = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
 }
 
 void GpuScene::listDrawables() {

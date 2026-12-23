@@ -21,6 +21,7 @@ struct AssetPreview {
     int                       materials = 0, textures = 0;
     glm::vec3                 size{0.0f};  // in the file's units, normally metres
     std::vector<std::string>  notes;
+    std::vector<std::string>  clips;  // animations
     std::vector<files::Stamp> sources;
 };
 

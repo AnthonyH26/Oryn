@@ -18,13 +18,17 @@ void WorldTransforms::update(const Scene& scene) {
         while (!levels_.empty() && levels_.back().empty()) levels_.pop_back();
         world_.resize(size);
     }
-    const auto* locals = scene.registry().storage<Transform>();
+    const auto* locals  = scene.registry().storage<Transform>();
+    const auto* sockets = scene.registry().storage<BoneSocket>();
     for (const std::vector<Node>& level : levels_) {
         jobs::parallelFor(level.size(), 2048, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; ++i) {
                 const Node&          n     = level[i];
                 const WorldTransform local = locals->get(n.entity);
-                world_[entt::to_entity(n.entity)] = n.parent == entt::null ? local : world_[entt::to_entity(n.parent)] * local;
+                WorldTransform&      out   = world_[entt::to_entity(n.entity)];
+                if (n.parent == entt::null) out = local;
+                else if (sockets && sockets->contains(n.entity)) out = world_[entt::to_entity(n.parent)] * sockets->get(n.entity).at * local;
+                else out = world_[entt::to_entity(n.parent)] * local;
             }
         });
     }

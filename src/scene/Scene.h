@@ -44,6 +44,11 @@ struct SceneState {
     bool operator==(const SceneState&) const = default;
 };
 
+// Set by the animation system for entities with a BoneAttachment: where the bone is, relative to the parent. Not saved.
+struct BoneSocket {
+    WorldTransform at;
+};
+
 // The live scene: an EnTT registry with the components of Components.h, plus the order of the entities in the
 // hierarchy and in files: each entity is directly followed by its children and theirs. Systems use registry() views. Create and destroy entities only through this class.
 class Scene {
@@ -71,13 +76,14 @@ public:
     entt::entity   parent(entt::entity e) const { return registry_.get<Identity>(e).parent; }
     int            depth(entt::entity e) const { return registry_.get<Identity>(e).depth; }  // number of ancestors
     WorldTransform world(entt::entity e) const;
+    WorldTransform frame(entt::entity e) const;  // what the transform is relative to: the parent, or a bone of it
     void           setWorld(entt::entity e, const WorldTransform& world);
     bool           isWithin(entt::entity e, entt::entity ancestor) const;  // also true for the entity itself
     bool           hasChildren(entt::entity e) const { return subtree(e).size() > 1; }
     // The entity, its children, their children and so on. Valid until the next change of the hierarchy.
     std::span<const entt::entity> subtree(entt::entity e) const;
     // Moves the entity with everything beneath it, in front of the sibling `before` or else to the end. It stays where it
-    // is in the world, unless told to keep its local transform. False if it would end up beneath itself.
+    // is in the world, unless told to keep its local transform. With another parent, it is no longer attached to a bone. False if it would end up beneath itself.
     bool     setParent(entt::entity e, entt::entity parent, entt::entity before = entt::null, bool keepWorld = true);
     uint64_t structure() const { return structure_; }  // changes with the entities, their order and their parents
     // Sphere (centre, radius) around the entity and everything beneath it, to look at them.

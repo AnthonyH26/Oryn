@@ -82,7 +82,7 @@ public:
         readMaterials();
         decodeImages();
         readNodes();
-        if (data_->animations_count) importers::note(model_, "animations are not supported; the model is shown in its default pose");
+        readAnimations();
         if (model_.data.indices.empty()) throw std::runtime_error("the file contains no triangles");
         return std::move(model_);
     }
@@ -443,9 +443,22 @@ private:
         // Depth first, without recursion because the file decides the depth.
         std::vector<std::pair<const cgltf_node*, glm::mat4>> stack;
         const cgltf_scene* scene = data_->scene ? data_->scene : data_->scenes_count ? &data_->scenes[0] : nullptr;
-        if (scene) for (size_t i = 0; i < scene->nodes_count; ++i) stack.emplace_back(scene->nodes[i], glm::mat4(1.0f));
-        else for (size_t i = 0; i < data_->nodes_count; ++i) if (!data_->nodes[i].parent) stack.emplace_back(&data_->nodes[i], glm::mat4(1.0f));
+        if (scene) for (size_t i = scene->nodes_count; i-- > 0;) stack.emplace_back(scene->nodes[i], glm::mat4(1.0f));
+        else for (size_t i = data_->nodes_count; i-- > 0;) if (!data_->nodes[i].parent) stack.emplace_back(&data_->nodes[i], glm::mat4(1.0f));
+        // Bones may be outside of the scene. They come first, so that they are taken last.
+        std::vector<char> inScene(data_->nodes_count, 0);
+        for (const auto& [node, unused] : stack) inScene[cgltf_node_index(data_.get(), node)] = 1;
+        std::vector<std::pair<const cgltf_node*, glm::mat4>> others;
+        for (size_t i = 0; i < data_->nodes_count; ++i) if (!data_->nodes[i].parent && !inScene[i]) others.emplace_back(&data_->nodes[i], glm::mat4(1.0f));
+        const size_t outside = others.size();
+        stack.insert(stack.begin(), others.begin(), others.end());
+        bool morphs = false;
+        for (size_t i = 0; i < data_->meshes_count; ++i) for (size_t k = 0; k < data_->meshes[i].primitives_count; ++k) morphs |= data_->meshes[i].primitives[k].targets_count > 0;
+        rigged_ = data_->animations_count > 0 || data_->skins_count > 0 || morphs;
+        rigNode_.assign(data_->nodes_count, -1);
         while (!stack.empty()) {
+            const bool shown = stack.size() > outside && !leftScene_;
+            leftScene_ |= !shown;
             const auto [node, parent] = stack.back();
             stack.pop_back();
             const size_t index = cgltf_node_index(data_.get(), node);
@@ -454,9 +467,12 @@ private:
             glm::mat4 local;
             cgltf_node_transform_local(node, glm::value_ptr(local));
             world_[index] = parent * local;
-            if (node->mesh) meshNodes.push_back(node);
-            for (size_t i = 0; i < node->children_count; ++i) stack.emplace_back(node->children[i], world_[index]);
+            if (node->mesh && shown) meshNodes.push_back(node);
+            if (rigged_) addRigNode(*node, index, local);
+            for (size_t i = node->children_count; i-- > 0;) stack.emplace_back(node->children[i], world_[index]);
         }
+
+        joinRig();
 
         // Group the triangles by material: one part, and so one draw call, for each.
         std::map<int, std::vector<uint32_t>> indices;
@@ -474,6 +490,114 @@ private:
         for (const auto& [material, list] : indices) {
             model_.data.parts.push_back({static_cast<uint32_t>(model_.data.indices.size()), static_cast<uint32_t>(list.size()), material < 0 ? fallback : material});
             model_.data.indices.insert(model_.data.indices.end(), list.begin(), list.end());
+        }
+    }
+
+    static std::string unique(const char* name, const char* fallback, std::set<std::string>& used) {
+        const std::string base = name && *name ? name : fallback;
+        std::string       n    = base;
+        for (int i = 2; !used.insert(n).second; ++i) n = base + " " + std::to_string(i);
+        return n;
+    }
+
+    void addRigNode(const cgltf_node& node, size_t index, const glm::mat4& local) {
+        RigNode n;
+        n.name   = unique(node.name, "Node", nodeNames_);
+        n.parent = node.parent ? rigNode_[cgltf_node_index(data_.get(), node.parent)] : -1;
+        if (node.has_matrix) {
+            n.position = glm::vec3(local[3]);
+            n.scale    = {glm::length(glm::vec3(local[0])), glm::length(glm::vec3(local[1])), glm::length(glm::vec3(local[2]))};
+            if (glm::determinant(glm::mat3(local)) < 0.0f) n.scale.x = -n.scale.x;
+            glm::mat3 turn(1.0f);
+            for (int c = 0; c < 3; ++c) if (std::abs(n.scale[c]) > 1e-12f) turn[c] = glm::vec3(local[c]) / n.scale[c];
+            n.rotation = glm::normalize(glm::quat_cast(turn));
+        } else {
+            if (node.has_translation) n.position = glm::make_vec3(node.translation);
+            if (node.has_scale) n.scale = glm::make_vec3(node.scale);
+            if (node.has_rotation) n.rotation = glm::quat(node.rotation[3], node.rotation[0], node.rotation[1], node.rotation[2]);
+            const float length = glm::length(n.rotation);
+            n.rotation         = length > 1e-6f ? n.rotation / length : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        rigNode_[index] = static_cast<int>(model_.rig.nodes.size());
+        model_.rig.nodes.push_back(std::move(n));
+        model_.rig.firstMorph.push_back(-1);
+        if (!node.mesh || node.mesh->primitives_count == 0) return;
+        const cgltf_mesh& mesh  = *node.mesh;
+        const size_t      count = mesh.primitives[0].targets_count;
+        if (!count) return;
+        model_.rig.firstMorph.back() = static_cast<int>(model_.rig.morphs.size());
+        const float* weights = node.weights_count >= count ? node.weights : mesh.weights_count >= count ? mesh.weights : nullptr;
+        for (size_t i = 0; i < count; ++i) {
+            const std::string fallback = "Morph " + std::to_string(i + 1);
+            model_.rig.morphs.push_back(unique(i < mesh.target_names_count ? mesh.target_names[i] : nullptr, fallback.c_str(), morphNames_));
+            model_.rig.morphDefaults.push_back(weights ? weights[i] : 0.0f);
+        }
+    }
+
+    // The joints of all skins, one after the other.
+    void joinRig() {
+        for (size_t s = 0; rigged_ && s < data_->skins_count; ++s) {
+            const cgltf_skin& skin = data_->skins[s];
+            firstJoint_.push_back(model_.rig.joints.size());
+            for (size_t j = 0; j < skin.joints_count; ++j) {
+                RigJoint joint;
+                joint.node = rigNode_[cgltf_node_index(data_.get(), skin.joints[j])];
+                if (skin.inverse_bind_matrices && j < skin.inverse_bind_matrices->count) cgltf_accessor_read_float(skin.inverse_bind_matrices, j, glm::value_ptr(joint.inverseBind), 16);
+                model_.rig.joints.push_back(joint);
+            }
+        }
+    }
+
+    // What the vertices of a mesh without a skin follow.
+    size_t jointOf(int node) {
+        const auto [it, isNew] = nodeJoints_.try_emplace(node, model_.rig.joints.size());
+        if (isNew) {
+            model_.rig.joints.emplace_back();
+            model_.rig.joints.back().node = node;
+        }
+        return it->second;
+    }
+
+    void readAnimations() {
+        std::set<std::string> names;
+        for (size_t a = 0; a < data_->animations_count; ++a) {
+            const cgltf_animation& source = data_->animations[a];
+            AnimationClip          clip;
+            clip.name = unique(source.name, "Animation", names);
+            for (size_t c = 0; c < source.channels_count; ++c) {
+                const cgltf_animation_channel& in = source.channels[c];
+                if (!in.target_node || !in.sampler || !in.sampler->input || !in.sampler->output) continue;
+                AnimationChannel out;
+                out.node = rigNode_[cgltf_node_index(data_.get(), in.target_node)];
+                if (out.node < 0) continue;
+                size_t components = 3;
+                switch (in.target_path) {
+                    case cgltf_animation_path_type_translation: out.path = AnimationChannel::Path::Position; break;
+                    case cgltf_animation_path_type_rotation: out.path = AnimationChannel::Path::Rotation; components = 4; break;
+                    case cgltf_animation_path_type_scale: out.path = AnimationChannel::Path::Scale; break;
+                    case cgltf_animation_path_type_weights:
+                        out.path   = AnimationChannel::Path::Morphs;
+                        components = in.target_node->mesh && in.target_node->mesh->primitives_count ? in.target_node->mesh->primitives[0].targets_count : 0;
+                        break;
+                    default: continue;
+                }
+                out.mode = in.sampler->interpolation == cgltf_interpolation_type_step ? AnimationChannel::Mode::Step
+                         : in.sampler->interpolation == cgltf_interpolation_type_cubic_spline ? AnimationChannel::Mode::Cubic : AnimationChannel::Mode::Linear;
+                const size_t perKey = components * (out.mode == AnimationChannel::Mode::Cubic ? 3 : 1);
+                out.times  = floats(*in.sampler->input, 1);
+                out.values = floats(*in.sampler->output, out.path == AnimationChannel::Path::Morphs ? 1 : components);
+                const bool fits   = out.path == AnimationChannel::Path::Morphs || cgltf_num_components(in.sampler->output->type) == components;
+                const bool usable = fits && !out.times.empty() && perKey && out.values.size() >= out.times.size() * perKey && std::is_sorted(out.times.begin(), out.times.end()) &&
+                                    std::all_of(out.times.begin(), out.times.end(), [](float x) { return std::isfinite(x); }) &&
+                                    std::all_of(out.values.begin(), out.values.end(), [](float x) { return std::isfinite(x); });
+                if (!usable) {
+                    importers::note(model_, "the animation \"" + clip.name + "\" is damaged in parts");
+                    continue;
+                }
+                clip.duration = std::max(clip.duration, out.times.back());
+                clip.channels.push_back(std::move(out));
+            }
+            if (!clip.channels.empty()) model_.rig.clips.push_back(std::move(clip));
         }
     }
 
@@ -495,7 +619,6 @@ private:
             importers::note(model_, "points and lines are not supported");
             return;
         }
-        if (p.targets_count) importers::note(model_, "morph targets are not supported");
         const cgltf_accessor* position = cgltf_find_accessor(&p, cgltf_attribute_type_position, 0);
         if (!position || position->count == 0) return;
         const size_t count = position->count;
@@ -531,6 +654,44 @@ private:
             for (size_t i = 0; i < count; ++i) v[i].setColor({c[i * 4], c[i * 4 + 1], c[i * 4 + 2], alpha ? c[i * 4 + 3] : 1.0f});
         }
 
+        // For models that can move: the vertices as they are in the file.
+        std::vector<SkinVertex>              rest(rigged_ ? count : 0);
+        std::vector<std::vector<MorphDelta>> morphs;  // of each vertex
+        const int rigNode    = rigged_ ? rigNode_[cgltf_node_index(data_.get(), &node)] : -1;
+        const int firstMorph = rigNode >= 0 ? model_.rig.firstMorph[static_cast<size_t>(rigNode)] : -1;
+        for (size_t i = 0; i < rest.size(); ++i) {
+            rest[i].position = v[i].position;
+            rest[i].normal   = v[i].normal;
+            rest[i].tangent  = v[i].tangent;
+        }
+        if (firstMorph >= 0) {
+            morphs.resize(count);
+            const size_t targets = std::min(p.targets_count, node.mesh->primitives[0].targets_count);
+            for (size_t m = 0; m < targets; ++m) {
+                const cgltf_accessor *dp = nullptr, *dn = nullptr;
+                for (size_t a = 0; a < p.targets[m].attributes_count; ++a) {
+                    if (p.targets[m].attributes[a].type == cgltf_attribute_type_position) dp = p.targets[m].attributes[a].data;
+                    if (p.targets[m].attributes[a].type == cgltf_attribute_type_normal) dn = p.targets[m].attributes[a].data;
+                }
+                std::vector<float> positions, normals;
+                if (dp && dp->count == count) positions = floats(*dp, 3);
+                if (dn && dn->count == count && normal) normals = floats(*dn, 3);
+                const auto  target = static_cast<uint32_t>(firstMorph + static_cast<int>(m));
+                const float weight = model_.rig.morphDefaults[target];
+                for (size_t i = 0; i < count; ++i) {
+                    MorphDelta d;
+                    d.target = target;
+                    if (!positions.empty()) d.position = glm::make_vec3(&positions[i * 3]);
+                    if (!normals.empty()) d.normal = glm::make_vec3(&normals[i * 3]);
+                    if (d.position == glm::vec3(0.0f) && d.normal == glm::vec3(0.0f)) continue;
+                    if (!std::isfinite(glm::dot(d.position, d.position)) || !std::isfinite(glm::dot(d.normal, d.normal))) throw std::runtime_error("the model contains invalid positions");
+                    morphs[i].push_back(d);
+                    v[i].position += d.position * weight;
+                    v[i].normal += d.normal * weight;
+                }
+            }
+        }
+
         // Place the vertices: skinned ones by their joints (in the default pose), others by their node.
         const glm::mat4 world   = world_[cgltf_node_index(data_.get(), &node)];
         bool            skinned = joints && weights && joints->count == count && weights->count == count;
@@ -548,15 +709,29 @@ private:
                 cgltf_accessor_read_uint(joints, i, index, 4);
                 glm::mat4 m(0.0f);
                 float     total = 0.0f;
+                float     used[4] = {};
                 for (int k = 0; k < 4; ++k) {
                     if (index[k] >= matrices.size() || w[i * 4 + size_t(k)] <= 0.0f) continue;
                     m += matrices[index[k]] * w[i * 4 + size_t(k)];
                     total += w[i * 4 + size_t(k)];
+                    used[k] = w[i * 4 + size_t(k)];
                 }
                 place(v[i], total > 0.0f ? m / total : world);
+                const size_t first = firstJoint_[cgltf_skin_index(data_.get(), &skin)];
+                if (total <= 0.0f) {
+                    follow(rest[i], jointOf(rigNode));
+                    continue;
+                }
+                for (int k = 0; k < 4; ++k) {
+                    if (used[k] <= 0.0f) continue;
+                    (k < 2 ? rest[i].joints01[k] : rest[i].joints23[k - 2]) = jointIndex(first + index[k]);
+                    rest[i].weights[k] = static_cast<uint16_t>(used[k] / total * 65535.0f + 0.5f);
+                }
             }
+            if (cgltf_find_accessor(&p, cgltf_attribute_type_joints, 1)) importers::note(model_, "only the first 4 bones of each vertex are used");
         } else {
             for (Vertex& x : v) place(x, world);
+            for (SkinVertex& x : rest) follow(x, jointOf(rigNode));
         }
 
         // Triangles.
@@ -580,7 +755,9 @@ private:
             for (size_t i = 0; i + 2 < list.size(); i += 3) std::swap(list[i + 1], list[i + 2]);
         }
         if (!normal) {  // glTF asks for flat shading
-            std::vector<Vertex> flat;
+            std::vector<Vertex>                  flat;
+            std::vector<SkinVertex>              flatRest;
+            std::vector<std::vector<MorphDelta>> flatMorphs;
             flat.reserve(list.size());
             for (size_t i = 0; i + 2 < list.size(); i += 3) {
                 const Vertex a = v[list[i]], b = v[list[i + 1]], c = v[list[i + 2]];
@@ -590,15 +767,39 @@ private:
                     x.normal = len > 0.0f ? n / len : glm::vec3(0, 1, 0);
                     flat.push_back(x);
                 }
+                if (rest.empty()) continue;
+                const glm::vec3 r = glm::cross(rest[list[i + 1]].position - rest[list[i]].position, rest[list[i + 2]].position - rest[list[i]].position);
+                for (size_t k = 0; k < 3; ++k) {
+                    flatRest.push_back(rest[list[i + k]]);
+                    flatRest.back().normal = glm::length(r) > 0.0f ? glm::normalize(r) : glm::vec3(0, 1, 0);
+                    if (!morphs.empty()) flatMorphs.push_back(morphs[list[i + k]]);
+                }
             }
-            v = std::move(flat);
+            v      = std::move(flat);
+            rest   = std::move(flatRest);
+            morphs = std::move(flatMorphs);
             for (size_t i = 0; i < list.size(); ++i) list[i] = static_cast<uint32_t>(i);
         }
 
         const auto base = static_cast<uint32_t>(model_.data.vertices.size());
         model_.data.vertices.insert(model_.data.vertices.end(), v.begin(), v.end());
+        for (size_t i = 0; i < morphs.size(); ++i) {
+            rest[i].firstMorph = static_cast<uint32_t>(model_.data.morphs.size());
+            rest[i].morphCount = static_cast<uint32_t>(morphs[i].size());
+            model_.data.morphs.insert(model_.data.morphs.end(), morphs[i].begin(), morphs[i].end());
+        }
+        model_.data.skin.insert(model_.data.skin.end(), rest.begin(), rest.end());
         auto& target = out[material];
         for (uint32_t i : list) target.push_back(base + i);
+    }
+
+    static uint16_t jointIndex(size_t joint) {
+        if (joint > 65535) throw std::runtime_error("the model has too many bones");
+        return static_cast<uint16_t>(joint);
+    }
+    static void follow(SkinVertex& v, size_t joint) {
+        v.joints01[0] = jointIndex(joint);
+        v.weights[0]  = 65535;
     }
 
     static void place(Vertex& v, const glm::mat4& m) {
@@ -631,6 +832,11 @@ private:
     std::vector<size_t>                      textureImages_;  // image index of each texture
     std::vector<UvSource>                    uvSources_;      // per material
     std::vector<glm::mat4>                   world_;          // per node
+    bool                                     rigged_ = false, leftScene_ = false;
+    std::vector<int>                         rigNode_;     // of each node of the file
+    std::vector<size_t>                      firstJoint_;  // of each skin
+    std::map<int, size_t>                    nodeJoints_;  // of nodes that carry a mesh without a skin
+    std::set<std::string>                    nodeNames_, morphNames_;
 };
 
 }  // namespace

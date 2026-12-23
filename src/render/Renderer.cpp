@@ -1,5 +1,6 @@
 #include "render/Renderer.h"
 
+#include "animation/Animation.h"
 #include "core/Jobs.h"
 #include "core/Window.h"
 #include "render/MeshLibrary.h"
@@ -31,6 +32,7 @@ constexpr uint32_t kLayerSize       = 1024;
 constexpr VkFormat kShadowFormat    = VK_FORMAT_D32_SFLOAT;
 constexpr uint32_t kGridX = 16, kGridY = 9, kGridZ = 24, kCellSize = 128 * 4;  // of the light lists
 constexpr uint32_t kNobody          = 0xffffffffu;
+constexpr uint32_t kNoPose          = 0xffffffffu;
 constexpr uint32_t kTimestamps      = 4;
 constexpr size_t   kEntitiesPerJob  = 512;
 
@@ -67,7 +69,8 @@ struct Instance {
     glm::uvec4 maps;
     uint32_t   emissiveMap;
     float      radius;
-    float      pad[2];
+    uint32_t   pose;
+    uint32_t   skinOffset;
 };
 static_assert(sizeof(Instance) == 144);
 
@@ -158,7 +161,9 @@ public:
         return lod;
     }
 
-    static float radius(const WorldTransform& t, const MeshRenderer& mesh) {
+    // `pose` is null for what does not move.
+    static float radius(const WorldTransform& t, const MeshRenderer& mesh, const AnimationPose* pose) {
+        if (pose) return pose->radius * std::max({std::abs(t.scale.x), std::abs(t.scale.y), std::abs(t.scale.z)});
         // Primitives fit into a unit cube.
         return glm::length((mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : glm::vec3(0.5f)) * t.scale);
     }
@@ -175,7 +180,7 @@ public:
 
     // Calls f(instance, drawable) in the same order. Without a surface: the materials of the model, or plain grey.
     template <typename F>
-    void write(entt::entity e, const WorldTransform& t, const MeshRenderer& mesh, const Surface* surface, F&& f) const {
+    void write(entt::entity e, const WorldTransform& t, const MeshRenderer& mesh, const Surface* surface, const AnimationPose* pose, uint32_t palette, F&& f) const {
         Surface plain;
         if (!surface) {
             plain   = defaultSurface(&mesh);
@@ -189,7 +194,9 @@ public:
         i.scale    = t.scale;
         for (int k = 0; k < 3; ++k) if (std::abs(i.scale[k]) < 1e-6f) i.scale[k] = 1e-6f;  // normals are divided by it
         i.entity = entt::to_integral(e);
-        i.radius = radius(t, mesh);
+        i.radius     = radius(t, mesh, pose);
+        i.pose       = pose ? palette : kNoPose;
+        i.skinOffset = pose ? scene_.skinOffset(mesh.modelId) : 0;
         const glm::vec4 color(toLinear(s.color), 1.0f);
         if (!s.imported || !mesh.hasMaterials()) {
             i.color       = color;
@@ -252,7 +259,7 @@ Renderer::~Renderer() {
         vkDestroyFence(d, f.inFlight, nullptr);
         vkDestroySemaphore(d, f.imageAvailable, nullptr);
         vkDestroyQueryPool(d, f.timestamps, nullptr);
-        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
+        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
     }
     ctx_.destroy(captureBuffer_);
     vkDestroyCommandPool(d, commandPool_, nullptr);
@@ -325,6 +332,9 @@ void Renderer::createDescriptors() {
         {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // lights of each cell
         {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                  // draw commands
         {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                  // views
+        {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},               // poses
+        {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},              // vertices that follow them
+        {11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},              // morph targets
     };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = static_cast<uint32_t>(std::size(bindings));
@@ -333,7 +343,7 @@ void Renderer::createDescriptors() {
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * kFramesInFlight}};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 9 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
     pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
@@ -572,8 +582,11 @@ void Renderer::reserve(Frame& frame, GpuBuffer& buffer, uint32_t binding, VkDevi
     if (buffer.buffer && buffer.size >= size && (buffer.size <= (32u << 20) || buffer.size / 64 <= size)) return;
     ctx_.destroy(buffer);
     buffer = ctx_.createBuffer(std::max<VkDeviceSize>(size + size / 2, 4096), usage, memory);
-    if (!binding) return;
-    const VkDescriptorBufferInfo info{buffer.buffer, 0, VK_WHOLE_SIZE};
+    if (binding) bind(frame, buffer.buffer, binding);
+}
+
+void Renderer::bind(Frame& frame, VkBuffer buffer, uint32_t binding) {
+    const VkDescriptorBufferInfo info{buffer, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSet         write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     write.dstSet          = frame.descriptorSet;
     write.dstBinding      = binding;
@@ -907,6 +920,35 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const size_t         entities  = meshes ? meshes->size() : 0;
     auto surfaceOf = [&](entt::entity e) { return surfaces && surfaces->contains(e) ? &surfaces->get(e) : nullptr; };
 
+    // The poses of models that move, one after the other.
+    const auto*                                              poses = registry.storage<AnimationPose>();
+    std::vector<std::pair<const AnimationPose*, uint32_t>>   posed;  // by entity index
+    size_t                                                   paletteSize = 0;
+    std::vector<const AnimationPose*>                        order;
+    if (poses) {
+        for (const auto [e, pose] : poses->each()) {
+            const MeshRenderer* mesh = scene.find<MeshRenderer>(e);
+            if (!mesh || !pose.fits(*mesh)) continue;
+            const size_t index = entt::to_entity(e);
+            if (index >= posed.size()) posed.resize(index + 1);
+            posed[index] = {&pose, static_cast<uint32_t>(paletteSize)};
+            paletteSize += pose.palette.size();
+            order.push_back(&pose);
+        }
+    }
+    reserve(frame, frame.palettes, 9, std::max<size_t>(paletteSize, 1) * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    if (frame.skins != gpuScene_.skins()) bind(frame, frame.skins = gpuScene_.skins(), 10);
+    if (frame.morphs != gpuScene_.morphs()) bind(frame, frame.morphs = gpuScene_.morphs(), 11);
+    size_t paletteAt = 0;
+    for (const AnimationPose* pose : order) {
+        std::memcpy(frame.palettes.mapped + paletteAt * sizeof(glm::vec4), pose->palette.data(), pose->palette.size() * sizeof(glm::vec4));
+        paletteAt += pose->palette.size();
+    }
+    auto poseOf = [&](entt::entity e) {
+        const size_t index = entt::to_entity(e);
+        return index < posed.size() ? posed[index] : std::pair<const AnimationPose*, uint32_t>{nullptr, 0};
+    };
+
     const size_t levels = drawables.size() * kMaxLods;
     const size_t grain  = std::max(kEntitiesPerJob, entities / (static_cast<size_t>(jobs::threads()) * 4) + 1);
     struct Chunk {
@@ -924,7 +966,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             const entt::entity  e    = meshes->data()[k];
             const MeshRenderer& mesh = meshes->get(e);
             const WorldTransform& t  = world_[e];
-            const float         r    = InstanceWriter::radius(t, mesh);
+            const float         r    = InstanceWriter::radius(t, mesh, poseOf(e).first);
             writer.drawables(mesh, surfaceOf(e), [&](uint32_t d) {
                 if (drawables[d].alphaMode == AlphaMode::Blend) return;
                 ++c.counts[d * kMaxLods + writer.lod(d, t, r)];
@@ -983,7 +1025,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             const entt::entity  e    = meshes->data()[k];
             const MeshRenderer& mesh = meshes->get(e);
             const WorldTransform& t  = world_[e];
-            writer.write(e, t, mesh, surfaceOf(e), [&](Instance& i, uint32_t d) {
+            const auto [pose, palette] = poseOf(e);
+            writer.write(e, t, mesh, surfaceOf(e), pose, palette, [&](Instance& i, uint32_t d) {
                 const uint32_t lod = writer.lod(d, t, i.radius);
                 if (drawables[d].alphaMode == AlphaMode::Blend) {
                     if (i.entity == hidden || !view.contains(i.position, i.radius)) return;
@@ -995,7 +1038,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
                 i.command            = commandOf[level];
                 store(at++, i);
                 if (reaches.empty()) return;
-                const uint64_t checksum = shadowChecksum(i, level);
+                uint64_t checksum = shadowChecksum(i, level);
+                if (pose) checksum = mix(checksum, pose->hash);
                 for (size_t r = 0; r < reaches.size(); ++r) {
                     const Reach& reach = reaches[r];
                     if (reach.excluded == i.entity) continue;
@@ -1041,6 +1085,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             line.params.x = float(kPlain);
             line.extra.x  = 1.0f;
             line.maps.z   = GpuScene::kFlatNormal;
+            line.pose     = kNoPose;
             store(next, line);
             p.grid.push_back({gpuScene_.grid(i), 0, next++, 0.0f});
         }
@@ -1052,7 +1097,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             if (!mesh) continue;
             if (p.outline.size() >= maxOutline) break;
             const WorldTransform& t = world_[e];
-            writer.write(e, t, *mesh, scene.find<Surface>(e), [&](Instance i, uint32_t d) {
+            const auto [pose, palette] = poseOf(e);
+            writer.write(e, t, *mesh, scene.find<Surface>(e), pose, palette, [&](Instance i, uint32_t d) {
                 if (p.outline.size() >= maxOutline) return;
                 i.color  = {1.0f, 0.62f, 0.15f, 1.0f};
                 i.params = {float(kPlain), 0.0f, 0.0f, 0.0f};

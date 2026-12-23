@@ -26,8 +26,10 @@ struct Instance {
     uvec4 maps;      // base colour, metallic/roughness, normal, occlusion
     uint  emissiveMap;
     float radius;    // of the bounding sphere
-    float pad0, pad1;
+    uint  pose;      // of a model that moves: where its palette is; NO_POSE = it does not
+    uint  skinOffset;  // from the vertex index to the index in the skin buffer
 };
+const uint NO_POSE = 0xffffffffu;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;

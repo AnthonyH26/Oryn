@@ -27,11 +27,13 @@ bool oryn::onGameStart(std::function<void(Game&)> f) {
 }
 
 const char* oryn::eventTypeName(Event::Type type) {
-    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "log"};
+    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "log"};
     return kNames[static_cast<int>(type)];
 }
 
 Runtime::Runtime(Scene& scene, Camera& camera) : scene_(scene), camera_(camera), physics_(scene), game_(*this) {
+    animation::start(scene_);
+    animate(0.0f);
     director_.start(scene_, camera_);
     for (const auto& f : starters()) f(game_);
     deliver();
@@ -94,8 +96,29 @@ void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldM
         e.speed     = c.speed;
         emit(std::move(e));
     }
+    animate(deltaSeconds);
     deliver();
     director_.update(scene_, deltaSeconds, camera_);
+}
+
+void Runtime::animate(float deltaSeconds) {
+    animation::Context context;
+    context.velocity = [this](entt::entity e) { return physics_.velocity(scene_, e); };
+    context.input    = [this](const std::string& action) { return input_.value(action); };
+    context.ground   = [this](const glm::vec3& from, float distance, entt::entity ignored) -> std::optional<float> {
+        const auto hit = physics_.raycast(scene_, from, {0.0f, -1.0f, 0.0f}, distance, ignored);
+        return hit ? std::optional<float>(hit->point.y) : std::nullopt;
+    };
+    std::vector<animation::Fired> fired;
+    animation::update(scene_, deltaSeconds, context, fired);
+    for (animation::Fired& f : fired) {
+        oryn::Event e;
+        e.type   = oryn::Event::Type::Animation;
+        e.entity = scene_.id(f.entity);
+        e.name   = scene_.name(f.entity);
+        e.text   = std::move(f.event);
+        emit(std::move(e));
+    }
 }
 
 void Runtime::runTimers() {
@@ -317,6 +340,8 @@ ORYN_COMPONENT(Light);
 ORYN_COMPONENT(RigidBody);
 ORYN_COMPONENT(PlayerController);
 ORYN_COMPONENT(GameCamera);
+ORYN_COMPONENT(Animator);
+ORYN_COMPONENT(BoneAttachment);
 #undef ORYN_COMPONENT
 
 glm::vec3 Entity::velocity() const {
@@ -343,6 +368,27 @@ void Entity::applyImpulse(const glm::vec3& newtonSeconds) {
 void Entity::applyImpulse(const glm::vec3& newtonSeconds, const glm::vec3& point) {
     ORYN_ENTITY();
     runtime_->physics_.applyImpulse(scene, e, newtonSeconds, point);
+}
+bool Entity::play(const std::string& state, float fadeSeconds, int layer) {
+    ORYN_ENTITY(false);
+    return layer >= 0 && ::animation::play(scene, e, state, fadeSeconds, static_cast<size_t>(layer));
+}
+std::string Entity::animation(int layer) const {
+    ORYN_ENTITY({});
+    return layer < 0 ? std::string() : ::animation::current(scene, e, static_cast<size_t>(layer));
+}
+bool Entity::setParameter(const std::string& name, float value) {
+    ORYN_ENTITY(false);
+    return ::animation::setParameter(scene, e, name, value);
+}
+float Entity::parameter(const std::string& name) const {
+    ORYN_ENTITY(0.0f);
+    return ::animation::parameter(scene, e, name);
+}
+glm::vec3 Entity::bonePosition(const std::string& bone) const {
+    ORYN_ENTITY(glm::vec3(0.0f));
+    const auto at = ::animation::bone(scene, e, bone);
+    return at ? at->position : scene.world(e).position;
 }
 void Entity::destroy() {
     ORYN_ENTITY();

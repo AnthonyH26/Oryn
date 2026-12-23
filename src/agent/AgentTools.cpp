@@ -1,6 +1,7 @@
 #include "agent/AgentTools.h"
 
 #include "agent/EngineHost.h"
+#include "animation/Animation.h"
 #include "assets/AssetDatabase.h"
 #include "render/MeshLibrary.h"
 #include "runtime/Runtime.h"
@@ -85,6 +86,11 @@ json entityJson(const Scene& scene, entt::entity e, const std::filesystem::path&
             for (const Material& m : asset.materials) j["modelMaterials"].push_back(m.name);
         }
         if (!asset.notes.empty()) j["importNotes"] = asset.notes;
+        if (!asset.rig.clips.empty()) {
+            j["clips"] = json::array();
+            for (const AnimationClip& c : asset.rig.clips) j["clips"].push_back(c.name);
+        }
+        if (const std::string playing = animation::current(scene, e); !playing.empty()) j["animationState"] = playing;
     }
     return j;
 }
@@ -158,6 +164,8 @@ json component(const char* description, json properties) {
     return {{"type", {"object", "null"}}, {"description", description}, {"properties", std::move(properties)}, {"additionalProperties", false}};
 }
 
+json objects(const char* description) { return {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", description}}; }
+
 json entityProperties() {
     json shapes = json::array();
     for (int i = 0; i < kPrimitiveCount; ++i) shapes.push_back(primitiveName(static_cast<PrimitiveType>(i)));
@@ -190,6 +198,19 @@ json entityProperties() {
                  {"angle", number("Spot only: whole cone in degrees, default 50", 1, 170)},
                  {"softness", number("Spot only: 0 sharp edge, 1 fades from the centre, default 0.3", 0, 1)},
                  {"shadows", flag("Default true. There are 32 shadow maps for the lights in view: point uses 6, the others 1")}})},
+            {"animation", component("Moves a model that has clips; added by itself to those. Give clip, speed and loop to play one clip, or layers for a state machine. Lists replace the old ones. See get_model for clips, bones and morph targets",
+                {{"clip", text("Name of a clip; \"\" = the first one")},
+                 {"speed", number("Of this clip, default 1; negative = backwards", -100, 100)},
+                 {"loop", flag("Default true")},
+                 {"parameters", objects("Values that decide between states: {name, kind: number (default), bool or trigger, value, source}. source fills it automatically: \"speed\" (horizontal, m/s), \"verticalSpeed\", or \"input:\" and an action such as \"input:Jump\"; without one, game code or change_game sets it")},
+                 {"layers", objects("Played on top of each other: {name, weight, bone, states, transitions}. The first covers the whole body; others only `bone` and those beneath it. "
+                                    "states: [{name, clip, speed, loop, blend}], starting with the first; in upper layers a state without a clip lets the lower ones through. "
+                                    "blend: {x: parameter, y: parameter, points: [{clip, at: [x] or [x, y]}]} mixes clips by parameters instead of `clip`, e.g. walk at [1.5] and run at [5]. "
+                                    "transitions: [{from: state, omitted = any, to: state, fade: seconds, default 0.2, exit: only after this part of the state, 1 = at its end, when: [{parameter, above | below: number, or is: true | false}]}], the first that applies is taken")},
+                 {"events", objects("Reported when a clip reaches a time: {clip, time in seconds, name}, e.g. for footsteps")},
+                 {"ik", objects("Bends limbs after the clips: {kind: reach (hand to target), look (head towards target) or ground (foot onto the floor below, only while playing), bone, target: entity, weight}")},
+                 {"morphs", {{"type", "object"}, {"description", "Weights of morph targets by name, 0 to 1, e.g. {\"smile\": 0.5}"}}}})},
+            {"attachment", component("Follows a bone of its parent, such as a sword a hand. position, rotation and scale are then relative to the bone", {{"bone", text("Name from get_model")}})},
             {"rigidBody", component("Collides while playing, in the shape of the mesh; without a mesh, as an invisible box of size `scale`",
                 {{"type", choice("static never moves, dynamic falls and can be pushed, trigger is an area that things pass through and that reports what enters and leaves (see step_simulation). Bodies beneath a dynamic one become part of it and move with it, whatever their type", {"static", "dynamic", "trigger"})},
                  {"mass", number("Kilograms", 0.01, 100000)},
@@ -219,6 +240,9 @@ json gameItem(bool existing) {
     }
     properties["velocity"]        = vector3("m/s in world directions");
     properties["angularVelocity"] = vector3("Radians per second around the world axes");
+    properties["play"]            = text("Animation state or clip to fade to at once");
+    properties["fade"]            = number("Seconds for play, default 0.2", 0, 60);
+    properties["parameters"]      = {{"type", "object"}, {"description", "Animation parameters to set, by name: numbers or true/false"}};
     properties["impulse"]         = vector3("Push in newton seconds: the speed changes by impulse / mass");
     json item = {{"type", "object"}, {"properties", std::move(properties)}, {"additionalProperties", false}};
     if (existing) item["required"] = {"entity"};
@@ -247,7 +271,7 @@ std::string lowerCase(std::string s) {
 
 const char* AgentTools::instructions() {
     return "Controls a running 3D game engine whose editor a person may be using at the same time; they see every change live.\n"
-           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, light, rigidBody, player, camera), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
+           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, animation, light, rigidBody, player, camera, attachment), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
            "\"stop\" to restore the scene. The scene cannot be edited while playing, but change_game acts on the running game.\n"
@@ -333,9 +357,14 @@ json AgentTools::definitions() {
              "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers.",
              {{"from", vector3("Start in the world")}, {"direction", vector3("Of any length")}, {"to", vector3("Instead of direction: end in the world")},
               {"distance", number("Default 1000, or as far as `to`", 0.001, 100000)}, {"ignore", entityRef()}}, {"from"}, true),
-        tool("get_events", "Get game events", "Returns the latest collisions, triggers, created and destroyed entities and log messages of the running game.",
+        tool("get_events", "Get game events", "Returns the latest collisions, triggers, animation events, created and destroyed entities and log messages of the running game.",
              {{"since", {{"type", "integer"}, {"minimum", 0}, {"description", "Only those after this number, which is `last` of an earlier answer"}}},
               {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 100"}}}}, none, true),
+        tool("get_model", "Get model details", "Returns the clips, bones and morph targets of a model that can move.",
+             {{"entity", entityRef()}, {"model", text("Instead of entity: path from list_assets")}}, none, true),
+        tool("preview_animation", "Preview animation",
+             "Shows a moment of an animation without playing the game, for example before a screenshot. Without a name, ends the preview. Changes nothing in the scene.",
+             {{"entity", entityRef()}, {"name", text("State or clip")}, {"time", number("0 = start, 1 = end", 0, 1)}}, {"entity"}),
         tool("get_input", "Get input mapping", "Returns the actions of the scene, what triggers them, and the names of all keys, buttons and sticks.", {}, none, true),
         tool("set_input", "Set input mapping",
              "Changes which keys, buttons and sticks trigger which actions. Can be undone. Move (stick), Look (stick) and Jump (button) control players and cameras; others are for game code.",
@@ -404,6 +433,45 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "save_scene") return saveScene(args, summary);
     if (name == "change_game") return changeGame(args, summary);
     if (name == "raycast") return raycast(args, summary);
+    if (name == "get_model") {
+        MeshRenderer mesh;
+        if (args.contains("entity")) {
+            const MeshRenderer* m = host_.scene().find<MeshRenderer>(findEntity(args["entity"]));
+            if (!m || m->modelId < 0) throw std::runtime_error("the entity has no model");
+            mesh = *m;
+        } else {
+            std::string       error;
+            const std::string path  = args.value("model", "");
+            const AssetInfo*  asset = host_.assets().find(path);
+            mesh.modelId = MeshLibrary::load(asset ? asset->path : MeshLibrary::toUtf8(baseDir(host_.sceneFile()) / MeshLibrary::toPath(path)), error);
+            if (mesh.modelId < 0) throw std::runtime_error("the model cannot be loaded: " + error);
+        }
+        const MeshLibrary::Asset& asset = MeshLibrary::get(mesh.modelId);
+        json                      clips = json::array(), bones = json::array();
+        for (const AnimationClip& c : asset.rig.clips) clips.push_back({{"name", c.name}, {"seconds", c.duration}});
+        for (const RigNode& n : asset.rig.nodes) {
+            json bone = {{"name", n.name}};
+            if (n.parent >= 0) bone["parent"] = asset.rig.nodes[static_cast<size_t>(n.parent)].name;
+            bones.push_back(std::move(bone));
+        }
+        summary = "looked at a model";
+        return {{"model", asset.path}, {"triangles", asset.data.indices.size() / 3}, {"clips", clips}, {"bones", bones}, {"morphs", asset.rig.morphs}};
+    }
+    if (name == "preview_animation") {
+        const entt::entity e = findEntity(args.at("entity"));
+        if (host_.isPlaying()) throw std::runtime_error("the game is running; use change_game with \"play\"");
+        if (!args.contains("name")) {
+            animation::endPreview(host_.scene(), e);
+            animation::refresh(host_.scene());
+            summary = "ended the preview";
+            return {{"preview", false}};
+        }
+        const std::string state = args["name"].get<std::string>();
+        if (!host_.scene().has<Animator>(e)) throw std::runtime_error("the entity has no animation component");
+        if (!animation::preview(host_.scene(), e, state, args.value("time", 0.0f))) throw std::runtime_error("there is no state or clip \"" + state + "\"; see get_model");
+        summary = "previewed " + state;
+        return {{"preview", true}, {"entity", host_.scene().name(e)}, {"name", state}};
+    }
     if (name == "set_input") return setInput(args, summary);
     if (name == "get_input") {
         summary      = "read the input mapping";
@@ -534,10 +602,14 @@ entt::entity AgentTools::findEntity(const json& ref) const {
 }
 
 json AgentTools::resolveTarget(json item) const {
-    const auto camera = item.find("camera");
-    if (camera == item.end() || !camera->is_object()) return item;
-    const auto target = camera->find("target");
-    if (target != camera->end() && !target->is_null()) *target = host_.scene().id(findEntity(*target));
+    auto resolve = [&](json& owner) {
+        const auto target = owner.is_object() ? owner.find("target") : owner.end();
+        if (owner.is_object() && target != owner.end() && !target->is_null()) *target = host_.scene().id(findEntity(*target));
+    };
+    if (const auto camera = item.find("camera"); camera != item.end()) resolve(*camera);
+    if (const auto animator = item.find("animation"); animator != item.end() && animator->is_object()) {
+        if (const auto ik = animator->find("ik"); ik != animator->end() && ik->is_array()) for (json& x : *ik) resolve(x);
+    }
     return item;
 }
 
@@ -614,6 +686,16 @@ void apply(Scene& scene, entt::entity e, const json& item, const std::filesystem
     SceneJson::read(item, data, dir, warning);
     if (!warning.empty()) throw std::runtime_error(warning);
     scene.setData(e, data);
+    // Animations refer to things in the model by name, where mistakes would otherwise go unnoticed.
+    const Rig* rig = animation::rigOf(scene.find<MeshRenderer>(e));
+    if (const Animator* animator = scene.find<Animator>(e); animator && item.contains("animation")) {
+        if (const std::string problem = animation::problem(*animator, rig); !problem.empty()) throw std::runtime_error(problem + "; see get_model");
+    }
+    if (const BoneAttachment* attachment = scene.find<BoneAttachment>(e); attachment && item.contains("attachment")) {
+        const entt::entity parent = scene.parent(e);
+        const Rig*         other  = parent == entt::null ? nullptr : animation::rigOf(scene.find<MeshRenderer>(parent));
+        if (!other || other->findNode(attachment->bone) < 0) throw std::runtime_error("the parent has no bone \"" + attachment->bone + "\"; see get_model");
+    }
 }
 
 }  // namespace
@@ -837,6 +919,7 @@ json AgentTools::gameEvents(uint64_t since, size_t limit) const {
         const oryn::Event& e = events[i];
         json               j = {{"time", e.time}, {"type", oryn::eventTypeName(e.type)}};
         auto               who = [](EntityId id, const std::string& name) { return id == 0 ? json("floor") : json{{"id", id}, {"name", name}}; };
+        if (e.type == T::Animation) j["text"] = e.text;
         if (e.type == T::Log) j["text"] = e.text;
         else j["entity"] = who(e.entity, e.name);
         if (e.type == T::CollisionBegin || e.type == T::CollisionEnd || e.type == T::TriggerEnter || e.type == T::TriggerExit) j["other"] = who(e.other, e.otherName);
@@ -930,6 +1013,9 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
     // Reads and removes what only a running game has.
     struct Motion {
         std::optional<glm::vec3> velocity, angular, impulse;
+        std::string              play;
+        float                    fade = 0.2f;
+        json                     parameters;
     };
     auto takeMotion = [](json& item) {
         Motion m;
@@ -941,6 +1027,10 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
         take("velocity", m.velocity);
         take("angularVelocity", m.angular);
         take("impulse", m.impulse);
+        m.play       = item.value("play", "");
+        m.fade       = std::clamp(item.value("fade", 0.2f), 0.0f, 60.0f);
+        m.parameters = item.value("parameters", json::object());
+        for (const char* key : {"play", "fade", "parameters"}) item.erase(key);
         return m;
     };
     auto applyMotion = [&](entt::entity e, const Motion& m) {
@@ -948,6 +1038,11 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
         if (m.velocity) entity.setVelocity(*m.velocity);
         if (m.angular) entity.setAngularVelocity(*m.angular);
         if (m.impulse) entity.applyImpulse(*m.impulse);
+        for (const auto& [name, value] : m.parameters.items()) {
+            const float v = value.is_boolean() ? (value.get<bool>() ? 1.0f : 0.0f) : value.get<float>();
+            if (!entity.setParameter(name, v)) throw std::runtime_error("there is no animation parameter \"" + name + "\"");
+        }
+        if (!m.play.empty() && !entity.play(m.play, m.fade)) throw std::runtime_error("there is no animation state or clip \"" + m.play + "\"; see get_model");
     };
 
     std::vector<entt::entity> created, changed;
@@ -1062,6 +1157,7 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
             j["triangles"] = a.preview.triangles;
             j["materials"] = a.preview.materials;
             j["textures"]  = a.preview.textures;
+            if (!a.preview.clips.empty()) j["clips"] = a.preview.clips;
             if (!a.preview.notes.empty()) j["notes"] = a.preview.notes;
         }
         list.push_back(std::move(j));

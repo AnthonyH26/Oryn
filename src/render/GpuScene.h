@@ -63,6 +63,11 @@ public:
     }
     uint64_t version() const { return version_; }  // changes with the geometry
 
+    // Added to the index of a vertex of the model, this gives its index in skins().
+    uint32_t skinOffset(int id) const { return skinOffset_[static_cast<size_t>(id)]; }
+
+    VkBuffer              skins() const { return skins_.buffer; }  // SkinVertex
+    VkBuffer              morphs() const { return morphs_.buffer; }  // MorphDelta
     VkBuffer              vertices() const { return vertices_.buffer; }
     VkBuffer              indices() const { return indices_.buffer; }
     VkDescriptorSetLayout textureLayout() const { return layout_; }
@@ -88,6 +93,7 @@ private:
     void      retire(Mesh& mesh, GpuGarbage& garbage);
     void      grow(GpuGarbage& garbage, size_t vertices, size_t indices);
     void      listDrawables();
+    void      updateSkins(VkCommandBuffer cmd, GpuGarbage& garbage);
     void      updateMeshes(VkCommandBuffer cmd, GpuGarbage& garbage);
     void      updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything);
     uint32_t  addTexture(const GpuImage& image, const SamplerDesc& sampler);
@@ -97,6 +103,9 @@ private:
     GpuTextures    uploader_;
 
     GpuBuffer             vertices_, indices_;
+    GpuBuffer             skins_, morphs_;  // of all models that can move, one after the other
+    std::vector<uint32_t> skinOffset_;
+    std::vector<std::pair<int, int>> skinned_;  // models in these buffers, and their versions
     VmaVirtualBlock       vertexSpace_ = nullptr, indexSpace_ = nullptr;
     uint32_t              generation_ = 0;  // increases when the buffers are replaced
     std::vector<MeshData> builtIn_;  // primitives, then the grid

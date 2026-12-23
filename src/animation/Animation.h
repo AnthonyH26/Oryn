@@ -1,0 +1,67 @@
+#pragma once
+
+#include "assets/Rig.h"
+#include "scene/Components.h"
+#include "scene/Scene.h"
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+// The pose of a model that moves, for drawing and for what is attached to it. Not saved, and only made by the functions
+// below; without one, a model is shown as it was imported.
+struct AnimationPose {
+    int                    modelId = -1, version = 0;  // of the asset it was made for
+    std::vector<glm::mat4> nodes;    // from each node to the normalised mesh
+    std::vector<glm::vec4> palette;  // for the GPU, see vertex.glsl: a header, 3 rows for each joint, then the morph weights
+    std::vector<float>     morphs;
+    float                  radius = 0.0f;  // around the origin of the mesh, for everything that it covers
+    uint64_t               hash   = 0;     // of the palette
+
+    bool fits(const MeshRenderer& mesh) const;  // false if the model has changed since
+};
+
+// Moves models by their Animator components, which are state machines. Each layer plays one state, and fades to the next
+// one when a transition applies. Runs on all cores.
+namespace animation {
+
+// What a running game knows. All functions must be safe to call from several threads.
+struct Context {
+    std::function<glm::vec3(entt::entity)>                                                            velocity;
+    std::function<glm::vec2(const std::string&)>                                                      input;   // value of an action
+    std::function<std::optional<float>(const glm::vec3& from, float distance, entt::entity ignored)>  ground;  // height of what is below
+};
+struct Fired {
+    entt::entity entity;
+    std::string  event;
+};
+
+void start(Scene& scene);  // everything from the beginning
+void update(Scene& scene, float deltaSeconds, const Context& context, std::vector<Fired>& fired);
+// Without a game: shows the pose with which each one starts, unless it is previewed.
+void refresh(Scene& scene);
+
+// Shows a state or clip at a time from 0 (start) to 1 (end), until endPreview() or the start of a game. False if there is none.
+bool preview(Scene& scene, entt::entity e, const std::string& name, float phase);
+void endPreview(Scene& scene, entt::entity e);
+bool previewing(const Scene& scene, entt::entity e);
+
+// While playing. A state, or a clip that belongs to no state. False if there is neither.
+bool        play(Scene& scene, entt::entity e, const std::string& name, float fadeSeconds, size_t layer = 0);
+std::string current(const Scene& scene, entt::entity e, size_t layer = 0);  // name of the state or clip; "" = none
+bool        setParameter(Scene& scene, entt::entity e, const std::string& name, float value);  // triggers and bools: 0 or 1
+float       parameter(const Scene& scene, entt::entity e, const std::string& name);
+
+// Where a bone is in the world, without the scale of the bone.
+std::optional<WorldTransform> bone(const Scene& scene, entt::entity e, const std::string& name);
+// Positions of the vertices in the pose, in the space of the mesh.
+std::vector<glm::vec3> positions(const MeshRenderer& mesh, const AnimationPose& pose);
+
+const Rig* rigOf(const MeshRenderer* mesh);  // null if the model cannot move
+float      duration(const Rig& rig, const Animator& animator, const std::string& name);  // of a state or clip, in seconds
+// What does not fit to the model or to itself, such as a clip that doesn't exist; "" if all is well.
+std::string problem(const Animator& animator, const Rig* rig);
+
+}  // namespace animation

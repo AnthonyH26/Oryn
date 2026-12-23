@@ -16,7 +16,10 @@ void main() {
     vInstance = i;
     vUv       = inUv * instances[i].extra.x;
     vAlpha    = inColor.a;
-    vec4 world = vec4(worldPosition(i, inPosition), 1.0);
+    vec3 position = inPosition, normal = vec3(0, 1, 0);
+    vec4 tangent  = vec4(0);
+    applyPose(i, position, normal, tangent);
+    vec4 world = vec4(worldPosition(i, position), 1.0);
     if (pc.view == -1) gl_Position = frame.lightViewProj * world;
     else gl_Position = frame.shadowViewProj[pc.view] * world;
 }

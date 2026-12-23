@@ -3,6 +3,7 @@
 
 #include "agent/AgentTools.h"
 #include "agent/EngineHost.h"
+#include "animation/Animation.h"
 #include "assets/AssetDatabase.h"
 #include "assets/Files.h"
 #include "agent/McpServer.h"
@@ -178,6 +179,58 @@ static void testHierarchyTools() {
     CHECK(scene.entities().size() == 5 && scene.parent(named("Hub")) == named("Wheel"));
 }
 
+// Animations over the agent interface.
+static void testAnimationTools() {
+    FakeHost          host;
+    AgentTools        tools(host);
+    Caller            call{tools};
+    Scene&            scene = host.theScene;
+    const std::string robot = files::toUtf8(files::toPath(TEST_DATA_DIR) / "../../assets/models/robot.glb");
+    const json machine = {{"parameters", {{{"name", "speed"}, {"source", "speed"}}, {{"name", "hop"}, {"kind", "trigger"}}}},
+                          {"layers", {{{"states", {{{"name", "Idle"}, {"clip", "Idle"}}, {{"name", "Hop"}, {"clip", "Jump"}, {"loop", false}}}},
+                                       {"transitions", {{{"from", "Idle"}, {"to", "Hop"}, {"when", {{{"parameter", "hop"}, {"is", true}}}}}, {{"from", "Hop"}, {"to", "Idle"}, {"exit", 1}}}}}}},
+                          {"events", {{{"clip", "Jump"}, {"time", 0.3}, {"name", "off"}}}}};
+    json r = call("create_entities", {{"entities", {{{"name", "Lamp"}, {"position", {0, 2, 3}}, {"light", json::object()}},
+                                                    {{"name", "Robo"}, {"mesh", {{"model", robot}}}, {"rigidBody", nullptr}, {"animation", {{"clip", "Walk"}, {"ik", {{{"kind", "look"}, {"bone", "Head"}, {"target", "Lamp"}}}}}}},
+                                                    {{"name", "Sword"}, {"mesh", {{"shape", "Cube"}}}, {"scale", {0.05, 0.05, 0.5}}, {"rigidBody", nullptr}, {"parent", "Robo"}, {"attachment", {{"bone", "HandR"}}}}}}});
+    CHECK(!call.failed && r["created"][1]["clips"].size() == 5 && r["created"][1]["animation"]["clip"] == "Walk" && r["created"][2]["attachment"]["bone"] == "HandR");
+    CHECK(scene.find<Animator>(scene.entities()[1])->ik[0].target == scene.id(scene.entities()[0]));
+    r = call("get_model", {{"entity", "Robo"}});
+    CHECK(!call.failed && r["clips"][1]["name"] == "Walk" && r["bones"].size() == 17 && r["bones"][0]["name"] == "Hips" && r["morphs"][0] == "BigHead");
+    call("get_model", {{"entity", "Sword"}});
+    CHECK(call.failed);
+
+    const SceneState before = scene.state();
+    for (const json& bad : {json{{"clip", "Fly"}}, json{{"layers", {{{"states", {{{"name", "A"}, {"clip", "Idle"}}}}, {"transitions", {{{"from", "A"}, {"to", "B"}}}}}}}}, json{{"ik", {{{"kind", "look"}, {"bone", "Tail"}}}}},
+                            json{{"morphs", {{"Smile", 1}}}}, json{{"layers", {json::object()}}}, json{{"layers", 5}}, json{{"clips", "Walk"}}, json{{"ik", {{{"kind", "look"}, {"bone", "Head"}, {"target", "Nobody"}}}}}}) {
+        call("update_entities", {{"updates", {{{"entity", "Robo"}, {"animation", bad}}}}});
+        CHECK(call.failed && scene.state() == before);
+    }
+    call("update_entities", {{"updates", {{{"entity", "Sword"}, {"attachment", {{"bone", "Tail"}}}}}}});
+    CHECK(call.failed && scene.state() == before);
+    call("preview_animation", {{"entity", "Robo"}, {"name", "Jump"}, {"time", 0.5}});
+    CHECK(!call.failed && scene.state() == before && animation::previewing(scene, scene.entities()[1]));
+    call("preview_animation", {{"entity", "Robo"}});
+    CHECK(!call.failed && !animation::previewing(scene, scene.entities()[1]));
+    call("preview_animation", {{"entity", "Robo"}, {"name", "Fly"}});
+    CHECK(call.failed);
+
+    call("update_entities", {{"updates", {{{"entity", "Robo"}, {"animation", machine}}}}});
+    CHECK(!call.failed && scene.find<Animator>(scene.entities()[1])->layers[0].states.size() == 2);
+    call("step_simulation", {{"seconds", 0.2}});
+    call("change_game", {{"change", {{{"entity", "Robo"}, {"parameters", {{"hop", true}}}}}}});
+    CHECK(!call.failed);
+    r = call("step_simulation", {{"seconds", 0.5}});
+    CHECK(std::any_of(r["events"]["list"].begin(), r["events"]["list"].end(), [](const json& e) { return e["type"] == "animation" && e["text"] == "off" && e["entity"]["name"] == "Robo"; }));
+    r = call("get_scene", {{"search", "Robo"}});
+    CHECK(r["entities"][0]["animationState"] == "Hop");
+    call("change_game", {{"change", {{{"entity", "Robo"}, {"play", "Run"}, {"fade", 0}}}}});
+    CHECK(!call.failed && animation::current(scene, scene.entities()[1]) == "Run");
+    call("change_game", {{"change", {{{"entity", "Robo"}, {"play", "Fly"}}}}});
+    CHECK(call.failed);
+    call("control_play", {{"action", "stop"}});
+}
+
 // Input mapping, rays, events and changes of the running game.
 static void testGameTools() {
     FakeHost   host;
@@ -315,6 +368,7 @@ void testTools() {
     testAssetTools();
     testHierarchyTools();
     testGameTools();
+    testAnimationTools();
     FakeHost   host;
     AgentTools tools(host);
     Caller     call{tools};

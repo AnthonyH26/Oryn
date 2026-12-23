@@ -51,8 +51,9 @@ Asset build(const std::string& path, ImportedModel model) {
             if (*map >= 0) *map = ids[static_cast<size_t>(*map)];
         }
     }
-    return {path, std::move(model.data), std::move(model.materials), model.halfExtents, model.originalSize,
-            std::move(model.sources), std::move(model.notes)};
+    Asset asset{path, std::move(model.data), std::move(model.materials), model.halfExtents, model.originalSize, std::move(model.sources), std::move(model.notes)};
+    asset.rig = std::move(model.rig);
+    return asset;
 }
 
 }  // namespace

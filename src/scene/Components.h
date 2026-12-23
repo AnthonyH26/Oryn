@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <vector>
 
 // Every entity has a name and a transform, which is relative to its parent if it has one; see WorldTransform.
 struct Transform {
@@ -155,6 +156,121 @@ struct GameCamera {
     bool operator==(const GameCamera&) const = default;
 };
 
+// ---- Animation -------------------------------------------------------------------------------------------------------
+
+// A value that decides between states or blends clips.
+struct AnimationParameter {
+    enum class Kind : int { Number, Bool, Trigger, Count };  // a trigger is reset by the transition that it causes
+
+    std::string name;
+    Kind        kind  = Kind::Number;
+    float       value = 0.0f;  // at the start
+    // Where it comes from: "" = set by the game, "speed" (horizontal), "verticalSpeed", or "input:" and the name of an action.
+    std::string source;
+
+    bool operator==(const AnimationParameter&) const = default;
+};
+
+struct AnimationState {
+    struct Point {
+        std::string clip;
+        glm::vec2   at{0.0f};  // values of the parameters at which only this clip is played
+
+        bool operator==(const Point&) const = default;
+    };
+
+    std::string        name;
+    std::string        clip;  // "" = the first one of the model; in other layers than the first: nothing
+    float              speed = 1.0f;
+    bool               loop  = true;
+    std::string        blendX, blendY;  // parameters. If there are points, they decide between clips, instead of `clip`
+    std::vector<Point> points;
+
+    bool operator==(const AnimationState&) const = default;
+};
+
+struct AnimationCondition {
+    enum class Test : int { Above, Below, Is, Count };
+
+    std::string parameter;
+    Test        test  = Test::Is;
+    float       value = 1.0f;  // Is: 1 = true, 0 = false
+
+    bool operator==(const AnimationCondition&) const = default;
+};
+
+struct AnimationTransition {
+    std::string                     from;  // "" = any other state
+    std::string                     to;
+    float                           fade = 0.2f;   // seconds
+    float                           exit = -1.0f;  // only when this part of the state has been played: 1 = its end. -1 = at any time
+    std::vector<AnimationCondition> when;          // all of them
+
+    bool operator==(const AnimationTransition&) const = default;
+};
+
+struct AnimationLayer {
+    std::string                      name;
+    float                            weight = 1.0f;
+    std::string                      bone;      // applies to this one and those beneath it; "" = all
+    std::vector<AnimationState>      states{1};  // starts with the first
+    std::vector<AnimationTransition> transitions;
+
+    bool simple() const {
+        return name.empty() && weight == 1.0f && bone.empty() && transitions.empty() && states.size() == 1 && states[0].points.empty() &&
+               (states[0].name.empty() || states[0].name == states[0].clip);
+    }
+
+    bool operator==(const AnimationLayer&) const = default;
+};
+
+struct AnimationMark {  // reports an event when a clip reaches a time
+    std::string clip;
+    float       time = 0.0f;  // seconds
+    std::string name;
+
+    bool operator==(const AnimationMark&) const = default;
+};
+
+struct AnimationIk {
+    enum class Kind : int { Reach, Look, Ground, Count };  // hand to target, head towards target, foot onto the ground
+
+    Kind        kind = Kind::Reach;
+    std::string bone;        // the hand, head or foot. Reach and Ground also bend its two parents
+    uint32_t    target = 0;  // EntityId; not for Ground
+    float       weight = 1.0f;
+
+    bool operator==(const AnimationIk&) const = default;
+};
+
+struct MorphWeight {
+    std::string name;
+    float       weight = 0.0f;
+
+    bool operator==(const MorphWeight&) const = default;
+};
+
+// Moves the model of the MeshRenderer; see src/animation. The default plays the first clip of the model.
+struct Animator {
+    std::vector<AnimationParameter> parameters;
+    std::vector<AnimationLayer>     layers{1};
+    std::vector<AnimationMark>      marks;
+    std::vector<AnimationIk>        ik;
+    std::vector<MorphWeight>        morphs;  // replace what the clips say
+
+    // A single clip and nothing else, which files and the Inspector show in a short form.
+    bool simple() const { return parameters.empty() && layers.size() == 1 && layers[0].simple(); }
+
+    bool operator==(const Animator&) const = default;
+};
+
+// Makes an entity follow a bone of its parent, such as a sword a hand. Its transform is then relative to the bone.
+struct BoneAttachment {
+    std::string bone;
+
+    bool operator==(const BoneAttachment&) const = default;
+};
+
 template <typename... C>
 struct ComponentList {
     using Optionals = std::tuple<std::optional<C>...>;
@@ -165,7 +281,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment>;
 
 // Identifies an entity for as long as the program runs: survives undo, redo and play mode, and is never reused.
 using EntityId = uint32_t;
@@ -183,6 +299,13 @@ struct EntityData {
 
     bool operator==(const EntityData&) const = default;
 };
+
+// Calls f(id) for each reference to another entity, which may change it. Not for the parent.
+template <typename F>
+void forEachReference(EntityData& e, F&& f) {
+    if (auto& camera = e.get<GameCamera>(); camera && camera->target) f(camera->target);
+    if (auto& animator = e.get<Animator>()) for (AnimationIk& ik : animator->ik) if (ik.target) f(ik.target);
+}
 
 enum class TextureSlot : int { Color, Normal, MetallicRoughness, Count };
 

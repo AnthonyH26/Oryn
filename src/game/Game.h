@@ -59,7 +59,7 @@ public:
     // Stays where it is in the world. False if it would end up beneath itself.
     bool setParent(const Entity& parent);  // Entity() for none
 
-    // MeshRenderer, Surface, Light, RigidBody, PlayerController or GameCamera. set() adds or replaces it.
+    // MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator or BoneAttachment. set() adds or replaces it.
     template <typename C> std::optional<C> get() const;
     template <typename C> void             set(const C& component);
     template <typename C> void             remove();
@@ -73,6 +73,13 @@ public:
     void      applyImpulse(const glm::vec3& newtonSeconds);  // at once
     void      applyImpulse(const glm::vec3& newtonSeconds, const glm::vec3& point);
 
+    // Of a model with an Animator. A state, or a clip that belongs to no state; false if there is neither.
+    bool        play(const std::string& state, float fadeSeconds = 0.2f, int layer = 0);
+    std::string animation(int layer = 0) const;  // what is playing
+    bool        setParameter(const std::string& name, float value);  // triggers and bools: 0 or 1
+    float       parameter(const std::string& name) const;
+    glm::vec3   bonePosition(const std::string& bone) const;  // in the world; that of the entity if there is no such bone
+
     void destroy();  // with everything beneath it
 
 private:
@@ -85,7 +92,7 @@ private:
 };
 
 struct Event {
-    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Log, Count };
+    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, Log, Count };
 
     Type        type = Type::Log;
     float       time = 0.0f;  // seconds since the start of the game
@@ -94,7 +101,7 @@ struct Event {
     std::string name, otherName;  // of both, which may be gone by now
     glm::vec3   point{0.0f}, normal{0.0f};  // of a collision: where, and the direction from `entity` to `other`
     float       speed = 0.0f;               // of a collision, in m/s
-    std::string text;                       // of a log message
+    std::string text;                       // of a log message; name of an animation event
 };
 const char* eventTypeName(Event::Type type);
 

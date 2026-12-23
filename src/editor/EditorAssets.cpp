@@ -324,6 +324,7 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         ImGui::TextUnformatted(a.name.c_str());
         if (a.state == AssetInfo::State::Failed) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color::kDanger), "%s", a.error.c_str());
         else if (a.state == AssetInfo::State::Ready) ImGui::TextDisabled("%s", details(a).c_str());
+        if (!a.preview.clips.empty()) ImGui::TextDisabled("%s", (std::to_string(a.preview.clips.size()) + (a.preview.clips.size() == 1 ? " animation: " : " animations: ") + a.preview.clips[0] + (a.preview.clips.size() > 1 ? ", ..." : "")).c_str());
         for (const std::string& note : a.preview.notes) ImGui::TextDisabled("Note: %s", note.c_str());
         ImGui::TextDisabled(a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
         ImGui::EndTooltip();

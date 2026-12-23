@@ -100,6 +100,8 @@ template <> constexpr const char* kKey<Light>       = "light";
 template <> constexpr const char* kKey<RigidBody>        = "rigidBody";
 template <> constexpr const char* kKey<PlayerController> = "player";
 template <> constexpr const char* kKey<GameCamera>       = "camera";
+template <> constexpr const char* kKey<Animator>         = "animation";
+template <> constexpr const char* kKey<BoneAttachment>   = "attachment";
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
     if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
@@ -224,6 +226,185 @@ void read(const json& j, GameCamera& c, Context&) {
     SceneJson::read(j, "startTime", c.startTime, 0.0f, 100000.0f);
     SceneJson::read(j, "duration", c.duration, 0.0f, 100000.0f);
     SceneJson::read(j, "blend", c.blend, 0.0f, 1000.0f);
+}
+
+const char* const kParameters[] = {"number", "bool", "trigger"};
+const char* const kIk[]         = {"reach", "look", "ground"};
+const char*       parameterName(int i) { return kParameters[i]; }
+const char*       ikName(int i) { return kIk[i]; }
+
+json toJson(const BoneAttachment& c, const std::filesystem::path&) { return {{"bone", c.bone}}; }
+void read(const json& j, BoneAttachment& c, Context&) { read(j, "bone", c.bone); }
+
+json toJson(const Animator& c, const std::filesystem::path&) {
+    json j = json::object();
+    if (c.simple()) {  // the short form
+        const AnimationState& s = c.layers[0].states[0];
+        j["clip"]               = s.clip;
+        if (s.speed != 1.0f) j["speed"] = s.speed;
+        if (!s.loop) j["loop"] = false;
+    } else {
+        for (const AnimationParameter& p : c.parameters) {
+            json& out = j["parameters"].emplace_back(json{{"name", p.name}, {"kind", kParameters[static_cast<int>(p.kind)]}, {"value", p.value}});
+            if (!p.source.empty()) out["source"] = p.source;
+        }
+        j["layers"] = json::array();
+        for (const AnimationLayer& l : c.layers) {
+            json layer = json::object();
+            if (!l.name.empty()) layer["name"] = l.name;
+            if (l.weight != 1.0f) layer["weight"] = l.weight;
+            if (!l.bone.empty()) layer["bone"] = l.bone;
+            layer["states"] = json::array();
+            for (const AnimationState& s : l.states) {
+                json state = {{"name", s.name}};
+                if (s.points.empty()) state["clip"] = s.clip;
+                if (s.speed != 1.0f) state["speed"] = s.speed;
+                if (!s.loop) state["loop"] = false;
+                if (!s.points.empty()) {
+                    json& blend = state["blend"];
+                    blend["x"]  = s.blendX;
+                    if (!s.blendY.empty()) blend["y"] = s.blendY;
+                    for (const auto& p : s.points) blend["points"].push_back({{"clip", p.clip}, {"at", s.blendY.empty() ? json::array({p.at.x}) : json::array({p.at.x, p.at.y})}});
+                }
+                layer["states"].push_back(std::move(state));
+            }
+            for (const AnimationTransition& t : l.transitions) {
+                json transition = json::object();
+                if (!t.from.empty()) transition["from"] = t.from;
+                transition["to"]   = t.to;
+                transition["fade"] = t.fade;
+                if (t.exit >= 0.0f) transition["exit"] = t.exit;
+                for (const AnimationCondition& w : t.when) {
+                    json condition = {{"parameter", w.parameter}};
+                    if (w.test == AnimationCondition::Test::Above) condition["above"] = w.value;
+                    else if (w.test == AnimationCondition::Test::Below) condition["below"] = w.value;
+                    else condition["is"] = w.value != 0.0f;
+                    transition["when"].push_back(std::move(condition));
+                }
+                layer["transitions"].push_back(std::move(transition));
+            }
+            j["layers"].push_back(std::move(layer));
+        }
+    }
+    for (const AnimationMark& m : c.marks) j["events"].push_back({{"clip", m.clip}, {"time", m.time}, {"name", m.name}});
+    for (const AnimationIk& ik : c.ik) {
+        json& out = j["ik"].emplace_back(json{{"kind", kIk[static_cast<int>(ik.kind)]}, {"bone", ik.bone}});
+        if (ik.target) out["target"] = ik.target;
+        if (ik.weight != 1.0f) out["weight"] = ik.weight;
+    }
+    for (const MorphWeight& m : c.morphs) j["morphs"][m.name] = m.weight;
+    return j;
+}
+
+// Calls f(item) for each object of a list, if it is there; returns whether it was.
+template <typename F>
+bool readList(const json& j, const char* key, F&& f) {
+    const auto it = j.find(key);
+    if (it == j.end()) return false;
+    if (!it->is_array() || it->size() > 1000) throw std::runtime_error(std::string("\"") + key + "\" must be a list of at most 1000 items");
+    for (const json& item : *it) {
+        if (!item.is_object()) throw std::runtime_error(std::string("\"") + key + "\" must contain objects");
+        f(item);
+    }
+    return true;
+}
+
+// Lists that are given replace the old ones.
+void read(const json& j, Animator& c, Context&) {
+    if (j.contains("parameters")) c.parameters.clear();
+    readList(j, "parameters", [&](const json& in) {
+        AnimationParameter p;
+        read(in, "name", p.name);
+        readEnum(in, "kind", p.kind, parameterName);
+        if (const auto v = in.find("value"); v != in.end() && v->is_boolean()) p.value = v->get<bool>() ? 1.0f : 0.0f;
+        else SceneJson::read(in, "value", p.value, -1e9f, 1e9f);
+        read(in, "source", p.source);
+        c.parameters.push_back(std::move(p));
+    });
+    if (j.contains("layers")) c.layers.clear();
+    readList(j, "layers", [&](const json& in) {
+        AnimationLayer l;
+        l.states.clear();
+        read(in, "name", l.name);
+        SceneJson::read(in, "weight", l.weight, 0.0f, 1.0f);
+        read(in, "bone", l.bone);
+        readList(in, "states", [&](const json& from) {
+            AnimationState s;
+            read(from, "name", s.name);
+            read(from, "clip", s.clip);
+            SceneJson::read(from, "speed", s.speed, -100.0f, 100.0f);
+            read(from, "loop", s.loop);
+            if (const auto blend = from.find("blend"); blend != from.end()) {
+                if (!blend->is_object()) throw std::runtime_error("\"blend\" must be an object");
+                read(*blend, "x", s.blendX);
+                read(*blend, "y", s.blendY);
+                readList(*blend, "points", [&](const json& point) {
+                    AnimationState::Point p;
+                    read(point, "clip", p.clip);
+                    std::vector<float> at;
+                    if (const auto a = point.find("at"); a != point.end() && a->is_number()) at = {a->get<float>()};
+                    else read(point, "at", at);
+                    if (at.empty() || at.size() > 2) throw std::runtime_error("\"at\" must have 1 or 2 numbers");
+                    p.at = {at[0], at.size() > 1 ? at[1] : 0.0f};
+                    s.points.push_back(std::move(p));
+                });
+            }
+            l.states.push_back(std::move(s));
+        });
+        readList(in, "transitions", [&](const json& from) {
+            AnimationTransition t;
+            if (const auto f = from.find("from"); f != from.end() && !f->is_null()) read(from, "from", t.from);
+            read(from, "to", t.to);
+            SceneJson::read(from, "fade", t.fade, 0.0f, 60.0f);
+            SceneJson::read(from, "exit", t.exit, -1.0f, 1000.0f);
+            readList(from, "when", [&](const json& w) {
+                AnimationCondition condition;
+                read(w, "parameter", condition.parameter);
+                if (w.contains("above")) condition.test = AnimationCondition::Test::Above, condition.value = w["above"].get<float>();
+                else if (w.contains("below")) condition.test = AnimationCondition::Test::Below, condition.value = w["below"].get<float>();
+                else if (w.contains("is")) condition.value = w["is"].get<bool>() ? 1.0f : 0.0f;
+                t.when.push_back(std::move(condition));
+            });
+            l.transitions.push_back(std::move(t));
+        });
+        if (l.states.empty()) throw std::runtime_error("a layer needs at least one state");
+        c.layers.push_back(std::move(l));
+    });
+    if (c.layers.empty()) c.layers.emplace_back();
+    if (j.contains("clip") || j.contains("speed") || j.contains("loop")) {
+        if (j.contains("layers")) throw std::runtime_error("give either \"clip\", \"speed\" and \"loop\", or \"layers\"");
+        if (!c.simple()) {
+            c.parameters.clear();
+            c.layers.assign(1, {});
+        }
+        AnimationState& s = c.layers[0].states[0];
+        read(j, "clip", s.clip);
+        s.name.clear();
+        SceneJson::read(j, "speed", s.speed, -100.0f, 100.0f);
+        read(j, "loop", s.loop);
+    }
+    if (j.contains("events")) c.marks.clear();
+    readList(j, "events", [&](const json& in) {
+        AnimationMark m;
+        read(in, "clip", m.clip);
+        read(in, "name", m.name);
+        SceneJson::read(in, "time", m.time, 0.0f, 100000.0f);
+        c.marks.push_back(std::move(m));
+    });
+    if (j.contains("ik")) c.ik.clear();
+    readList(j, "ik", [&](const json& in) {
+        AnimationIk ik;
+        readEnum(in, "kind", ik.kind, ikName);
+        read(in, "bone", ik.bone);
+        if (const auto t = in.find("target"); t != in.end() && !t->is_null()) ik.target = t->get<EntityId>();
+        SceneJson::read(in, "weight", ik.weight, 0.0f, 1.0f);
+        c.ik.push_back(std::move(ik));
+    });
+    if (const auto morphs = j.find("morphs"); morphs != j.end()) {
+        if (!morphs->is_object()) throw std::runtime_error("\"morphs\" must be an object of names and weights");
+        c.morphs.clear();
+        for (const auto& [name, weight] : morphs->items()) c.morphs.push_back({name, std::clamp(weight.get<float>(), -10.0f, 10.0f)});
+    }
 }
 
 // Before version 3, lights had no shadows.

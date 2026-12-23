@@ -225,6 +225,12 @@ glm::vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 JPH::RVec3 toJoltPosition(const glm::vec3& v) { return JPH::RVec3(v.x, v.y, v.z); }
 JPH::Quat toJolt(const glm::quat& q) { return {q.x, q.y, q.z, q.w}; }
 
+// Whether the entity moves with a bone.
+bool onBone(const Scene& scene, entt::entity e) {
+    for (; e != entt::null; e = scene.parent(e)) if (scene.has<BoneAttachment>(e)) return true;
+    return false;
+}
+
 bool isTrigger(const Scene& scene, entt::entity e) {
     const RigidBody* body = scene.find<RigidBody>(e);
     return body && body->type == RigidBody::Type::Trigger && !scene.has<PlayerController>(e);
@@ -461,13 +467,13 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         entry        = {id, SIZE_MAX};
         const entt::entity parent  = scene.parent(e);
         const bool         follows = parent != entt::null && moverOf(scene, parent) != entt::null;
-        if (item.trigger && follows) triggers.push_back(e);
+        if (item.trigger && (follows || onBone(scene, e))) triggers.push_back(e);
         if (!dynamic) continue;
         entry.moving = moving.size();
         Body& b      = moving.emplace_back(Body{e, id, previous, pose, player, before != kept.end()});
         b.child      = parent != entt::null;
         b.carried    = follows;
-        if (b.child) b.parent = scene.world(parent);
+        if (b.child) b.parent = scene.frame(e);
         carriedChanged |= follows;
     }
     for (const bool active : {false, true}) {  // together, which is much faster than one by one
@@ -518,7 +524,7 @@ void PhysicsWorld::Impl::clearGaps() {
     for (size_t i = 0; i < moving.size(); ++i) bodies[moving[i].entity].moving = i;
 }
 
-// Moves the trigger areas that are attached to something.
+// Moves the trigger areas that are attached to something that moves.
 void PhysicsWorld::Impl::follow(const Scene& scene) {
     for (const entt::entity e : triggers) {
         const WorldTransform w = scene.world(e);
@@ -659,7 +665,7 @@ void PhysicsWorld::moved(const Scene& scene, entt::entity e) {
         if (it->second.moving == SIZE_MAX) continue;
         Impl::Body& b = w.moving[it->second.moving];
         b.previous = b.current = {now.position, now.rotation};
-        if (b.child) b.parent = scene.world(scene.parent(x));
+        if (b.child) b.parent = scene.frame(x);
     }
 }
 
@@ -757,7 +763,7 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         glm::vec3       position  = glm::mix(b.previous.position, b.current.position, t);
         glm::quat       rotation  = glm::slerp(b.previous.rotation, b.current.rotation, t);
         if (b.child) {
-            const WorldTransform parent = b.carried ? scene.world(scene.parent(b.entity)) : b.parent;
+            const WorldTransform parent = b.carried ? scene.frame(b.entity) : b.parent;
             const WorldTransform local  = parent.toLocal({position, rotation, glm::vec3(1.0f)});
             position = local.position;
             rotation = local.rotation;

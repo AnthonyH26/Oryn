@@ -1,5 +1,6 @@
 #include "editor/Editor.h"
 
+#include "animation/Animation.h"
 #include "core/Window.h"
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
@@ -127,6 +128,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     updateAssets();
     plugins_->update();  // before anything holds on to scene objects
     updatePlay(deltaSeconds);
+    updateAnimation(deltaSeconds);
     updateView();
     drawMenuBar();
     plugins_->drawRibbon();
@@ -141,6 +143,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawPerformance();
     drawInput();
     drawEvents();
+    drawAnimationWindow();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
     handleShortcuts();
@@ -258,6 +261,8 @@ void Editor::drawMenuBar() {
     if (ImGui::BeginMenu("View")) {
         ImGui::MenuItem("Assets", nullptr, &showAssets_);
         ImGui::MenuItem("Performance", nullptr, &showPerformance_);
+        ImGui::MenuItem("Animation", nullptr, &showAnimation_);
+        ImGui::SetItemTooltip("States, transitions, layers and more of the selected object");
         ImGui::MenuItem("Game Events", nullptr, &showEvents_);
         ImGui::SetItemTooltip("Collisions, triggers and messages of the running game");
         ImGui::MenuItem("Input Mapping", nullptr, &showInput_);
@@ -571,6 +576,8 @@ void Editor::drawInspector() {
 
     if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(*scene_.find<MeshRenderer>(e));
     if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
+    if (componentSection<Animator>(e, "Animation")) drawAnimation(e);
+    if (componentSection<BoneAttachment>(e, "Bone")) drawAttachment(e);
     if (componentSection<Light>(e, "Light")) drawLight(*scene_.find<Light>(e));
     if (componentSection<RigidBody>(e, "Physics")) drawPhysics(*scene_.find<RigidBody>(e), scene_.has<PlayerController>(e));
     if (componentSection<PlayerController>(e, "Player")) drawPlayer(*scene_.find<PlayerController>(e));
@@ -654,6 +661,9 @@ void Editor::drawAddComponent(entt::entity e) {
     item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
     item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode");
     item.operator()<GameCamera>("Camera", "Shows the game in play mode: fixed, following, or in first or third person");
+    if (animation::rigOf(scene_.find<MeshRenderer>(e))) item.operator()<Animator>("Animation", "Plays the clips of the model");
+    const entt::entity parent = scene_.parent(e);
+    if (parent != entt::null && animation::rigOf(scene_.find<MeshRenderer>(parent))) item.operator()<BoneAttachment>("Bone", "Follows a bone of the parent, such as a sword a hand");
     ImGui::EndPopup();
 }
 
@@ -1353,7 +1363,9 @@ entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const 
     for (const auto [e, renderer] : scene_.registry().view<const MeshRenderer>().each()) {
         const WorldTransform transform = scene_.world(e);
         const glm::vec3 half    = renderer.modelId >= 0 ? MeshLibrary::get(renderer.modelId).halfExtents : glm::vec3(0.5f);
-        const float     radius  = glm::length(half * transform.scale) * 1.001f;
+        const AnimationPose* pose = scene_.find<AnimationPose>(e);
+        const glm::vec3 size    = glm::abs(transform.scale);
+        const float     radius  = pose && pose->fits(renderer) ? pose->radius * std::max({size.x, size.y, size.z}) : glm::length(half * transform.scale) * 1.001f;
         const glm::vec3 to      = transform.position - ray.origin;
         const float     nearest = glm::dot(to, ray.direction) / length2;
         const glm::vec3 miss    = to - ray.direction * nearest;
@@ -1372,14 +1384,17 @@ entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const 
         const glm::vec3 d   = glm::vec3(inv * glm::vec4(ray.direction, 0.0f));
 
         const MeshData&  mesh = scene_.find<MeshRenderer>(c.entity)->mesh();
+        // In the pose in which it is shown.
+        const AnimationPose* pose = scene_.find<AnimationPose>(c.entity);
+        const auto           posed = pose && pose->fits(*scene_.find<MeshRenderer>(c.entity)) ? animation::positions(*scene_.find<MeshRenderer>(c.entity), *pose) : std::vector<glm::vec3>();
+        auto                 at    = [&](size_t k) { return posed.empty() ? mesh.vertices[mesh.indices[k]].position : posed[mesh.indices[k]]; };
         constexpr size_t kTrianglesPerJob = 16384;
         const size_t     triangles        = mesh.indices.size() / 3;
         std::vector<float> hits((triangles + kTrianglesPerJob - 1) / kTrianglesPerJob, bestT);
         jobs::parallelFor(triangles, kTrianglesPerJob, [&](size_t begin, size_t end) {
             float& nearestHit = hits[begin / kTrianglesPerJob];
             for (size_t k = begin * 3; k < end * 3; k += 3) {
-                const float t = intersectTriangle(o, d, mesh.vertices[mesh.indices[k]].position, mesh.vertices[mesh.indices[k + 1]].position,
-                                                  mesh.vertices[mesh.indices[k + 2]].position);
+                const float t = intersectTriangle(o, d, at(k), at(k + 1), at(k + 2));
                 if (t > 0.0f && t < nearestHit) nearestHit = t;
             }
         });

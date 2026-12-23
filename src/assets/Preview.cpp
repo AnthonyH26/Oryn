@@ -12,7 +12,7 @@
 
 namespace {
 
-constexpr int kCacheVersion = 2;  // increase when thumbnails should look different
+constexpr int kCacheVersion = 3;  // increase when thumbnails should look different
 
 // The image centred in a transparent square.
 Image squareThumbnail(const Image& source) {
@@ -141,6 +141,7 @@ AssetPreview makePreview(const std::string& path) {
     p.textures                = static_cast<int>(model.textures.size());
     p.size                    = model.halfExtents * 2.0f * model.originalSize;
     p.notes                   = model.notes;
+    for (const AnimationClip& c : model.rig.clips) p.clips.push_back(c.name);
     p.sources                 = model.sources;
     p.thumbnail               = renderThumbnail(model);
     return p;
@@ -175,6 +176,7 @@ bool PreviewCache::load(const std::string& path, AssetPreview& preview) const {
         p.textures  = j.at("textures");
         for (int i = 0; i < 3; ++i) p.size[i] = j.at("size").at(size_t(i));
         p.notes     = j.at("notes").get<std::vector<std::string>>();
+        p.clips     = j.at("clips").get<std::vector<std::string>>();
         p.thumbnail = loadImage(entry(path, ".png"));
         if (p.thumbnail.width != kThumbnailSize || p.thumbnail.height != kThumbnailSize) return false;
         preview = std::move(p);
@@ -200,7 +202,7 @@ void PreviewCache::save(const std::string& path, const AssetPreview& p) const {
             std::filesystem::rename(temp, target);
         };
         nlohmann::json j = {{"version", kCacheVersion}, {"path", path},           {"width", p.width},       {"height", p.height},
-                            {"triangles", p.triangles}, {"materials", p.materials}, {"textures", p.textures}, {"notes", p.notes}};
+                            {"triangles", p.triangles}, {"materials", p.materials}, {"textures", p.textures}, {"notes", p.notes}, {"clips", p.clips}};
         j["size"]    = {p.size.x, p.size.y, p.size.z};
         j["sources"] = nlohmann::json::array();
         for (const files::Stamp& s : p.sources) j["sources"].push_back({s.path, s.size, s.modified});

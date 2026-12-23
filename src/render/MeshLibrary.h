@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/Files.h"
+#include "assets/Rig.h"
 #include "render/Material.h"
 #include "render/Mesh.h"
 
@@ -22,6 +23,7 @@ struct Asset {
     std::vector<files::Stamp> sources;            // all files it was made from
     std::vector<std::string>  notes;              // what could not be imported
     int                       version = 1;        // increases when the file is imported again
+    Rig                       rig;                // empty unless it can move
     bool                      loaded  = true;     // false after releaseUnused(): the id stays, the data is gone
 };
 

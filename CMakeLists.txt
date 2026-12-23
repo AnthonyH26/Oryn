@@ -224,6 +224,7 @@ endfunction()
 
 add_library(runtime STATIC
     src/game/Input.cpp
+    src/animation/Animation.cpp
     src/runtime/Runtime.cpp
     src/render/MeshLibrary.cpp
     src/render/TextureLibrary.cpp
@@ -273,6 +274,7 @@ add_executable(VulkanEngine
     src/editor/Editor.cpp
     src/editor/EditorSession.cpp
     src/editor/EditorGame.cpp
+    src/editor/EditorAnimation.cpp
     src/editor/EditorHost.cpp
     src/editor/EditorAssets.cpp
     src/editor/ThumbnailAtlas.cpp
@@ -303,7 +305,8 @@ add_executable(engine_tests
     tests/agent_tests.cpp
     tests/asset_tests.cpp
     tests/compression_tests.cpp
-    tests/game_tests.cpp)
+    tests/game_tests.cpp
+    tests/animation_tests.cpp)
 target_include_directories(engine_tests PRIVATE src)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(engine_tests PRIVATE runtime agent
@@ -312,6 +315,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs hierarchy cameras obj io physics game tools mcp gltf assets compression)
+foreach(suite jobs memory history ecs hierarchy cameras obj io physics game animation tools mcp gltf assets compression)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

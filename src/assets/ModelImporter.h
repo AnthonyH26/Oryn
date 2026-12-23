@@ -2,6 +2,7 @@
 
 #include "assets/Files.h"
 #include "assets/Image.h"
+#include "assets/Rig.h"
 #include "render/Material.h"
 #include "render/Mesh.h"
 
@@ -20,6 +21,7 @@ struct ImportedModel {
     MeshData                     data;  // centred and uniformly scaled so that the longest side is 1
     std::vector<Material>        materials;
     std::vector<ImportedTexture> textures;
+    Rig                          rig;
     glm::vec3                    halfExtents{0.5f};  // of the normalised mesh
     float                        originalSize = 1.0f;
     std::vector<files::Stamp>    sources;  // the file itself first, then the buffers, images and materials it uses

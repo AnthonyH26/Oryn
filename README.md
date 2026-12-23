@@ -61,8 +61,9 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 - **Model import**: glTF 2.0 (`.glb`, `.gltf`; preferred) and `.obj` with `.mtl`, including materials and textures. A file
   becomes one object. Models and textures are referenced by the scene, not copied.
   Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) textures.
-  Not supported: animation, morph targets, WebP textures.
-  Moving models collide as their convex hull; static ones use their exact triangles.
+  Not supported: WebP textures.
+  Moving models collide as their convex hull in the default pose; static ones use their exact triangles.
+- **Animation**: skeletons, moving parts and morph targets of glTF files, with state machines, blending and IK; see [below](#animation).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
   transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, KTX2 with Basis Universal).
@@ -102,6 +103,8 @@ See also [TODO.md](TODO.md).
 | `RigidBody` | `rigidBody` | Shaped like the mesh; without one, an invisible box of the entity's scale |
 | `PlayerController` | `player` | Always moves as a dynamic body |
 | `GameCamera` | `camera` | Shows the game while playing. Looks along the entity's -Z axis |
+| `Animator` | `animation` | Moves a model that has clips |
+| `BoneAttachment` | `attachment` | Follows a bone of the parent |
 
 Scene files and the agent tools use the same JSON: `{"name": "Lantern", "position": [0, 2, 0], "mesh": {"shape": "Sphere"}, "light": {"intensity": 9}}`.
 
@@ -123,6 +126,23 @@ world, and `Scene::setWorld` puts it somewhere. The Inspector shows either, and 
 - **Cameras** can be children, too: a *Fixed* one beneath the player goes along with it.
 - **Order**: `Scene::entities()` lists each entity directly before its children. The renderer works out all world transforms once per
   frame, level by level on all cores (`WorldTransforms`).
+
+## Animation
+
+A model with clips gets an *Animation* component that plays the first one. The Inspector chooses another and previews all of them without
+playing; *View > Animation* shows the rest. `assets/models/robot.glb` is there to try it out (made by `tools/make_robot.mjs`).
+
+- **States** play a clip, or blend several by one or two parameters, such as walking and running by speed.
+- **Transitions** fade from one state to another when their conditions apply, or when the state has ended.
+- **Parameters** are numbers, yes or no, or triggers. They are set by game code, or fill themselves: with the speed of the object, or with an
+  action of the input mapping.
+- **Layers** play on top of each other. One that is limited to a bone lets a character wave while walking.
+- **Events** are reported when a clip reaches a time, for example for footsteps.
+- **IK**: a hand reaches for an object, the head looks at one, or a foot stands on the ground below it (only while playing). Hands and feet need
+  two bones above them. Models are expected to look along +Z, as glTF asks for.
+- **Bones**: a child with a *Bone* component follows that bone, such as a sword a hand. Triggers can do so, too; solid bodies stay behind.
+- **How it works**: `src/animation` works out all poses on all cores. The vertex shader applies them, so characters with the same model are
+  drawn together, and distant ones only cost as much as their simpler mesh. Up to 4 bones for each vertex.
 
 ## Game code
 

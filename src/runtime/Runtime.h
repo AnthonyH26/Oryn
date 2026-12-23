@@ -1,5 +1,6 @@
 #pragma once
 
+#include "animation/Animation.h"
 #include "game/Game.h"
 #include "physics/PhysicsWorld.h"
 #include "scene/CameraDirector.h"
@@ -57,7 +58,7 @@ private:
     void runTimers();
     void emit(oryn::Event event);
     void deliver();
-    void physicsChanged(entt::entity e);
+    void animate(float deltaSeconds);
 
     Scene&                             scene_;
     Camera&                            camera_;

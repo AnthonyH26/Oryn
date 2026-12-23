@@ -99,14 +99,25 @@ WorldTransform Scene::world(entt::entity e) const {
     size_t                       n = 0;
     for (; e != entt::null && n < chain.size(); e = parent(e)) chain[n++] = e;
     WorldTransform w = e == entt::null ? WorldTransform(transform(chain[--n])) : world(e);
-    while (n > 0) w = w * transform(chain[--n]);
+    while (n > 0) {
+        const entt::entity x = chain[--n];
+        if (const BoneSocket* socket = registry_.try_get<BoneSocket>(x)) w = w * socket->at;
+        w = w * transform(x);
+    }
     return w;
+}
+
+WorldTransform Scene::frame(entt::entity e) const {
+    const entt::entity p = parent(e);
+    if (p == entt::null) return {};
+    const BoneSocket* socket = registry_.try_get<BoneSocket>(e);
+    return socket ? world(p) * socket->at : world(p);
 }
 
 void Scene::setWorld(entt::entity e, const WorldTransform& world) {
     const entt::entity p = parent(e);
     Transform&         t = transform(e);
-    t       = (p == entt::null ? world : this->world(p).toLocal(world)).asTransform();
+    t       = (p == entt::null ? world : frame(e).toLocal(world)).asTransform();
     t.scale = glm::max(t.scale, glm::vec3(p == entt::null ? kMinScale : kMinChildScale));
 }
 
@@ -129,6 +140,7 @@ bool Scene::setParent(entt::entity e, entt::entity parent, entt::entity before, 
     if (target > last) std::rotate(first, last, target);
     else if (target < first) std::rotate(target, first, last);
     registry_.get<Identity>(e).parent = parent;
+    if (moves) registry_.remove<BoneAttachment, BoneSocket>(e);
     if (moves && keepWorld) setWorld(e, was);
     ++structure_;
     return true;
@@ -206,6 +218,7 @@ entt::entity Scene::addModel(int modelId, const glm::vec3& position) {
     d.get<MeshRenderer>()   = MeshRenderer{PrimitiveType::Cube, asset.path, modelId};
     d.get<Surface>()        = defaultSurface(&*d.get<MeshRenderer>());
     d.get<RigidBody>().emplace();
+    if (!asset.rig.clips.empty()) d.get<Animator>().emplace();
     // Library meshes are normalised to unit size; restore the authored size when it is sensible.
     const float size     = asset.originalSize >= 0.1f && asset.originalSize <= 20.0f ? asset.originalSize : 1.0f;
     d.transform.scale    = glm::vec3(size);
@@ -244,13 +257,10 @@ entt::entity Scene::duplicate(entt::entity e) {
         copy.name        = names[i];
         // References within the copy lead to the copies.
         if (const auto it = fresh.find(copy.parent); it != fresh.end()) copy.parent = it->second;
-        if (auto& camera = copy.get<GameCamera>()) {
-            if (const auto it = fresh.find(camera->target); it != fresh.end()) camera->target = it->second;
-        }
+        forEachReference(copy, [&](EntityId& id) { if (const auto it = fresh.find(id); it != fresh.end()) id = it->second; });
         if (i == 0) {  // beside the original
-            const entt::entity   p     = parent(e);
-            const WorldTransform frame = p == entt::null ? WorldTransform() : world(p);
-            copy.transform.position += glm::conjugate(frame.rotation) * glm::vec3(1.0f, 0.0f, 0.0f) / frame.scale;
+            const WorldTransform base = frame(e);
+            copy.transform.position += glm::conjugate(base.rotation) * glm::vec3(1.0f, 0.0f, 0.0f) / base.scale;
         }
         made.push_back(create(std::move(copy)));
     }
@@ -335,10 +345,10 @@ void Scene::load(SceneState state) {
     std::vector<std::vector<size_t>> children(in.size());
     std::vector<size_t>              roots;
     for (size_t i = 0; i < in.size(); ++i) {
-        if (auto& camera = in[i].get<GameCamera>(); camera && camera->target) {
-            const auto it  = fresh.find(camera->target);
-            camera->target = it == fresh.end() ? 0 : it->second;
-        }
+        forEachReference(in[i], [&](EntityId& id) {
+            const auto it = fresh.find(id);
+            id            = it == fresh.end() ? 0 : it->second;
+        });
         const auto it = in[i].parent ? indexOfId.find(in[i].parent) : indexOfId.end();
         if (it == indexOfId.end()) {
             in[i].parent = 0;

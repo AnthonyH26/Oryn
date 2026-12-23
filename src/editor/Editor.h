@@ -67,6 +67,10 @@ private:
     void drawLight(Light& light);
     void drawPhysics(RigidBody& body, bool player);
     void drawPlayer(PlayerController& player);
+    void drawAnimation(entt::entity e);
+    void drawAttachment(entt::entity e);
+    void drawAnimationWindow();  // everything about the animation of the selected entity
+    void updateAnimation(float deltaSeconds);  // while not playing
     void drawCamera(entt::entity e);
     void drawAddLightMenu();
     void drawAddCameraMenu();
@@ -202,6 +206,12 @@ private:
     bool                          showInput_ = false, showEvents_ = false, showCollisions_ = true;
     int                           listening_ = -1;  // action that gets the next key that is pressed
     std::string                   newAction_;
+    bool                          showAnimation_ = false;
+    EntityId                      previewed_ = 0;  // whose animation is shown without playing
+    std::string                   previewName_;
+    float                         previewPhase_ = 0.0f;
+    bool                          previewRuns_  = true;
+    size_t                        animationLayer_ = 0;  // shown in the window
     EntityId                      lookThrough_ = 0;  // while not playing
     Camera                        ownCamera_;        // to return to from lookThrough_
 

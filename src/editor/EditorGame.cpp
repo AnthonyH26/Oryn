@@ -145,6 +145,7 @@ void Editor::drawEvents() {
                     case T::TriggerEnter: text = b + " enters " + a; break;
                     case T::TriggerExit: text = b + " leaves the area of " + a; break;
                     case T::Created: text = a + " was created"; break;
+                    case T::Animation: text = a + ": " + e.text; break;
                     case T::Destroyed: text = a + " was destroyed"; break;
                     default: text = e.text;
                 }

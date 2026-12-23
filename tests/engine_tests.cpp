@@ -29,6 +29,7 @@
 int failures = 0;
 
 void testGame();  // game_tests.cpp
+void testAnimation();
 void testTools();  // agent_tests.cpp
 void testMcp();
 void testGltf();
@@ -707,6 +708,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "io") testIo();
         if (only.empty() || only == "physics") testPhysics();
         if (only.empty() || only == "game") testGame();
+        if (only.empty() || only == "animation") testAnimation();
         if (only.empty() || only == "tools") testTools();
         if (only.empty() || only == "mcp") testMcp();
         if (only.empty() || only == "gltf") testGltf();

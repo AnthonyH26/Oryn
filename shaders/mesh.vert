@@ -20,11 +20,14 @@ layout(location = 6) flat out uint vInstance;
 void main() {
     uint i     = instanceIndex();
     vInstance  = i;
-    vWorldPos  = worldPosition(i, inPosition);
-    vNormal    = rotate(instances[i].rotation, inNormal / instances[i].scale);
+    vec3 position = inPosition, normal = inNormal;
+    vec4 tangent  = inTangent;
+    applyPose(i, position, normal, tangent);
+    vWorldPos  = worldPosition(i, position);
+    vNormal    = rotate(instances[i].rotation, normal / instances[i].scale);
     vObjectPos = inPosition;
     vUv        = inUv * instances[i].extra.x;
-    vTangent   = vec4(rotate(instances[i].rotation, inTangent.xyz * instances[i].scale), inTangent.w);
+    vTangent   = vec4(rotate(instances[i].rotation, tangent.xyz * instances[i].scale), tangent.w);
     vColor     = inColor;
     gl_Position = frame.viewProj * vec4(vWorldPos, 1.0);
 }
