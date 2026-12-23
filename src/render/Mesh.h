@@ -22,10 +22,22 @@ struct MeshPart {
     int      material   = 0;
 };
 
+// A simpler version of a mesh.
+struct MeshLod {
+    uint32_t              firstIndex = 0;  // into MeshData::lodIndices, for all parts together
+    uint32_t              indexCount = 0;
+    std::vector<MeshPart> parts;   // same order as MeshData::parts; one if that is empty
+    std::vector<float>    errors;  // how far each part is off, in the units of the mesh
+};
+constexpr int kMaxLods = 4;  // including the original
+
 struct MeshData {
     std::vector<Vertex>   vertices;
     std::vector<uint32_t> indices;
     std::vector<MeshPart> parts;  // of imported models; empty means one part
+
+    std::vector<uint32_t> lodIndices;  // from buildLods()
+    std::vector<MeshLod>  lods;        // from fine to coarse, without the original
 };
 
 enum class PrimitiveType : int { Cube, Sphere, Cylinder, Cone, Plane, Torus, Count };

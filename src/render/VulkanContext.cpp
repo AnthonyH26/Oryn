@@ -55,9 +55,11 @@ VulkanContext::VulkanContext(Window& window) {
     VK_CHECK(glfwCreateWindowSurface(instance, window.handle(), nullptr, &surface));
     pickPhysicalDevice();
     createDevice();
+    createAllocator();
 }
 
 VulkanContext::~VulkanContext() {
+    destroyAllocator();
     if (device) vkDestroyDevice(device, nullptr);
     if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
     if (debugMessenger_) vkDestroyDebugUtilsMessengerEXT(instance, debugMessenger_, nullptr);
@@ -129,10 +131,16 @@ void VulkanContext::pickPhysicalDevice() {
         if (!deviceExtensionAvailable(pd, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
 
         VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        f13.pNext = &f12;
         VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         f2.pNext = &f13;
         vkGetPhysicalDeviceFeatures2(pd, &f2);
         if (!f13.dynamicRendering || !f13.synchronization2) continue;
+        // For letting the GPU decide what to draw, and for reaching all textures from one shader.
+        if (!f2.features.multiDrawIndirect || !f2.features.drawIndirectFirstInstance) continue;
+        if (!f12.descriptorIndexing || !f12.runtimeDescriptorArray || !f12.shaderSampledImageArrayNonUniformIndexing || !f12.descriptorBindingPartiallyBound ||
+            !f12.descriptorBindingSampledImageUpdateAfterBind || !f12.descriptorBindingUpdateUnusedWhilePending) continue;
 
         uint32_t qfCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(pd, &qfCount, nullptr);
@@ -162,7 +170,7 @@ void VulkanContext::pickPhysicalDevice() {
     }
 
     if (!physicalDevice) {
-        throw std::runtime_error("No GPU supports Vulkan 1.3 with dynamic rendering, synchronization2 and presentation");
+        throw std::runtime_error("No GPU supports Vulkan 1.3 with dynamic rendering, synchronization2, indirect drawing, descriptor indexing and presentation");
     }
 
     VkPhysicalDeviceProperties props;
@@ -198,8 +206,18 @@ void VulkanContext::createDevice() {
     f13.dynamicRendering = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
     f13.shaderDemoteToHelperInvocation = VK_TRUE;  // "discard"; always supported by Vulkan 1.3
+    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    f12.descriptorIndexing                            = VK_TRUE;
+    f12.runtimeDescriptorArray                        = VK_TRUE;
+    f12.shaderSampledImageArrayNonUniformIndexing     = VK_TRUE;
+    f12.descriptorBindingPartiallyBound               = VK_TRUE;
+    f12.descriptorBindingSampledImageUpdateAfterBind  = VK_TRUE;
+    f12.descriptorBindingUpdateUnusedWhilePending     = VK_TRUE;
+    f13.pNext = &f12;
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext                     = &f13;
+    f2.features.multiDrawIndirect         = VK_TRUE;
+    f2.features.drawIndirectFirstInstance = VK_TRUE;
     f2.features.fillModeNonSolid  = wireframeSupported ? VK_TRUE : VK_FALSE;
     f2.features.samplerAnisotropy = maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
 
@@ -215,15 +233,4 @@ void VulkanContext::createDevice() {
     VK_CHECK(vkCreateDevice(physicalDevice, &createInfo, nullptr, &device));
     volkLoadDevice(device);
     vkGetDeviceQueue(device, queueFamily, 0, &queue);
-}
-
-uint32_t VulkanContext::findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags properties) const {
-    VkPhysicalDeviceMemoryProperties mem;
-    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &mem);
-    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
-        if ((typeBits & (1u << i)) && (mem.memoryTypes[i].propertyFlags & properties) == properties) {
-            return i;
-        }
-    }
-    throw std::runtime_error("No suitable GPU memory type found");
 }

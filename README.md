@@ -6,7 +6,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer and Basis Universal are downloaded by CMake.
+meshoptimizer, Basis Universal and the Vulkan Memory Allocator are downloaded by CMake.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -50,8 +50,8 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 - **Cameras**: *Fixed*, *Follow*, *First person* or *Third person*. Add one with *Camera* in the Hierarchy, and *Look through* it in the
   Inspector. In first and third person, click into the game to look around with the mouse; Esc frees it. See [below](#cameras-and-cutscenes).
 - **Lighting**: sun with soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
-  Up to 32 lights in view, of which those with shadows share 16 shadow maps (a point light takes 6, the others 1); lights beyond
-  that shine without shadows.
+  Up to 4,096 lights in view (32 of them directional). Those with shadows share 32 shadow maps (a point light takes 6, the others 1),
+  which go to the lights that look largest; lights beyond that shine without shadows.
 - **Model import**: glTF 2.0 (`.glb`, `.gltf`; preferred) and `.obj` with `.mtl`, including materials and textures. A file
   becomes one object. Models and textures are referenced by the scene, not copied.
   Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) textures.
@@ -64,6 +64,25 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 - **Assets panel**: finds all models and textures in the asset folder (`assets/`, change it with *Folder...*) and its
   subfolders, with thumbnails. Changes on disk show up within seconds, also in the scene. Thumbnails and details are
   cached in `editor_cache/`, which can be deleted at any time; models themselves are read again at each start.
+
+## Performance
+
+*View > Performance*, or the agent tool `get_performance`, shows where the time and memory go. Use a Release build to judge speed.
+
+- **The GPU decides what to draw.** The CPU writes one 144-byte record per object, on all cores. A compute shader checks each against
+  the view and every shadow map, and objects with the same mesh are drawn with one indirect draw. All meshes share one vertex
+  and one index buffer in GPU memory, and all textures one descriptor array.
+- **Levels of detail** are made when a model is imported (up to three simpler versions, by meshoptimizer), and used where the
+  difference is below one pixel.
+- **Lights** are sorted into 16 x 9 x 24 cells of the view, so a pixel only computes those that reach it. A shadow map is drawn again only if
+  something in it has changed.
+- **All CPU cores** (`src/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews
+  (half of them) and physics. Use `jobs::parallelFor` for new work on many items.
+- **Memory**: undo steps share all entities that did not change. Opening another scene frees the models and textures that it does not use.
+  Only 256 thumbnails are kept in RAM. GPU memory that is still allocated when the engine closes is reported as a leak.
+
+Not there yet: skipping objects hidden behind others (occlusion culling), streaming parts of a world or of a texture, and compressed
+textures in GPU memory. Transparent objects are sorted and drawn one by one. When physics cannot keep up, the game runs in slow motion.
 
 ## Entities and components
 
@@ -112,7 +131,7 @@ Agents then work in the same live scene as you: every change they make is visibl
 
 | Tools | |
 |---|---|
-| `get_scene`, `screenshot`, `list_assets`, `preview_asset` | Look at the scene and the assets. The only ones available in *Read-only* mode |
+| `get_scene`, `screenshot`, `list_assets`, `preview_asset`, `get_performance` | Look at the scene, the assets and the speed. `get_scene` returns 500 entities at a time. The only ones available in *Read-only* mode |
 | `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches |
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
@@ -127,7 +146,7 @@ To add a plugin, derive from `Plugin` (`src/plugins/Plugin.h`) and register it i
 
 ## Tests
 
-Headless tests cover undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, the agent tools and the MCP server:
+Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -139,17 +158,20 @@ ctest --test-dir build -C Debug -j4
 | Path | Purpose |
 |---|---|
 | `src/core/Window.*` | GLFW window, resize/minimize handling |
+| `src/core/Jobs.*` | One thread per core for work that can be split up |
 | `src/render/VulkanContext.*` | Instance, validation, surface, GPU selection, device/queue, MSAA level |
+| `src/render/GpuMemory.cpp` | Buffers and images in GPU memory, leak report |
+| `src/render/GpuScene.*` | All meshes and textures on the GPU, following the libraries below |
 | `src/render/Swapchain.*` | Swapchain, MSAA colour + depth targets, recreation on resize |
 | `src/render/Mesh.*` | Procedural primitives and grid |
-| `src/assets/` | glTF / OBJ / image import, decompression, previews and their cache, `AssetDatabase` (watches the asset folder) |
-| `src/render/MeshLibrary.*`, `TextureLibrary.*` | Models and textures in use, loaded once each |
+| `src/assets/` | glTF / OBJ / image import, decompression, levels of detail, previews and their cache, `AssetDatabase` (watches the asset folder) |
+| `src/render/MeshLibrary.*`, `TextureLibrary.*` | Models and textures in use, loaded once each, freed when no longer needed |
 | `src/render/GpuTextures.*` | Texture upload, mipmaps |
-| `src/render/Renderer.*` | Pipelines (solid, transparent, outline, lines, shadow maps), frustum culling, per-frame UBO, draws scene + UI |
+| `src/render/Renderer.*` | Pipelines, instances, lights and shadow maps of each frame, indirect draws, UI, statistics |
 | `src/scene/Components.*` | The components, and `EntityData`, an entity as a plain value |
 | `src/scene/Scene.*`, `Camera.*` | Registry, entity order, environment, orbit camera, picking rays |
 | `src/scene/CameraDirector.*` | Which camera shows the game, and how it moves |
-| `src/scene/SceneIO.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
+| `src/scene/SceneIO.*`, `Snapshot.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
 | `src/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
 | `src/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |
 | `src/editor/EditorSession.cpp` | Scene file handling, play mode |
@@ -157,4 +179,5 @@ ctest --test-dir build -C Debug -j4
 | `src/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
 | `src/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
 | `src/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |
+| `shaders/cull.comp`, `lights.comp` | Which objects are visible, which lights reach which cell |
 | `shaders/mesh.vert/.frag` | Lit / rainbow-gradient / unlit shading, normal maps |

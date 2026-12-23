@@ -26,8 +26,12 @@ void lookFrom(const Transform& t, float& yaw, float& pitch) {
 }
 
 entt::entity firstPlayer(const Scene& scene) {
-    for (const entt::entity e : scene.entities()) if (scene.has<PlayerController>(e)) return e;
-    return entt::null;
+    // The lowest id is the oldest one.
+    entt::entity first = entt::null;
+    for (const entt::entity e : scene.registry().view<const PlayerController>()) {
+        if (first == entt::null || scene.id(e) < scene.id(first)) first = e;
+    }
+    return first;
 }
 
 // The entity a camera follows or looks at. Only fixed cameras can do without.
@@ -98,9 +102,12 @@ EntityId CameraDirector::scheduled(const Scene& scene) const {
     constexpr float   kTolerance = 1e-4f;  // time is a sum of many small steps
     const GameCamera* best       = nullptr;
     EntityId          bestId     = 0;
-    for (const entt::entity e : scene.entities()) {
+    std::vector<entt::entity> cameras;  // in the order they were made
+    for (const entt::entity e : scene.registry().view<const GameCamera>()) cameras.push_back(e);
+    std::sort(cameras.begin(), cameras.end(), [&](entt::entity a, entt::entity b) { return scene.id(a) < scene.id(b); });
+    for (const entt::entity e : cameras) {
         const GameCamera* c = scene.find<GameCamera>(e);
-        if (!c || !c->automatic || c->startTime > time_ + kTolerance) continue;
+        if (!c->automatic || c->startTime > time_ + kTolerance) continue;
         if (c->duration > 0.0f && time_ + kTolerance >= c->startTime + c->duration) continue;
         if (best && (c->startTime < best->startTime || (c->startTime == best->startTime && (best->duration > 0.0f || c->duration <= 0.0f)))) continue;
         best   = c;

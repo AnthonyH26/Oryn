@@ -68,6 +68,8 @@ private:
     void drawToolbar();
     void drawViewportOverlay();
     void drawStatusBar(float deltaSeconds);
+    void updatePerformance(float deltaSeconds);
+    void drawPerformance();
     void drawGizmo();
     void handleShortcuts();
     void handleViewportInput();
@@ -109,6 +111,7 @@ private:
     entt::entity viewedCamera() const override;
     void         viewCamera(entt::entity camera, float blendSeconds) override;
     void        capture(bool fullWindow, CaptureCallback done) override;
+    PerformanceStats performance() const override { return perf_; }
     void        notify(const std::string& message, bool isError) override;
 
     // Scene files and history.
@@ -161,10 +164,14 @@ private:
     float   snapAngle_   = 15.0f;
     float   snapScale_   = 0.25f;
 
-    float smoothedMs_ = 16.0f;
+    float         smoothedMs_ = 16.0f;
+    float         statsSeconds_ = 0.0f;  // time and frames since perf_ was updated
+    int           statsFrames_  = 0;
+    PerformanceStats perf_;
+    bool          showPerformance_ = false;
 
     History     history_;
-    SceneState  savedState_;
+    SceneSnapshot savedState_;
     std::string scenePath_;  // empty until first saved
     std::string title_;
     FileAction  pendingAction_  = FileAction::None;
@@ -176,7 +183,7 @@ private:
 
     std::unique_ptr<PhysicsWorld> physics_;  // exists only while playing
     bool                          paused_ = false;
-    SceneState                    playBackup_;
+    SceneSnapshot                 playBackup_;
     EntityId                      playSelected_ = 0;
     Camera                        playCamera_;
     CameraDirector                director_;
@@ -192,6 +199,7 @@ private:
     int                             assetFilter_ = 0;  // all, models, textures
     bool                            showAssets_  = true;
 
+    int  rowWithMenu_ = -1;  // of the hierarchy
     bool showDemo_   = false;
     bool layoutInit_ = false;
 

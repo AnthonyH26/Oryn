@@ -6,6 +6,8 @@
 #include "physics/PhysicsWorld.h"
 #include "plugins/PluginManager.h"
 #include "render/Mesh.h"
+#include "core/Jobs.h"
+#include "core/ProcessMemory.h"
 #include "render/MeshLibrary.h"
 #include "render/Renderer.h"
 #include "render/VulkanContext.h"
@@ -122,6 +124,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     ImGui::NewFrame();
     ImGuizmo::BeginFrame();  // creates the gizmo's background window first, so panels draw over it
 
+    updatePerformance(deltaSeconds);
     updateAssets();
     plugins_->update();  // before anything holds on to scene objects
     updatePlay(deltaSeconds);
@@ -136,6 +139,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawAssets();
     drawToolbar();
     drawUnsavedPrompt();
+    drawPerformance();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
     handleShortcuts();
@@ -143,7 +147,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawGizmo();            // before picking so ImGuizmo::IsOver() is current
     handleViewportInput();
     handleDrops();
-    thumbnails_->endFrame(assets_->assets());
+    thumbnails_->endFrame(*assets_);
 
     // Anything that changed becomes an undo step as soon as the edit is finished.
     if (!playing() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing()) history_.commit(scene_);
@@ -252,6 +256,7 @@ void Editor::drawMenuBar() {
     }
     if (ImGui::BeginMenu("View")) {
         ImGui::MenuItem("Assets", nullptr, &showAssets_);
+        ImGui::MenuItem("Performance", nullptr, &showPerformance_);
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();
@@ -308,13 +313,20 @@ void Editor::drawHierarchy() {
             ui::emptyState(ui::Icon::Cube, "Empty scene", "Add something above to get started.");
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, ui::px(2)));
-        for (const entt::entity e : scene_.entities()) {
+        // Only the rows that can be seen, and the one with an open menu.
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(scene_.entities().size()));
+        if (rowWithMenu_ >= 0 && rowWithMenu_ < clipper.ItemsCount) clipper.IncludeItemByIndex(rowWithMenu_);
+        rowWithMenu_ = -1;
+        while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+            const entt::entity e = scene_.entities()[static_cast<size_t>(row)];
             ImGui::PushID(static_cast<int>(scene_.id(e)));
             drawEntityRow(e);
             // Style vars would otherwise leak into the context menu.
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ui::px(8), ui::px(7)));
             if (ImGui::BeginPopupContextItem("##context")) {
                 scene_.selected = e;
+                rowWithMenu_    = row;
                 if (ImGui::MenuItem("Focus", "F")) focusSelected();
                 if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !playing())) pendingDuplicate = e;
                 if (ImGui::MenuItem("Delete", "Del", false, !playing())) pendingDelete = e;
@@ -590,9 +602,7 @@ void Editor::drawAddCameraMenu() {
 // Shows through which camera the scene is seen, and lets the user choose while playing.
 void Editor::drawCameraBar() {
     const entt::entity viewed = viewedCamera();
-    bool               any    = false;
-    for (const entt::entity e : scene_.entities()) any |= scene_.has<GameCamera>(e);
-    if (!any || mouseCaptured_ || viewportSize_.x < ui::px(240)) return;
+    if (scene_.registry().view<const GameCamera>().empty() || mouseCaptured_ || viewportSize_.x < ui::px(240)) return;
     ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + viewportSize_.x * 0.5f, viewportPos_.y + ui::px(10)), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::px(8), ui::px(5)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
@@ -816,6 +826,65 @@ void Editor::drawToolbar() {
             ImGui::DragFloat("##snap", value, 0.05f, 0.01f, 90.0f, gizmoOp_ == GizmoOp::Rotate ? "%.2f°" : "%.2f");
             ImGui::PopStyleVar();
             ImGui::SetItemTooltip("Snap increment");
+        }
+    }
+    ImGui::End();
+}
+
+void Editor::updatePerformance(float deltaSeconds) {
+    statsSeconds_ += deltaSeconds;
+    ++statsFrames_;
+    if (statsSeconds_ < 0.5f && perf_.threads) return;
+    perf_.frameMs       = statsSeconds_ * 1000.0f / static_cast<float>(statsFrames_);
+    perf_.fps           = 1000.0f / std::max(perf_.frameMs, 0.001f);
+    perf_.render        = renderer_.stats();
+    perf_.processMemory = processMemory();
+    perf_.threads       = jobs::threads();
+    statsSeconds_       = 0.0f;
+    statsFrames_        = 0;
+}
+
+void Editor::drawPerformance() {
+    if (!showPerformance_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(12), viewportPos_.y + ui::px(56)), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Performance", &showPerformance_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        const RenderStats& r = perf_.render;
+        auto grouped = [](uint64_t n) {
+            std::string s = std::to_string(n);
+            for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<size_t>(i), ",");
+            return s;
+        };
+        auto row = [](const char* label, const std::string& value, const char* tip) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", label);
+            ImGui::SetItemTooltip("%s", tip);
+            ImGui::TableNextColumn();
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(value.c_str()).x, 0.0f));
+            ImGui::TextUnformatted(value.c_str());
+        };
+        auto number = [](const char* format, double v) {
+            char text[48];
+            std::snprintf(text, sizeof(text), format, v);
+            return std::string(text);
+        };
+        if (ImGui::BeginTable("##stats", 2, ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("", 0, ui::px(130));
+            ImGui::TableSetupColumn("", 0, ui::px(130));
+            row("Frame", number("%.2f ms", static_cast<double>(perf_.frameMs)), "Time between two pictures; never shorter than the screen needs");
+            row("CPU drawing", number("%.2f ms", static_cast<double>(r.cpuMs)), "Preparing the picture on the processor");
+            row("GPU", number("%.2f ms", static_cast<double>(r.gpuMs)), "Everything that the graphics card does");
+            row("GPU culling", number("%.2f ms", static_cast<double>(r.gpuCullMs)), "Finding out what is visible, and which lights matter where");
+            row("GPU shadows", number("%.2f ms", static_cast<double>(r.gpuShadowMs)), "Only shadow maps in which something has changed");
+            row("Objects drawn", grouped(r.drawn) + " / " + grouped(r.objects), "In the picture / in the scene. Each material of a model counts");
+            row("Triangles", grouped(r.triangles), "In the picture, without shadows");
+            row("Draw calls", grouped(r.drawCalls), "Objects with the same mesh are drawn together");
+            row("Lights", grouped(r.lights), "That reach into the picture");
+            row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
+            row("GPU memory", number("%.0f MB", static_cast<double>(r.gpuMemoryUsed) / 1048576.0), "Used by meshes, textures and buffers");
+            row("RAM", number("%.0f MB", static_cast<double>(perf_.processMemory) / 1048576.0), "Allocated by the engine");
+            row("CPU threads", std::to_string(perf_.threads), "That share large tasks");
+            ImGui::EndTable();
         }
     }
     ImGui::End();
@@ -1076,21 +1145,49 @@ entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const 
     const Ray      ray   = camera_.screenRay(mousePos, {io.DisplaySize.x, io.DisplaySize.y});
     entt::entity   best  = entt::null;
     float          bestT = std::numeric_limits<float>::max();
+    // Which objects the ray may hit at all, nearest first.
+    struct Candidate {
+        entt::entity entity;
+        float        from;  // the ray enters its bounding sphere here
+    };
+    std::vector<Candidate> candidates;
+    const float            length2 = glm::dot(ray.direction, ray.direction);
     for (const auto [e, transform, renderer] : scene_.registry().view<const Transform, const MeshRenderer>().each()) {
+        const glm::vec3 half    = renderer.modelId >= 0 ? MeshLibrary::get(renderer.modelId).halfExtents : glm::vec3(0.5f);
+        const float     radius  = glm::length(half * transform.scale) * 1.001f;
+        const glm::vec3 to      = transform.position - ray.origin;
+        const float     nearest = glm::dot(to, ray.direction) / length2;
+        const glm::vec3 miss    = to - ray.direction * nearest;
+        const float     inside  = radius * radius - glm::dot(miss, miss);
+        if (inside < 0.0f) continue;
+        const float reach = std::sqrt(inside / length2);
+        if (nearest + reach > 0.0f) candidates.push_back({e, nearest - reach});
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& x, const Candidate& y) { return x.from < y.from; });
+
+    for (const Candidate& c : candidates) {
+        if (c.from > bestT) break;
         // Test in object space: the ray parameter t is preserved by the (affine) inverse transform.
-        const glm::mat4 inv = glm::inverse(transform.matrix());
+        const glm::mat4 inv = glm::inverse(scene_.transform(c.entity).matrix());
         const glm::vec3 o   = glm::vec3(inv * glm::vec4(ray.origin, 1.0f));
         const glm::vec3 d   = glm::vec3(inv * glm::vec4(ray.direction, 0.0f));
 
-        const MeshData& mesh = renderer.mesh();
-        for (size_t k = 0; k + 2 < mesh.indices.size(); k += 3) {
-            float t = intersectTriangle(o, d, mesh.vertices[mesh.indices[k]].position,
-                                        mesh.vertices[mesh.indices[k + 1]].position,
-                                        mesh.vertices[mesh.indices[k + 2]].position);
-            if (t > 0.0f && t < bestT) {
-                bestT = t;
-                best  = e;
+        const MeshData&  mesh = scene_.find<MeshRenderer>(c.entity)->mesh();
+        constexpr size_t kTrianglesPerJob = 16384;
+        const size_t     triangles        = mesh.indices.size() / 3;
+        std::vector<float> hits((triangles + kTrianglesPerJob - 1) / kTrianglesPerJob, bestT);
+        jobs::parallelFor(triangles, kTrianglesPerJob, [&](size_t begin, size_t end) {
+            float& nearestHit = hits[begin / kTrianglesPerJob];
+            for (size_t k = begin * 3; k < end * 3; k += 3) {
+                const float t = intersectTriangle(o, d, mesh.vertices[mesh.indices[k]].position, mesh.vertices[mesh.indices[k + 1]].position,
+                                                  mesh.vertices[mesh.indices[k + 2]].position);
+                if (t > 0.0f && t < nearestHit) nearestHit = t;
             }
+        });
+        for (const float t : hits) {
+            if (t >= bestT) continue;
+            bestT = t;
+            best  = c.entity;
         }
     }
     if (distance) *distance = bestT;

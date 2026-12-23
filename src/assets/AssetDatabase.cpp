@@ -1,6 +1,7 @@
 #include "assets/AssetDatabase.h"
 
 #include "assets/ModelImporter.h"
+#include "core/Jobs.h"
 
 #include <algorithm>
 #include <chrono>
@@ -16,6 +17,7 @@ namespace {
 constexpr auto   kScanInterval = std::chrono::milliseconds(1500);
 constexpr size_t kMaxFiles     = 20000;
 constexpr int    kMaxDepth     = 16;
+constexpr size_t kKeptThumbnails = 256;  // in memory, 100 KB each
 
 struct Finished {
     std::string  path;
@@ -48,9 +50,9 @@ struct AssetDatabase::Shared {
 };
 
 AssetDatabase::AssetDatabase(const std::string& folder, const std::string& cacheFolder)
-    : folder_(files::normalized(folder)), shared_(std::make_unique<Shared>()) {
+    : folder_(files::normalized(folder)), shared_(std::make_unique<Shared>()), cacheFolder_(files::normalized(cacheFolder)) {
     shared_->folder      = folder_;
-    shared_->cacheFolder = files::normalized(cacheFolder);
+    shared_->cacheFolder = cacheFolder_;
     shared_->thread      = std::thread([s = shared_.get()] { work(*s); });
 }
 
@@ -66,6 +68,7 @@ AssetDatabase::~AssetDatabase() {
 void AssetDatabase::setFolder(const std::string& folder) {
     folder_ = files::normalized(folder);
     assets_.clear();
+    thumbnails_.clear();
     scanned_ = truncated_ = false;
     {
         std::lock_guard lock(shared_->mutex);
@@ -83,6 +86,18 @@ const AssetInfo* AssetDatabase::find(const std::string& pathOrName) const {
     const std::string full = files::normalized(pathOrName);
     for (const AssetInfo& a : assets_) if (a.path == full) return &a;
     return nullptr;
+}
+
+Image AssetDatabase::thumbnail(const AssetInfo& asset) const {
+    if (asset.state != AssetInfo::State::Ready) return {};
+    if (const auto it = thumbnails_.find(asset.path); it != thumbnails_.end()) return it->second;
+    AssetPreview preview;
+    try {
+        if (!PreviewCache(cacheFolder_).load(asset.path, preview)) preview = makePreview(asset.path);
+    } catch (const std::exception&) {
+        return {};  // the file was just deleted or changed; a new preview follows
+    }
+    return std::move(preview.thumbnail);
 }
 
 int AssetDatabase::pending() const {
@@ -127,6 +142,9 @@ std::vector<std::string> AssetDatabase::update() {
         it->error   = f.error;
         it->preview = std::move(f.preview);
         ++it->revision;
+        thumbnails_.erase(f.path);
+        if (thumbnails_.size() < kKeptThumbnails) thumbnails_[f.path] = std::move(it->preview.thumbnail);
+        it->preview.thumbnail = {};
     }
     return changedFiles;
 }
@@ -210,24 +228,33 @@ void AssetDatabase::work(Shared& shared) {
         }
 
         if (todo.empty()) continue;
-        Finished done;
-        done.path = *todo.begin();
-        todo.erase(todo.begin());
+        // Several at a time, on half of the cores so that the editor stays responsive.
+        std::vector<Finished> batch(std::min<size_t>(todo.size(), static_cast<size_t>(std::max(jobs::threads() / 2, 1))));
+        for (Finished& f : batch) {
+            f.path = *todo.begin();
+            todo.erase(todo.begin());
+        }
         const PreviewCache cache(cacheFolder);
-        try {
-            if (!cache.load(done.path, done.preview)) {
-                done.preview = makePreview(done.path);
-                cache.save(done.path, done.preview);
+        jobs::parallelFor(batch.size(), 1, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                Finished& f = batch[i];
+                try {
+                    if (cache.load(f.path, f.preview)) continue;
+                    f.preview = makePreview(f.path);
+                    cache.save(f.path, f.preview);
+                } catch (const std::exception& e) {
+                    f.error = *e.what() ? e.what() : "it could not be read";
+                }
             }
+        });
+        for (Finished& done : batch) {
+            if (!done.error.empty()) failed.insert(done.path);
             for (const files::Stamp& s : done.preview.sources) {
                 auto& list = users[s.path];
                 if (s.path != done.path && std::find(list.begin(), list.end(), done.path) == list.end()) list.push_back(done.path);
             }
-        } catch (const std::exception& e) {
-            done.error = e.what();
-            failed.insert(done.path);
         }
         std::lock_guard lock(shared.mutex);
-        if (shared.generation == generation) shared.finished.push_back(std::move(done));
+        if (shared.generation == generation) shared.finished.insert(shared.finished.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
     }
 }

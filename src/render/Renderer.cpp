@@ -1,9 +1,8 @@
 #include "render/Renderer.h"
 
+#include "core/Jobs.h"
 #include "core/Window.h"
 #include "render/MeshLibrary.h"
-#include "render/TextureLibrary.h"
-#include "render/VulkanContext.h"
 #include "scene/Camera.h"
 #include "scene/Scene.h"
 
@@ -13,6 +12,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -24,63 +24,85 @@
 
 namespace {
 
-constexpr int      kMaxLights     = 32;
-constexpr uint32_t kShadowMapSize = 2048;
-constexpr int      kShadowLayers  = 16;    // for the lights of the scene: a point light needs 6, others 1
-constexpr uint32_t kLayerSize     = 1024;
-constexpr VkFormat kShadowFormat  = VK_FORMAT_D32_SFLOAT;
+constexpr size_t   kMaxLights       = 4096;  // in the picture at once
+constexpr size_t   kMaxDirectional  = 32;    // these reach everything
+constexpr uint32_t kShadowMapSize   = 2048;
+constexpr uint32_t kLayerSize       = 1024;
+constexpr VkFormat kShadowFormat    = VK_FORMAT_D32_SFLOAT;
+constexpr uint32_t kGridX = 16, kGridY = 9, kGridZ = 24, kCellSize = 128 * 4;  // of the light lists
+constexpr uint32_t kNobody          = 0xffffffffu;
+constexpr uint32_t kTimestamps      = 4;
+constexpr size_t   kEntitiesPerJob  = 512;
 
-// Must match shaders/frame.glsl.
-struct FrameUBO {
-    struct Light {
-        glm::vec4 positionRange;
-        glm::vec4 color;      // w = type
-        glm::vec4 direction;  // w = cosine of the outer edge of a spot light
-        glm::vec4 params;     // cosine of the inner edge, first shadow layer or -1, shadow texel size
-    };
-    glm::mat4 viewProj;
-    glm::mat4 lightViewProj;
-    glm::vec4 cameraPos;
-    glm::vec4 toSun;     // w = shadows on
-    glm::vec4 sunColor;
-    glm::vec4 params;    // ambient, light count, shadow texel size, exposure
-    glm::vec4 fog;       // w = density
-    Light     lights[kMaxLights];
-    glm::mat4 shadowViewProj[kShadowLayers];
+// ---- Must match shaders/frame.glsl and cull.comp ----
+struct GpuLight {
+    glm::vec4 positionRange;
+    glm::vec4 color;      // w = type
+    glm::vec4 direction;  // w = cosine of the outer edge of a spot light
+    glm::vec4 params;     // cosine of the inner edge, first shadow layer or -1, shadow texel size
+    glm::vec4 bounds;
 };
+
+struct FrameUBO {
+    glm::mat4  viewProj;
+    glm::mat4  lightViewProj;
+    glm::vec4  cameraPos, cameraForward, cameraRight, cameraUp;
+    glm::vec4  toSun;     // w = shadows on
+    glm::vec4  sunColor;
+    glm::vec4  params;    // ambient, light count, shadow texel size, exposure
+    glm::vec4  fog;       // w = density
+    glm::vec4  lens;      // projection: x and y scale, x and y offset
+    glm::vec4  clusters;  // window size, distance of the first and of the last slice
+    glm::uvec4 counts;    // directional lights
+    glm::mat4  shadowViewProj[32];
+};
+
+struct Instance {
+    glm::vec4  rotation;
+    glm::vec3  position;
+    uint32_t   command;
+    glm::vec3  scale;
+    uint32_t   entity;
+    glm::vec4  color, params, emissive, extra;
+    glm::uvec4 maps;
+    uint32_t   emissiveMap;
+    float      radius;
+    float      pad[2];
+};
+static_assert(sizeof(Instance) == 144);
+
+struct CullView {
+    glm::vec4 planes[6];
+    glm::vec4 eye;
+    uint32_t  excluded;
+    uint32_t  pad[3];
+};
+
+struct PushData {
+    int32_t  view;
+    uint32_t direct;
+    uint32_t instanceCount, viewCount, commandCount;
+};
+// -----------------------------------------------------
 
 enum ShadingMode : int { kLit = 0, kLitGradient = 1, kPlain = 2, kUnlit = 3 };
 
-constexpr uint32_t kTexturesPerSet = 5;
-constexpr uint32_t kSetsPerPool    = 256;
-
-struct PushData {
-    glm::mat4 model;
-    glm::vec4 color;
-    glm::vec4 params;
-    glm::vec4 emissive;
-    glm::vec4 extra;
-};
-static_assert(sizeof(PushData) <= 128, "push constants must fit the guaranteed 128 bytes");
-
-constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
 glm::vec3 toLinear(const glm::vec3& srgb) { return glm::pow(glm::max(srgb, glm::vec3(0.0f)), glm::vec3(2.2f)); }
 
-// The four sides of a view, for skipping what is outside. Conservative: near and far are ignored.
-class Frustum {
-public:
+// The six sides of a view, for skipping what is outside.
+struct Frustum {
+    std::array<glm::vec4, 6> planes;
+
     explicit Frustum(const glm::mat4& viewProj) {
         const glm::mat4 m = glm::transpose(viewProj);
-        planes_ = {m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1]};
-        for (glm::vec4& p : planes_) p /= std::max(glm::length(glm::vec3(p)), 1e-12f);
+        planes = {m[3] + m[0], m[3] - m[0], m[3] + m[1], m[3] - m[1], m[2], m[3] - m[2]};
+        for (glm::vec4& p : planes) p /= std::max(glm::length(glm::vec3(p)), 1e-12f);
     }
     bool contains(const glm::vec3& center, float radius) const {
-        return std::all_of(planes_.begin(), planes_.end(), [&](const glm::vec4& p) { return glm::dot(glm::vec3(p), center) + p.w >= -radius; });
+        return std::all_of(planes.begin(), planes.end(), [&](const glm::vec4& p) { return glm::dot(glm::vec3(p), center) + p.w >= -radius; });
     }
-
-private:
-    std::array<glm::vec4, 4> planes_;
 };
 
 // Orthographic view from a distant light around the camera's focus point. `texelSize` is in world units.
@@ -97,16 +119,127 @@ glm::mat4 sunViewProj(const glm::vec3& toSun, const Camera& camera, uint32_t map
     return glm::ortho(c.x - radius, c.x + radius, c.y - radius, c.y + radius, -c.z - depth, -c.z + depth) * view;
 }
 
+uint64_t mix(uint64_t h, uint64_t v) {
+    h = (h ^ v) * 0x9e3779b97f4a7c15ull;
+    return h ^ (h >> 32);
+}
+
+// What the shadow of an instance depends on. `command` is the index of its mesh, not that of the frame.
+uint64_t shadowChecksum(const Instance& i, uint32_t command) {
+    uint64_t words[6];
+    std::memcpy(words, &i, sizeof(words));  // rotation, position, command, scale, entity
+    words[3] = mix(static_cast<uint32_t>(words[3]), command);
+    uint64_t h = 0x8f1bbcdc;
+    for (const uint64_t w : words) h = mix(h, w);
+    if (i.emissive.w > 0.0f) {  // cut-outs
+        const float    values[] = {i.color.a, i.emissive.w, i.extra.x};
+        uint32_t       bits[3];
+        std::memcpy(bits, values, sizeof(bits));
+        for (const uint32_t b : bits) h = mix(h, b);
+        h = mix(h, i.maps.x);
+    }
+    return h;
+}
+
+// Turns the entities into instances.
+class InstanceWriter {
+public:
+    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane)
+        : scene_(scene), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane) {}
+
+    // The simplest version that is off by less than a pixel in the picture.
+    uint32_t lod(uint32_t drawable, const Transform& t, float radius) const {
+        const GpuScene::Drawable& d = scene_.drawables()[drawable];
+        if (d.lods == 1) return 0;
+        const glm::vec3 s     = glm::abs(t.scale);
+        const float     scale = pixels_ * std::max({s.x, s.y, s.z}) / std::max(glm::distance(t.position, eye_) - radius, near_);
+        uint32_t        lod   = 0;
+        while (lod + 1 < d.lods && d.levels[lod + 1].error * scale < 0.75f) ++lod;
+        return lod;
+    }
+
+    static float radius(const Transform& t, const MeshRenderer& mesh) {
+        // Primitives fit into a unit cube.
+        return glm::length((mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : glm::vec3(0.5f)) * t.scale);
+    }
+
+    // Calls f(drawable) for each instance that write() makes.
+    template <typename F>
+    void drawables(const MeshRenderer& mesh, const Surface* surface, F&& f) const {
+        if (mesh.modelId < 0) return f(scene_.primitive(mesh.shape));
+        const uint32_t whole = scene_.model(mesh.modelId);
+        if (!(surface ? surface->imported : true) || !mesh.hasMaterials()) return f(whole);
+        const auto parts = static_cast<uint32_t>(MeshLibrary::get(mesh.modelId).data.parts.size());
+        for (uint32_t p = 0; p < parts; ++p) f(whole + 1 + p);
+    }
+
+    // Calls f(instance, drawable) in the same order. Without a surface: the materials of the model, or plain grey.
+    template <typename F>
+    void write(entt::entity e, const Transform& t, const MeshRenderer& mesh, const Surface* surface, F&& f) const {
+        Surface plain;
+        if (!surface) {
+            plain   = defaultSurface(&mesh);
+            surface = &plain;
+        }
+        const Surface&  s = *surface;
+        const glm::quat q = t.orientation();
+        Instance        i{};
+        i.rotation = {q.x, q.y, q.z, q.w};
+        i.position = t.position;
+        i.scale    = t.scale;
+        for (int k = 0; k < 3; ++k) if (std::abs(i.scale[k]) < 1e-6f) i.scale[k] = 1e-6f;  // normals are divided by it
+        i.entity = entt::to_integral(e);
+        i.radius = radius(t, mesh);
+        const glm::vec4 color(toLinear(s.color), 1.0f);
+        if (!s.imported || !mesh.hasMaterials()) {
+            i.color       = color;
+            i.params      = {float(s.gradient ? kLitGradient : kLit), s.roughness, s.metallic, s.normalMap.id >= 0 ? 1.0f : 0.0f};
+            i.extra       = {s.tiling, 0.0f, s.emissive, 0.0f};
+            i.maps        = {scene_.textureSlot(s.colorMap.id), scene_.textureSlot(s.metallicRoughnessMap.id),
+                             scene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), GpuScene::kWhite};
+            i.emissiveMap = GpuScene::kWhite;
+            return drawables(mesh, surface, [&](uint32_t drawable) { f(i, drawable); });
+        }
+        const MeshLibrary::Asset& asset = MeshLibrary::get(mesh.modelId);
+        size_t                    part  = 0;
+        drawables(mesh, surface, [&](uint32_t drawable) {
+            const Material& m = asset.materials[static_cast<size_t>(asset.data.parts[part++].material)];
+            i.color       = m.baseColor * color;
+            i.params      = {float(m.unlit ? kUnlit : kLit), m.roughness, m.metallic, m.normalMap >= 0 ? m.normalScale : 0.0f};
+            i.emissive    = glm::vec4(m.emissive, m.alphaMode == AlphaMode::Mask ? std::max(m.alphaCutoff, 1e-4f) : 0.0f);
+            i.extra       = {1.0f, m.occlusionMap >= 0 ? m.occlusionStrength : 0.0f, s.emissive, m.alphaMode == AlphaMode::Blend ? 1.0f : 0.0f};
+            i.maps        = {scene_.textureSlot(m.baseColorMap), scene_.textureSlot(m.metallicRoughnessMap),
+                             scene_.textureSlot(m.normalMap, GpuScene::kFlatNormal), scene_.textureSlot(m.occlusionMap)};
+            i.emissiveMap = scene_.textureSlot(m.emissiveMap);
+            f(i, drawable);
+        });
+    }
+
+private:
+    const GpuScene& scene_;
+    glm::vec3       eye_;
+    float           pixels_, near_;
+};
+
+void memoryBarrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask  = srcStage;
+    b.srcAccessMask = srcAccess;
+    b.dstStageMask  = dstStage;
+    b.dstAccessMask = dstAccess;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1;
+    d.pMemoryBarriers    = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+}
+
 }  // namespace
 
 Renderer::Renderer(VulkanContext& ctx, Window& window)
-    : ctx_(ctx), window_(window), swapchain_(ctx, window.framebufferExtent(), ctx.msaaSamples), gpuTextures_(ctx) {
-    white_      = gpuTextures_.create({1, 1, {255, 255, 255, 255}}, false);
-    flatNormal_ = gpuTextures_.create({1, 1, {128, 128, 255, 255}}, false);
-    createShadowMap();
+    : ctx_(ctx), window_(window), swapchain_(ctx, window.framebufferExtent(), ctx.msaaSamples), gpuScene_(ctx) {
+    createShadowMaps();
     createDescriptors();
     createPipelines();
-    uploadMeshes();
     createFrames();
 }
 
@@ -115,79 +248,45 @@ Renderer::~Renderer() {
     vkDeviceWaitIdle(d);
 
     for (Frame& f : frames_) {
+        gpuScene_.free(f.garbage);
         vkDestroyFence(d, f.inFlight, nullptr);
         vkDestroySemaphore(d, f.imageAvailable, nullptr);
-        destroyBuffer(f.uniforms);
+        vkDestroyQueryPool(d, f.timestamps, nullptr);
+        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
     }
+    ctx_.destroy(captureBuffer_);
     vkDestroyCommandPool(d, commandPool_, nullptr);
-    for (ImportedMesh& m : imported_) {
-        destroyBuffer(m.vertices);
-        destroyBuffer(m.indices);
-    }
-    destroyBuffer(indexBuffer_);
-    destroyBuffer(vertexBuffer_);
-    for (Texture& t : textures_) gpuTextures_.destroy(t.image);
-    gpuTextures_.destroy(white_);
-    gpuTextures_.destroy(flatNormal_);
-    for (const auto& [key, s] : samplers_) vkDestroySampler(d, s, nullptr);
-    for (VkDescriptorPool p : texturePools_) vkDestroyDescriptorPool(d, p, nullptr);
-    vkDestroyDescriptorSetLayout(d, textureLayout_, nullptr);
     vkDestroySampler(d, shadowSampler_, nullptr);
     for (VkImageView view : lightShadowLayers_) vkDestroyImageView(d, view, nullptr);
-    for (GpuImage* image : {&shadowMap_, &lightShadows_}) {
-        vkDestroyImageView(d, image->view, nullptr);
-        vkDestroyImage(d, image->image, nullptr);
-        vkFreeMemory(d, image->memory, nullptr);
-    }
-    vkDestroyPipeline(d, blendPipeline_, nullptr);
-    vkDestroyPipeline(d, shadowCutoutPipeline_, nullptr);
-    vkDestroyPipeline(d, shadowPipeline_, nullptr);
-    vkDestroyPipeline(d, linePipeline_, nullptr);
-    vkDestroyPipeline(d, wirePipeline_, nullptr);
-    vkDestroyPipeline(d, solidPipeline_, nullptr);
+    ctx_.destroy(shadowMap_);
+    ctx_.destroy(lightShadows_);
+    for (VkPipeline p : {solidPipeline_, cutoutPipeline_, blendPipeline_, wirePipeline_, linePipeline_, shadowPipeline_, shadowCutoutPipeline_, cullPipeline_,
+                         lightsPipeline_}) vkDestroyPipeline(d, p, nullptr);
     vkDestroyPipelineLayout(d, pipelineLayout_, nullptr);
     vkDestroyDescriptorPool(d, descriptorPool_, nullptr);
     vkDestroyDescriptorSetLayout(d, setLayout_, nullptr);
-    // swapchain_ is destroyed by its own destructor after this.
+    // gpuScene_ and swapchain_ are destroyed by their own destructors after this.
 }
 
 // ---------------------------------------------------------------------------
 // Setup
 // ---------------------------------------------------------------------------
 
-GpuImage Renderer::createDepthImage(uint32_t size, uint32_t layers) {
-    GpuImage          result;
-    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ii.imageType   = VK_IMAGE_TYPE_2D;
-    ii.format      = kShadowFormat;
-    ii.extent      = {size, size, 1};
-    ii.mipLevels   = 1;
-    ii.arrayLayers = layers;
-    ii.samples     = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    VK_CHECK(vkCreateImage(ctx_.device, &ii, nullptr, &result.image));
-
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx_.device, result.image, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = ctx_.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VK_CHECK(vkAllocateMemory(ctx_.device, &ai, nullptr, &result.memory));
-    VK_CHECK(vkBindImageMemory(ctx_.device, result.image, result.memory, 0));
-
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image            = result.image;
-    vi.viewType         = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    vi.format           = kShadowFormat;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
-    VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &result.view));
-    return result;
-}
-
-void Renderer::createShadowMap() {
-    shadowMap_    = createDepthImage(kShadowMapSize, 1);
-    lightShadows_ = createDepthImage(kLayerSize, kShadowLayers);
+void Renderer::createShadowMaps() {
+    auto depthImage = [&](uint32_t size, uint32_t layers) {
+        VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ii.imageType   = VK_IMAGE_TYPE_2D;
+        ii.format      = kShadowFormat;
+        ii.extent      = {size, size, 1};
+        ii.mipLevels   = 1;
+        ii.arrayLayers = layers;
+        ii.samples     = VK_SAMPLE_COUNT_1_BIT;
+        ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
+        ii.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        return ctx_.createImage(ii, VK_IMAGE_ASPECT_DEPTH_BIT);
+    };
+    shadowMap_    = depthImage(kShadowMapSize, 1);
+    lightShadows_ = depthImage(kLayerSize, kShadowLayers);
     for (uint32_t i = 0; i < kShadowLayers; ++i) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image            = lightShadows_.image;
@@ -214,42 +313,36 @@ void Renderer::createShadowMap() {
 }
 
 void Renderer::createDescriptors() {
-    VkDescriptorSetLayoutBinding bindings[3]{};
-    bindings[0].binding         = 0;
-    bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    bindings[0].descriptorCount = 1;
-    bindings[0].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    bindings[1].binding         = 1;
-    bindings[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[1].descriptorCount = 1;
-    bindings[1].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
-    bindings[2]                 = bindings[1];
-    bindings[2].binding         = 2;
-
+    constexpr VkShaderStageFlags kAll = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    constexpr VkShaderStageFlags kCompute = VK_SHADER_STAGE_COMPUTE_BIT;
+    const VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kAll, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kAll, nullptr},                                      // instances
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},    // visible ones
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // lights
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // lights of each cell
+        {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                  // draw commands
+        {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                  // views
+    };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 3;
+    li.bindingCount = static_cast<uint32_t>(std::size(bindings));
     li.pBindings    = bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &setLayout_));
 
-    VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kFramesInFlight}};
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
-    pi.poolSizeCount = 2;
+    pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
     pi.pPoolSizes    = poolSizes;
     VK_CHECK(vkCreateDescriptorPool(ctx_.device, &pi, nullptr, &descriptorPool_));
 
-    VkDescriptorSetLayoutBinding maps[kTexturesPerSet]{};
-    for (uint32_t i = 0; i < kTexturesPerSet; ++i) {
-        maps[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-    }
-    li.bindingCount = kTexturesPerSet;
-    li.pBindings    = maps;
-    VK_CHECK(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &textureLayout_));
-    const VkDescriptorSetLayout layouts[] = {setLayout_, textureLayout_};
-
-    VkPushConstantRange pushRange{kPushStages, 0, sizeof(PushData)};
-    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    const VkDescriptorSetLayout layouts[] = {setLayout_, gpuScene_.textureLayout()};
+    const VkPushConstantRange   pushRange{kPushStages, 0, sizeof(PushData)};
+    VkPipelineLayoutCreateInfo  pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount         = 2;
     pl.pSetLayouts            = layouts;
     pl.pushConstantRangeCount = 1;
@@ -274,30 +367,36 @@ VkShaderModule Renderer::loadShader(const std::string& path) {
 }
 
 void Renderer::createPipelines() {
-    VkShaderModule vert = loadShader(SHADER_DIR "mesh.vert.spv");
-    VkShaderModule frag = loadShader(SHADER_DIR "mesh.frag.spv");
-
-    solidPipeline_ = createPipeline({VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_FILL, false}, vert, frag);
-    linePipeline_  = createPipeline({VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_POLYGON_MODE_FILL, false}, vert, frag);
-    if (ctx_.wireframeSupported) {
-        wirePipeline_ = createPipeline({VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_LINE, true}, vert, frag);
-    }
-
-    PipelineDesc blendDesc;
-    blendDesc.blend = true;
-    blendPipeline_  = createPipeline(blendDesc, vert, frag);
-
+    VkShaderModule vert         = loadShader(SHADER_DIR "mesh.vert.spv");
+    VkShaderModule frag         = loadShader(SHADER_DIR "mesh.frag.spv");
     VkShaderModule shadow       = loadShader(SHADER_DIR "shadow.vert.spv");
     VkShaderModule shadowCutout = loadShader(SHADER_DIR "shadow.frag.spv");
-    PipelineDesc   shadowDesc;
-    shadowDesc.shadowMap = true;
-    shadowPipeline_      = createPipeline(shadowDesc, shadow, VK_NULL_HANDLE);
-    shadowCutoutPipeline_ = createPipeline(shadowDesc, shadow, shadowCutout);
-    vkDestroyShaderModule(ctx_.device, shadowCutout, nullptr);
-    vkDestroyShaderModule(ctx_.device, shadow, nullptr);
 
-    vkDestroyShaderModule(ctx_.device, frag, nullptr);
-    vkDestroyShaderModule(ctx_.device, vert, nullptr);
+    solidPipeline_  = createPipeline({}, vert, frag);
+    cutoutPipeline_ = createPipeline({.cutout = true}, vert, frag);
+    blendPipeline_  = createPipeline({.blend = true}, vert, frag);
+    linePipeline_   = createPipeline({.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST}, vert, frag);
+    if (ctx_.wireframeSupported) wirePipeline_ = createPipeline({.polygonMode = VK_POLYGON_MODE_LINE, .depthBias = true}, vert, frag);
+    shadowPipeline_       = createPipeline({.shadowMap = true}, shadow, VK_NULL_HANDLE);
+    shadowCutoutPipeline_ = createPipeline({.shadowMap = true}, shadow, shadowCutout);
+    cullPipeline_         = createComputePipeline(SHADER_DIR "cull.comp.spv");
+    lightsPipeline_       = createComputePipeline(SHADER_DIR "lights.comp.spv");
+
+    for (VkShaderModule m : {vert, frag, shadow, shadowCutout}) vkDestroyShaderModule(ctx_.device, m, nullptr);
+}
+
+VkPipeline Renderer::createComputePipeline(const std::string& shader) {
+    VkShaderModule              module = loadShader(shader);
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = module;
+    ci.stage.pName  = "main";
+    ci.layout       = pipelineLayout_;
+    VkPipeline pipeline;
+    VK_CHECK(vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline));
+    vkDestroyShaderModule(ctx_.device, module, nullptr);
+    return pipeline;
 }
 
 VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag) {
@@ -310,6 +409,10 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = frag;
     stages[1].pName  = "main";
+    const VkBool32                 cutout = desc.cutout;
+    const VkSpecializationMapEntry entry{0, 0, sizeof(cutout)};
+    const VkSpecializationInfo     constants{1, &entry, sizeof(cutout), &cutout};
+    if (!desc.shadowMap) stages[1].pSpecializationInfo = &constants;
 
     VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription attributes[] = {
@@ -403,136 +506,19 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     return pipeline;
 }
 
-void Renderer::uploadMeshes() {
-    std::vector<Vertex>   vertices;
-    std::vector<uint32_t> indices;
-    auto append = [&](const MeshData& m) {
-        MeshRange r{static_cast<uint32_t>(indices.size()), static_cast<uint32_t>(m.indices.size()),
-                    static_cast<int32_t>(vertices.size())};
-        vertices.insert(vertices.end(), m.vertices.begin(), m.vertices.end());
-        indices.insert(indices.end(), m.indices.begin(), m.indices.end());
-        return r;
-    };
-
-    for (int i = 0; i < kPrimitiveCount; ++i) {
-        primitiveRanges_[i] = append(primitiveMesh(static_cast<PrimitiveType>(i)));
-    }
-
-    GridMesh  grid = generateGrid(20, 1.0f);
-    MeshRange all  = append(grid.mesh);
-    gridRange_     = {all.firstIndex, grid.gridIndexCount, all.vertexOffset};
-    axisXRange_    = {all.firstIndex + grid.gridIndexCount, 2, all.vertexOffset};
-    axisZRange_    = {all.firstIndex + grid.gridIndexCount + 2, 2, all.vertexOffset};
-
-    vertexBuffer_ = createBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices.size() * sizeof(Vertex), vertices.data());
-    indexBuffer_  = createBuffer(VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices.size() * sizeof(uint32_t), indices.data());
-}
-
-void Renderer::uploadAssets() {
-    // Changed assets may still be in use by a frame in flight.
-    bool waited = false;
-    auto wait   = [&] {
-        if (!waited) vkDeviceWaitIdle(ctx_.device);
-        waited = true;
-    };
-
-    imported_.resize(static_cast<size_t>(MeshLibrary::count()));
-    for (int id = 0; id < MeshLibrary::count(); ++id) {
-        const MeshLibrary::Asset& asset = MeshLibrary::get(id);
-        ImportedMesh&             mesh  = imported_[static_cast<size_t>(id)];
-        if (mesh.version == asset.version) continue;
-        if (mesh.version > 0) wait();
-        destroyBuffer(mesh.vertices);
-        destroyBuffer(mesh.indices);
-        const MeshData& m = asset.data;
-        mesh.vertices     = createBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, m.vertices.size() * sizeof(Vertex), m.vertices.data());
-        mesh.indices      = createBuffer(VK_BUFFER_USAGE_INDEX_BUFFER_BIT, m.indices.size() * sizeof(uint32_t), m.indices.data());
-        mesh.version      = asset.version;
-    }
-
-    textures_.resize(static_cast<size_t>(TextureLibrary::count()));
-    for (int id = 0; id < TextureLibrary::count(); ++id) {
-        const TextureLibrary::Texture& source  = TextureLibrary::get(id);
-        Texture&                       texture = textures_[static_cast<size_t>(id)];
-        if (texture.version == source.version) continue;
-        if (texture.version > 0) {
-            wait();
-            resetTextureSets();
-            gpuTextures_.destroy(texture.image);
-        }
-        texture.image   = gpuTextures_.create(source.image, source.srgb);
-        texture.version = source.version;
-        TextureLibrary::releasePixels(id);
-    }
-}
-
-VkSampler Renderer::sampler(const SamplerDesc& desc) {
-    VkSampler& s = samplers_[desc.wrapU | desc.wrapV << 2 | (desc.nearest ? 16 : 0)];
-    if (s) return s;
-    auto mode = [](SamplerDesc::Wrap w) {
-        return w == SamplerDesc::Clamp ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : w == SamplerDesc::Mirror ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT : VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    };
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter        = desc.nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    si.minFilter        = VK_FILTER_LINEAR;
-    si.mipmapMode       = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-    si.addressModeU     = mode(desc.wrapU);
-    si.addressModeV     = mode(desc.wrapV);
-    si.addressModeW     = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    si.anisotropyEnable = ctx_.maxAnisotropy > 1.0f && !desc.nearest;
-    si.maxAnisotropy    = ctx_.maxAnisotropy;
-    si.maxLod           = VK_LOD_CLAMP_NONE;
-    VK_CHECK(vkCreateSampler(ctx_.device, &si, nullptr, &s));
-    return s;
-}
-
-// Base colour, metallic/roughness, normal, occlusion, emissive; -1 for none.
-VkDescriptorSet Renderer::textureSet(const std::array<int, 5>& ids) {
-    const auto [it, added] = textureSets_.try_emplace(ids, VK_NULL_HANDLE);
-    if (!added) return it->second;
-
-    if ((textureSets_.size() - 1) / kSetsPerPool >= texturePools_.size()) {
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSetsPerPool * kTexturesPerSet};
-        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets       = kSetsPerPool;
-        pi.poolSizeCount = 1;
-        pi.pPoolSizes    = &size;
-        VK_CHECK(vkCreateDescriptorPool(ctx_.device, &pi, nullptr, &texturePools_.emplace_back()));
-    }
-    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool     = texturePools_[(textureSets_.size() - 1) / kSetsPerPool];
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts        = &textureLayout_;
-    VK_CHECK(vkAllocateDescriptorSets(ctx_.device, &ai, &it->second));
-
-    VkDescriptorImageInfo images[kTexturesPerSet]{};
-    VkWriteDescriptorSet  writes[kTexturesPerSet]{};
-    for (uint32_t i = 0; i < kTexturesPerSet; ++i) {
-        const int id = ids[i];
-        images[i]    = {sampler(id >= 0 ? TextureLibrary::get(id).sampler : SamplerDesc{}),
-                        id >= 0 ? textures_[static_cast<size_t>(id)].image.view : i == 2 ? flatNormal_.view : white_.view,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet          = it->second;
-        writes[i].dstBinding      = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].pImageInfo      = &images[i];
-    }
-    vkUpdateDescriptorSets(ctx_.device, kTexturesPerSet, writes, 0, nullptr);
-    return it->second;
-}
-
-void Renderer::resetTextureSets() {
-    for (VkDescriptorPool p : texturePools_) VK_CHECK(vkResetDescriptorPool(ctx_.device, p, 0));
-    textureSets_.clear();
-}
-
 void Renderer::createFrames() {
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pi.queueFamilyIndex = ctx_.queueFamily;
     VK_CHECK(vkCreateCommandPool(ctx_.device, &pi, nullptr, &commandPool_));
+
+    uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx_.physicalDevice, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(ctx_.physicalDevice, &familyCount, families.data());
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(ctx_.physicalDevice, &properties);
+    if (families[ctx_.queueFamily].timestampValidBits == 64) timestampPeriod_ = properties.limits.timestampPeriod;
 
     for (Frame& f : frames_) {
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -548,7 +534,12 @@ void Renderer::createFrames() {
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;  // first wait returns immediately
         VK_CHECK(vkCreateFence(ctx_.device, &fi, nullptr, &f.inFlight));
 
-        f.uniforms = createBuffer(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, sizeof(FrameUBO), nullptr);
+        if (timestampPeriod_ > 0.0f) {
+            VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qi.queryType  = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = kTimestamps;
+            VK_CHECK(vkCreateQueryPool(ctx_.device, &qi, nullptr, &f.timestamps));
+        }
 
         VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         dsai.descriptorPool     = descriptorPool_;
@@ -556,56 +547,40 @@ void Renderer::createFrames() {
         dsai.pSetLayouts        = &setLayout_;
         VK_CHECK(vkAllocateDescriptorSets(ctx_.device, &dsai, &f.descriptorSet));
 
-        VkDescriptorBufferInfo bufferInfo{f.uniforms.buffer, 0, sizeof(FrameUBO)};
-        VkDescriptorImageInfo  imageInfo{shadowSampler_, shadowMap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo  layersInfo{shadowSampler_, lightShadows_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkWriteDescriptorSet   writes[3]{};
-        writes[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[0].dstSet          = f.descriptorSet;
-        writes[0].dstBinding      = 0;
-        writes[0].descriptorCount = 1;
-        writes[0].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        writes[0].pBufferInfo     = &bufferInfo;
-        writes[1].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[1].dstSet          = f.descriptorSet;
-        writes[1].dstBinding      = 1;
-        writes[1].descriptorCount = 1;
-        writes[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[1].pImageInfo      = &imageInfo;
-        writes[2]                 = writes[1];
-        writes[2].dstBinding      = 2;
-        writes[2].pImageInfo      = &layersInfo;
+        f.uniforms = ctx_.createBuffer(sizeof(FrameUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
+        const VkDescriptorBufferInfo bufferInfo{f.uniforms.buffer, 0, sizeof(FrameUBO)};
+        const VkDescriptorImageInfo  images[] = {{shadowSampler_, shadowMap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                                                 {shadowSampler_, lightShadows_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        VkWriteDescriptorSet         writes[3]{};
+        for (uint32_t i = 0; i < 3; ++i) {
+            writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet          = f.descriptorSet;
+            writes[i].dstBinding      = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType  = i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            if (i) writes[i].pImageInfo = &images[i - 1];
+            else writes[i].pBufferInfo = &bufferInfo;
+        }
         vkUpdateDescriptorSets(ctx_.device, 3, writes, 0, nullptr);
+        reserve(f, f.cells, 6, VkDeviceSize(kGridX) * kGridY * kGridZ * kCellSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
     }
 }
 
-// Host-visible, persistently mapped buffer. Fine for small editor data; a real engine
-// would stage static meshes into device-local memory.
-Renderer::Buffer Renderer::createBuffer(VkBufferUsageFlags usage, VkDeviceSize size, const void* data) {
-    Buffer b;
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size        = size;
-    bi.usage       = usage;
-    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VK_CHECK(vkCreateBuffer(ctx_.device, &bi, nullptr, &b.buffer));
-
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(ctx_.device, b.buffer, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = ctx_.findMemoryType(
-        req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    VK_CHECK(vkAllocateMemory(ctx_.device, &ai, nullptr, &b.memory));
-    VK_CHECK(vkBindBufferMemory(ctx_.device, b.buffer, b.memory, 0));
-    VK_CHECK(vkMapMemory(ctx_.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped));
-    if (data) std::memcpy(b.mapped, data, static_cast<size_t>(size));
-    return b;
-}
-
-void Renderer::destroyBuffer(Buffer& b) {
-    if (b.buffer) vkDestroyBuffer(ctx_.device, b.buffer, nullptr);
-    if (b.memory) vkFreeMemory(ctx_.device, b.memory, nullptr);  // implicitly unmaps
-    b = {};
+// Makes sure that a buffer of a frame that is not in flight has at least this size. Its contents are lost if it grows.
+void Renderer::reserve(Frame& frame, GpuBuffer& buffer, uint32_t binding, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory) {
+    // Give memory back when a much smaller scene follows, but not each time that a few shadow maps less are drawn.
+    if (buffer.buffer && buffer.size >= size && (buffer.size <= (32u << 20) || buffer.size / 64 <= size)) return;
+    ctx_.destroy(buffer);
+    buffer = ctx_.createBuffer(std::max<VkDeviceSize>(size + size / 2, 4096), usage, memory);
+    if (!binding) return;
+    const VkDescriptorBufferInfo info{buffer.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet         write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet          = frame.descriptorSet;
+    write.dstBinding      = binding;
+    write.descriptorCount = 1;
+    write.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo     = &info;
+    vkUpdateDescriptorSets(ctx_.device, 1, &write, 0, nullptr);
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +600,7 @@ void Renderer::captureNextFrame(VkRect2D area, EngineHost::CaptureCallback done)
 
 // Copies the finished image into a buffer. Leaves the image in COLOR_ATTACHMENT_OPTIMAL, as it was.
 void Renderer::recordCapture(VkCommandBuffer cmd, VkImage image) {
-    captureBuffer_ = createBuffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT, VkDeviceSize(swapchain_.extent.width) * swapchain_.extent.height * 4, nullptr);
+    captureBuffer_ = ctx_.createBuffer(VkDeviceSize(swapchain_.extent.width) * swapchain_.extent.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
 
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -666,7 +641,7 @@ void Renderer::recordCapture(VkCommandBuffer cmd, VkImage image) {
 // Waits for the frame that was just submitted and hands out its pixels.
 void Renderer::finishCaptures(Frame& frame) {
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
-    const auto*              pixels = static_cast<const uint8_t*>(captureBuffer_.mapped);
+    const auto*              pixels = captureBuffer_.mapped;
     const VkExtent2D         ext    = swapchain_.extent;
     const bool               bgra   = swapchain_.format == VK_FORMAT_B8G8R8A8_UNORM || swapchain_.format == VK_FORMAT_B8G8R8A8_SRGB;
     const std::vector<Capture> done = std::move(captures_);
@@ -695,14 +670,15 @@ void Renderer::finishCaptures(Frame& frame) {
         }
         c.done(image, "");
     }
-    destroyBuffer(captureBuffer_);
+    ctx_.destroy(captureBuffer_);
 }
 
 void Renderer::drawFrame(const Scene& scene, const Camera& camera, ImDrawData* ui) {
-    uploadAssets();
-
     Frame& frame = frames_[frameIndex_];
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
+
+    gpuScene_.free(frame.garbage);
+    readStats(frame);
 
     uint32_t imageIndex = 0;
     VkResult acquire = vkAcquireNextImageKHR(ctx_.device, swapchain_.handle, UINT64_MAX, frame.imageAvailable,
@@ -718,7 +694,9 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, ImDrawData* u
     // Only reset the fence once we know we will submit work that signals it.
     VK_CHECK(vkResetFences(ctx_.device, 1, &frame.inFlight));
     VK_CHECK(vkResetCommandBuffer(frame.cmd, 0));
+    const auto start = std::chrono::steady_clock::now();
     recordCommands(frame, imageIndex, scene, camera, ui);
+    frame.stats.cpuMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
     const bool capturing = captureBuffer_.buffer != VK_NULL_HANDLE;
 
     VkSemaphoreSubmitInfo waitInfo{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
@@ -760,218 +738,526 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, ImDrawData* u
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
 }
 
-// One draw per material. Without a surface: the materials of the model, or plain grey.
-void Renderer::collectDraws(const Transform& transform, const MeshRenderer& mesh, const Surface* surface, const glm::vec3& eye,
-                            std::vector<Draw>& draws) {
-    const Surface s = surface ? *surface : defaultSurface(&mesh);
-
-    Draw d;
-    d.meshId   = mesh.modelId;
-    d.model    = transform.matrix();
-    d.distance = glm::distance(transform.position, eye);
-    d.center   = transform.position;
-    // Primitives fit into a unit cube.
-    d.radius   = glm::length((mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : glm::vec3(0.5f)) * transform.scale);
-
-    if (!s.imported || !mesh.hasMaterials()) {
-        const bool hasNormals = s.normalMap.id >= 0;
-        if (mesh.modelId >= 0) d.range = {0, static_cast<uint32_t>(MeshLibrary::get(mesh.modelId).data.indices.size()), 0};
-        else d.range = primitiveRanges_[static_cast<size_t>(mesh.shape)];
-        d.color    = glm::vec4(toLinear(s.color), 1.0f);
-        d.params   = {float(s.gradient ? kLitGradient : kLit), s.roughness, s.metallic, hasNormals ? 1.0f : 0.0f};
-        d.extra    = {s.tiling, 0.0f, s.emissive, 0.0f};
-        d.textures = textureSet({s.colorMap.id, s.metallicRoughnessMap.id, s.normalMap.id, -1, -1});
-        draws.push_back(d);
-        return;
-    }
-
-    const MeshLibrary::Asset& asset = MeshLibrary::get(mesh.modelId);
-    for (const MeshPart& part : asset.data.parts) {
-        const Material& m = asset.materials[static_cast<size_t>(part.material)];
-        d.range     = {part.firstIndex, part.indexCount, 0};
-        d.color     = m.baseColor * glm::vec4(toLinear(s.color), 1.0f);
-        d.params    = {float(m.unlit ? kUnlit : kLit), m.roughness, m.metallic, m.normalMap >= 0 ? m.normalScale : 0.0f};
-        d.emissive  = glm::vec4(m.emissive, m.alphaMode == AlphaMode::Mask ? std::max(m.alphaCutoff, 1e-4f) : 0.0f);
-        d.extra     = {1.0f, m.occlusionMap >= 0 ? m.occlusionStrength : 0.0f, s.emissive, m.alphaMode == AlphaMode::Blend ? 1.0f : 0.0f};
-        d.textures  = textureSet({m.baseColorMap, m.metallicRoughnessMap, m.normalMap, m.occlusionMap, m.emissiveMap});
-        d.alphaMode = m.alphaMode;
-        draws.push_back(d);
-    }
-}
-
-// Expects the shared vertex/index buffers to be bound, and leaves them bound.
-void Renderer::submitDraw(VkCommandBuffer cmd, const Draw& d) {
-    const PushData push{d.model, d.color, d.params, d.emissive, d.extra};
-    vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 1, 1, &d.textures, 0, nullptr);
-
-    const VkDeviceSize offset = 0;
-    if (d.meshId >= 0) {
-        const ImportedMesh& m = imported_[static_cast<size_t>(d.meshId)];
-        vkCmdBindVertexBuffers(cmd, 0, 1, &m.vertices.buffer, &offset);
-        vkCmdBindIndexBuffer(cmd, m.indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-    }
-    vkCmdDrawIndexed(cmd, d.range.indexCount, 1, d.range.firstIndex, d.range.vertexOffset, 0);
-    if (d.meshId >= 0) {
-        vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuffer_.buffer, &offset);
-        vkCmdBindIndexBuffer(cmd, indexBuffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
-    }
-}
-
-// One shadow map, from the point of view of a light. `layer` is the index of its matrix in the uniforms, -1 for the sun.
-void Renderer::drawShadows(VkCommandBuffer cmd, VkImageView target, uint32_t size, const glm::mat4& viewProj, int layer,
-                           entt::entity light, const std::vector<Draw>& draws) {
-    VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView               = target;
-    depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depth.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
-    depth.clearValue.depthStencil = {1.0f, 0};
-    const VkRect2D  area{{0, 0}, {size, size}};
-    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    pass.renderArea       = area;
-    pass.layerCount       = 1;
-    pass.pDepthAttachment = &depth;
-    vkCmdBeginRendering(cmd, &pass);
-    const VkViewport vp{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &area);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline_);
-    const Frustum frustum(viewProj);
-    bool          cutout = false;
-    for (const Draw& d : draws) {
-        if (d.alphaMode == AlphaMode::Blend) break;  // glass casts no shadow
-        if (d.entity == light && light != entt::null) continue;  // a lamp would cover its own bulb
-        if (!frustum.contains(d.center, d.radius)) continue;
-        if (d.alphaMode == AlphaMode::Mask && !cutout) {
-            cutout = true;
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowCutoutPipeline_);
-        }
-        Draw shadow     = d;
-        shadow.params.x = static_cast<float>(layer);
-        submitDraw(cmd, shadow);
-    }
-    vkCmdEndRendering(cmd);
-}
-
-void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera,
-                              ImDrawData* ui) {
-    VkCommandBuffer cmd = frame.cmd;
-    const VkExtent2D ext = swapchain_.extent;
-    const bool msaa = swapchain_.samples != VK_SAMPLE_COUNT_1_BIT;
-
-    // Per-frame uniforms.
-    glm::mat4 proj = camera.projection(float(ext.width) / float(ext.height));
-    proj = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * proj;  // Vulkan clip space has Y pointing down
+// Works out what the GPU needs to know about this frame, and writes it into the buffers of the frame.
+Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Camera& camera) {
+    Prepared           p;
+    const VkExtent2D   ext = swapchain_.extent;
     const Environment& env = scene.environment;
-    float              shadowTexel = 0.0f;
-    int                lightCount  = 0;
-    FrameUBO           ubo{};
-    ubo.viewProj      = proj * camera.view();
-    ubo.lightViewProj = sunViewProj(env.directionToSun(), camera, kShadowMapSize, shadowTexel);
-    ubo.cameraPos     = glm::vec4(camera.position(), 1.0f);
+    const glm::vec3    eye = camera.position();
+    glm::mat4          proj = camera.projection(float(ext.width) / float(ext.height));
+    proj = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * proj;  // Vulkan clip space has Y pointing down
+    const glm::mat4 toCamera = camera.view();
+    const glm::mat4 axes     = glm::transpose(toCamera);
+
+    float    sunTexel = 0.0f;
+    FrameUBO ubo{};
+    ubo.viewProj      = proj * toCamera;
+    ubo.lightViewProj = sunViewProj(env.directionToSun(), camera, kShadowMapSize, sunTexel);
+    ubo.cameraPos     = glm::vec4(eye, 1.0f);
+    ubo.cameraRight   = glm::vec4(glm::vec3(axes[0]), 0.0f);
+    ubo.cameraUp      = glm::vec4(glm::vec3(axes[1]), 0.0f);
+    ubo.cameraForward = glm::vec4(-glm::vec3(axes[2]), 0.0f);
     ubo.toSun         = glm::vec4(env.directionToSun(), env.shadows ? 1.0f : 0.0f);
     ubo.sunColor      = glm::vec4(toLinear(env.sunColor) * env.sunIntensity, 0.0f);
-    // Lights that reach into the picture. In scene order, so that it stays the same ones that are left out when there are too many.
+    ubo.fog           = glm::vec4(toLinear(env.fogColor), env.fog);
+    ubo.lens          = {proj[0][0], proj[1][1], proj[2][0], proj[2][1]};
+    const float lastSlice = std::max(camera.farPlane, 1.0f);
+    ubo.clusters          = {float(ext.width), float(ext.height), std::min(std::max(camera.nearPlane, 0.5f), lastSlice * 0.5f), lastSlice};
     const Frustum view(ubo.viewProj);
-    struct ShadowView {
-        int          layer;
-        entt::entity light;
+
+    // ---- Lights that reach into the picture; the most important ones if there are too many ----
+    struct LightJob {
+        entt::entity     entity;
+        const Light*     light;
+        const Transform* transform;
+        bool             directional;
+        glm::vec4        bounds;
+        float            importance;
     };
-    std::vector<ShadowView> shadowViews;
-    for (const entt::entity e : scene.entities()) {
-        const Light* light = scene.find<Light>(e);
-        if (!light || lightCount == kMaxLights || light->intensity <= 0.0f) continue;
-        const Transform& transform   = scene.transform(e);
-        const bool       directional = light->type == Light::Type::Directional, spot = light->type == Light::Type::Spot;
-        const float      range       = std::max(light->range, 0.01f);
-        if (!directional && !view.contains(transform.position, range)) continue;
+    std::vector<LightJob> lights;
+    for (const auto [e, transform, light] : scene.registry().view<const Transform, const Light>().each()) {
+        if (light.intensity <= 0.0f) continue;
+        const bool  directional = light.type == Light::Type::Directional;
+        const float range       = std::max(light.range, 0.01f);
+        glm::vec4   bounds(transform.position, range);
+        if (light.type == Light::Type::Spot) {  // the smallest sphere around the cone
+            const float half = glm::radians(light.angle * 0.5f), c = std::cos(half);
+            const float along = half > glm::radians(45.0f) ? range * c : range / (2.0f * c);
+            bounds = glm::vec4(transform.position + transform.forward() * along, half > glm::radians(45.0f) ? range * std::sin(half) : along);
+        }
+        if (!directional && !view.contains(glm::vec3(bounds), bounds.w)) continue;
+        lights.push_back({e, &light, &transform, directional, bounds, directional ? 1e30f : bounds.w / std::max(glm::distance(glm::vec3(bounds), eye), 0.1f)});
+    }
+    std::sort(lights.begin(), lights.end(), [&](const LightJob& a, const LightJob& b) {
+        if (a.directional != b.directional) return a.directional;
+        if (a.importance != b.importance) return a.importance > b.importance;
+        return scene.id(a.entity) < scene.id(b.entity);
+    });
+    size_t directionalCount = 0;
+    while (directionalCount < lights.size() && lights[directionalCount].directional) ++directionalCount;
+    if (directionalCount > kMaxDirectional) {
+        lights.erase(lights.begin() + kMaxDirectional, lights.begin() + static_cast<std::ptrdiff_t>(directionalCount));
+        directionalCount = kMaxDirectional;
+    }
+    if (lights.size() > kMaxLights) lights.resize(kMaxLights);
 
-        const glm::vec3  forward = transform.forward();
-        const float      half    = glm::radians(light->angle * 0.5f);
-        FrameUBO::Light& out     = ubo.lights[lightCount++];
-        out.positionRange        = glm::vec4(transform.position, range);
-        out.color                = glm::vec4(toLinear(light->color) * light->intensity, static_cast<float>(light->type));
-        out.direction            = glm::vec4(forward, std::cos(half));
-        out.params               = glm::vec4(std::cos(half * (1.0f - std::clamp(light->softness, 0.01f, 1.0f))), -1.0f, 0.0f, 0.0f);
-
-        const int first = static_cast<int>(shadowViews.size()), layers = directional || spot ? 1 : 6;
-        if (!light->shadows || first + layers > kShadowLayers) continue;
-        out.params.y = static_cast<float>(first);
-        if (directional) {
-            ubo.shadowViewProj[first] = sunViewProj(-forward, camera, kLayerSize, out.params.z);
-        } else {
-            // Slightly wider than needed, so that filtering doesn't run over the edge.
-            const float     fov  = spot ? std::min(light->angle + 2.0f, 175.0f) : 91.0f;
-            const glm::mat4 lens = glm::perspective(glm::radians(fov), 1.0f, std::min(0.05f, range * 0.5f), range);
-            static const glm::vec3 kFaces[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-            out.params.z = 2.0f * std::tan(glm::radians(fov) * 0.5f) / static_cast<float>(kLayerSize);
-            for (int i = 0; i < layers; ++i) {
-                const glm::vec3 d  = spot ? forward : kFaces[i];
-                const glm::vec3 up = std::abs(d.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
-                ubo.shadowViewProj[first + i] = lens * glm::lookAt(transform.position, transform.position + d, up);
+    // Shadow maps for the first ones. A light keeps its layers for as long as it can, so that they need not be drawn again.
+    auto layersOf = [](const LightJob& l) { return l.light->type == Light::Type::Point ? 6 : 1; };
+    std::vector<int> firstLayer(lights.size(), -1), wanting;
+    int              used = 0;
+    for (size_t i = 0; i < lights.size() && used < kShadowLayers; ++i) {
+        if (!lights[i].light->shadows || used + layersOf(lights[i]) > kShadowLayers) continue;
+        used += layersOf(lights[i]);
+        wanting.push_back(static_cast<int>(i));
+    }
+    std::array<uint32_t, kShadowLayers> owner;
+    auto place = [&](bool keep) {
+        owner.fill(kNobody);
+        if (keep) {
+            for (const int i : wanting) {
+                const uint32_t id = entt::to_integral(lights[static_cast<size_t>(i)].entity);
+                const int      n  = layersOf(lights[static_cast<size_t>(i)]);
+                int            first = -1, count = 0;
+                for (int l = 0; l < kShadowLayers; ++l) {
+                    if (!layerShadows_[static_cast<size_t>(l)].valid || layerShadows_[static_cast<size_t>(l)].owner != id) continue;
+                    if (first < 0) first = l;
+                    ++count;
+                }
+                firstLayer[static_cast<size_t>(i)] = count == n ? first : -1;
+                if (count == n) std::fill_n(owner.begin() + first, n, id);
             }
         }
-        for (int i = 0; i < layers; ++i) shadowViews.push_back({first + i, e});
+        for (const int i : wanting) {
+            int& first = firstLayer[static_cast<size_t>(i)];
+            if (keep && first >= 0) continue;
+            const int n = layersOf(lights[static_cast<size_t>(i)]);
+            first       = -1;
+            for (int l = 0; l + n <= kShadowLayers && first < 0; ++l) {
+                if (std::all_of(owner.begin() + l, owner.begin() + l + n, [](uint32_t o) { return o == kNobody; })) first = l;
+            }
+            if (first < 0) return false;
+            std::fill_n(owner.begin() + first, n, entt::to_integral(lights[static_cast<size_t>(i)].entity));
+        }
+        return true;
+    };
+    if (!place(true)) place(false);  // the gaps were too small
+    for (size_t l = 0; l < owner.size(); ++l) if (layerShadows_[l].owner != owner[l]) layerShadows_[l].valid = false;
+
+    // A shadow map changes with its matrix and with the objects in its reach.
+    struct Reach {
+        bool                 sphere;
+        glm::vec4            bounds;
+        Frustum              frustum;
+        uint32_t             excluded;
+        std::vector<int>     layers;  // -1: the sun
+    };
+    std::vector<Reach> reaches;
+    if (env.shadows) reaches.push_back({false, {}, Frustum(ubo.lightViewProj), kNobody, {-1}});
+
+    reserve(frame, frame.lights, 5, std::max<size_t>(lights.size(), 1) * sizeof(GpuLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    for (size_t n = 0; n < lights.size(); ++n) {
+        const LightJob& job     = lights[n];
+        const Light&    light   = *job.light;
+        const bool      spot    = light.type == Light::Type::Spot;
+        const float     range   = std::max(light.range, 0.01f), half = glm::radians(light.angle * 0.5f);
+        const glm::vec3 forward = job.transform->forward(), position = job.transform->position;
+        const int       first   = firstLayer[n];
+        GpuLight        out;
+        out.positionRange = glm::vec4(position, range);
+        out.color         = glm::vec4(toLinear(light.color) * light.intensity, static_cast<float>(light.type));
+        out.direction     = glm::vec4(forward, std::cos(half));
+        out.params        = glm::vec4(std::cos(half * (1.0f - std::clamp(light.softness, 0.01f, 1.0f))), static_cast<float>(first), 0.0f, 0.0f);
+        out.bounds        = job.bounds;
+        if (first >= 0) {
+            Reach reach{!job.directional, job.bounds, view, entt::to_integral(job.entity), {}};  // a lamp would cover its own bulb
+            if (job.directional) {
+                ubo.shadowViewProj[first] = sunViewProj(-forward, camera, kLayerSize, out.params.z);
+                reach.frustum             = Frustum(ubo.shadowViewProj[first]);
+                reach.layers              = {first};
+            } else {
+                // Slightly wider than needed, so that filtering doesn't run over the edge.
+                const float     fov  = spot ? std::min(light.angle + 2.0f, 175.0f) : 91.0f;
+                const glm::mat4 lens = glm::perspective(glm::radians(fov), 1.0f, std::min(0.05f, range * 0.5f), range);
+                static const glm::vec3 kFaces[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+                out.params.z = 2.0f * std::tan(glm::radians(fov) * 0.5f) / static_cast<float>(kLayerSize);
+                for (int i = 0; i < layersOf(job); ++i) {
+                    const glm::vec3 d  = spot ? forward : kFaces[i];
+                    const glm::vec3 up = std::abs(d.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
+                    ubo.shadowViewProj[first + i] = lens * glm::lookAt(position, position + d, up);
+                    reach.layers.push_back(first + i);
+                }
+            }
+            reaches.push_back(std::move(reach));
+        }
+        std::memcpy(frame.lights.mapped + n * sizeof(GpuLight), &out, sizeof(out));
     }
-    ubo.params = glm::vec4(env.ambient, static_cast<float>(lightCount), shadowTexel, env.exposure);
-    ubo.fog    = glm::vec4(toLinear(env.fogColor), env.fog);
+    ubo.params = glm::vec4(env.ambient, static_cast<float>(lights.size()), sunTexel, env.exposure);
+    ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), 0, 0, 0);
     std::memcpy(frame.uniforms.mapped, &ubo, sizeof(ubo));
+
+    // ---- Objects. First count what there is of each mesh and level of detail, then write the instances ----
+    const float          pixels = 0.5f * static_cast<float>(ext.height) * std::abs(proj[1][1]);  // of something of size 1 at a distance of 1
+    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f));
+    const auto&          drawables = gpuScene_.drawables();
+    const auto&          registry  = scene.registry();
+    const auto*          meshes    = registry.storage<MeshRenderer>();
+    const auto*          transforms = registry.storage<Transform>();
+    const auto*          surfaces  = registry.storage<Surface>();
+    const size_t         entities  = meshes ? meshes->size() : 0;
+    auto surfaceOf = [&](entt::entity e) { return surfaces && surfaces->contains(e) ? &surfaces->get(e) : nullptr; };
+
+    const size_t levels = drawables.size() * kMaxLods;
+    const size_t grain  = std::max(kEntitiesPerJob, entities / (static_cast<size_t>(jobs::threads()) * 4) + 1);
+    struct Chunk {
+        std::vector<uint32_t> counts;  // per drawable and level
+        uint32_t              first = 0, count = 0;
+        std::vector<uint64_t> checksums;  // per reach
+        std::vector<Instance> blended;
+        std::vector<Direct>   blendedDraws;
+    };
+    std::vector<Chunk> chunks((entities + grain - 1) / grain);
+    jobs::parallelFor(entities, grain, [&](size_t begin, size_t end) {
+        Chunk& c = chunks[begin / grain];
+        c.counts.assign(levels, 0);
+        for (size_t k = begin; k < end; ++k) {
+            const entt::entity  e    = meshes->data()[k];
+            const MeshRenderer& mesh = meshes->get(e);
+            const Transform&    t    = transforms->get(e);
+            const float         r    = InstanceWriter::radius(t, mesh);
+            writer.drawables(mesh, surfaceOf(e), [&](uint32_t d) {
+                if (drawables[d].alphaMode == AlphaMode::Blend) return;
+                ++c.counts[d * kMaxLods + writer.lod(d, t, r)];
+                ++c.count;
+            });
+        }
+    });
+    std::vector<uint32_t> counts(levels, 0);
+    for (Chunk& c : chunks) {
+        c.first = p.culled;
+        p.culled += c.count;
+        for (size_t i = 0; i < levels; ++i) counts[i] += c.counts[i];
+    }
+
+    // One command for each that is in use: opaque ones first, then those with cut-outs.
+    std::vector<VkDrawIndexedIndirectCommand> commands;
+    std::vector<uint32_t>                     commandOf(levels, 0);
+    uint32_t                                  instanceOffset = 0;
+    for (const AlphaMode mode : {AlphaMode::Opaque, AlphaMode::Mask}) {
+        for (size_t i = 0; i < levels; ++i) {
+            const GpuScene::Drawable& d = drawables[i / kMaxLods];
+            if (!counts[i] || d.alphaMode != mode) continue;
+            const GpuScene::Drawable::Level& l = d.levels[i % kMaxLods];
+            commandOf[i] = static_cast<uint32_t>(commands.size());
+            commands.push_back({l.indexCount, 0, l.firstIndex, d.vertexOffset, instanceOffset});
+            instanceOffset += counts[i];
+        }
+        if (mode == AlphaMode::Opaque) p.opaqueCommands = static_cast<uint32_t>(commands.size());
+    }
+    p.commandCount = static_cast<uint32_t>(commands.size());
+
+    // The size with everything that is drawn directly is only known afterwards; blended objects are collected until then.
+    const uint32_t maxOutline = 4096;
+    size_t         blendedMax = 0;
+    for (const auto& d : drawables) blendedMax += d.alphaMode == AlphaMode::Blend;
+    if (blendedMax) {
+        std::vector<size_t> perChunk(chunks.size(), 0);
+        jobs::parallelFor(entities, grain, [&](size_t begin, size_t end) {
+            for (size_t k = begin; k < end; ++k) {
+                const entt::entity e = meshes->data()[k];
+                writer.drawables(meshes->get(e), surfaceOf(e), [&](uint32_t d) { perChunk[begin / grain] += drawables[d].alphaMode == AlphaMode::Blend; });
+            }
+        });
+        blendedMax = 0;
+        for (const size_t n : perChunk) blendedMax += n;
+    }
+    reserve(frame, frame.instances, 3, (p.culled + blendedMax + maxOutline + 3) * sizeof(Instance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    auto store = [&](uint32_t index, const Instance& i) { std::memcpy(frame.instances.mapped + size_t(index) * sizeof(Instance), &i, sizeof(i)); };
+
+    const uint32_t hidden = settings.gameView ? entt::to_integral(settings.hidden) : kNobody;
+    jobs::parallelFor(entities, grain, [&](size_t begin, size_t end) {
+        Chunk&   c  = chunks[begin / grain];
+        uint32_t at = c.first;
+        c.checksums.assign(reaches.size(), 0);
+        for (size_t k = begin; k < end; ++k) {
+            const entt::entity  e    = meshes->data()[k];
+            const MeshRenderer& mesh = meshes->get(e);
+            const Transform&    t    = transforms->get(e);
+            writer.write(e, t, mesh, surfaceOf(e), [&](Instance& i, uint32_t d) {
+                const uint32_t lod = writer.lod(d, t, i.radius);
+                if (drawables[d].alphaMode == AlphaMode::Blend) {
+                    if (i.entity == hidden || !view.contains(i.position, i.radius)) return;
+                    c.blendedDraws.push_back({d, lod, static_cast<uint32_t>(c.blended.size()), glm::distance(t.position, eye)});
+                    c.blended.push_back(i);
+                    return;
+                }
+                const uint32_t level = d * kMaxLods + lod;
+                i.command            = commandOf[level];
+                store(at++, i);
+                if (reaches.empty()) return;
+                const uint64_t checksum = shadowChecksum(i, level);
+                for (size_t r = 0; r < reaches.size(); ++r) {
+                    const Reach& reach = reaches[r];
+                    if (reach.excluded == i.entity) continue;
+                    const glm::vec3 to     = i.position - glm::vec3(reach.bounds);
+                    const float     limit  = i.radius + reach.bounds.w;
+                    if (reach.sphere ? glm::dot(to, to) <= limit * limit : reach.frustum.contains(i.position, i.radius)) c.checksums[r] += checksum;
+                }
+            });
+        }
+    });
+
+    // ---- Which shadow maps are out of date ----
+    for (size_t r = 0; r < reaches.size(); ++r) {
+        uint64_t checksum = mix(gpuScene_.version(), 1);
+        for (const Chunk& c : chunks) checksum += c.checksums[r];
+        for (const int layer : reaches[r].layers) {
+            ShadowState&     state  = layer < 0 ? sunShadow_ : layerShadows_[static_cast<size_t>(layer)];
+            const glm::mat4& matrix = layer < 0 ? ubo.lightViewProj : ubo.shadowViewProj[layer];
+            if (state.valid && state.owner == reaches[r].excluded && state.casters == checksum && state.viewProj == matrix) continue;
+            state = {matrix, checksum, reaches[r].excluded, true};
+            p.shadows.push_back({layer, matrix, reaches[r].excluded});
+        }
+    }
+
+    // ---- What is drawn one by one: transparent objects from back to front, the grid and the outline ----
+    uint32_t next = p.culled;
+    for (const Chunk& c : chunks) {
+        for (Direct d : c.blendedDraws) {
+            store(next, c.blended[d.instance]);
+            d.instance = next++;
+            p.blended.push_back(d);
+        }
+    }
+    std::stable_sort(p.blended.begin(), p.blended.end(), [](const Direct& a, const Direct& b) { return a.distance > b.distance; });
+
+    if (settings.showGrid && !settings.gameView) {
+        const glm::vec3 colors[] = {{0.24f, 0.25f, 0.28f}, {0.80f, 0.27f, 0.27f}, {0.27f, 0.45f, 0.85f}};
+        for (int i = 0; i < 3; ++i) {
+            Instance line{};
+            line.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+            line.scale    = glm::vec3(1.0f);
+            line.color    = glm::vec4(colors[i], 1.0f);
+            line.params.x = float(kPlain);
+            line.extra.x  = 1.0f;
+            line.maps.z   = GpuScene::kFlatNormal;
+            store(next, line);
+            p.grid.push_back({gpuScene_.grid(i), 0, next++, 0.0f});
+        }
+    }
+    const MeshRenderer* selected = scene.selected != entt::null ? scene.find<MeshRenderer>(scene.selected) : nullptr;
+    if (selected && wirePipeline_ && settings.showSelectionOutline && !settings.gameView) {
+        const Transform& t = scene.transform(scene.selected);
+        writer.write(scene.selected, t, *selected, scene.find<Surface>(scene.selected), [&](Instance i, uint32_t d) {
+            if (p.outline.size() >= maxOutline) return;
+            i.color  = {1.0f, 0.62f, 0.15f, 1.0f};
+            i.params = {float(kPlain), 0.0f, 0.0f, 0.0f};
+            store(next, i);
+            p.outline.push_back({d, writer.lod(d, t, i.radius), next++, 0.0f});
+        });
+    }
+
+    // ---- For the culling: the views, and the commands of each, still without instances ----
+    const uint32_t viewCount = 1 + static_cast<uint32_t>(p.shadows.size());
+    const size_t   total     = std::max<size_t>(size_t(viewCount) * p.commandCount, 1);
+    const size_t   size      = total * sizeof(VkDrawIndexedIndirectCommand);
+    reserve(frame, frame.views, 8, viewCount * sizeof(CullView), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    reserve(frame, frame.commandTemplate, 0, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging);
+    reserve(frame, frame.commands, 7, size,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu);
+    reserve(frame, frame.visible, 4, std::max<size_t>(size_t(viewCount) * p.culled, 1) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+    reserve(frame, frame.drawn, 0, std::max<size_t>(p.commandCount, 1) * sizeof(VkDrawIndexedIndirectCommand), VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+    for (uint32_t v = 0; v < viewCount; ++v) {
+        CullView      out{};
+        const Frustum f = v ? Frustum(p.shadows[v - 1].viewProj) : view;
+        std::copy(f.planes.begin(), f.planes.end(), out.planes);
+        out.eye      = glm::vec4(eye, v ? 0.0f : 0.25f / pixels);  // smaller than half a pixel across: not visible
+        out.excluded = v ? p.shadows[v - 1].excluded : hidden;
+        std::memcpy(frame.views.mapped + v * sizeof(CullView), &out, sizeof(out));
+        for (uint32_t c = 0; c < p.commandCount; ++c) {
+            VkDrawIndexedIndirectCommand command = commands[c];
+            command.firstInstance += v * p.culled;
+            std::memcpy(frame.commandTemplate.mapped + (size_t(v) * p.commandCount + c) * sizeof(command), &command, sizeof(command));
+        }
+    }
+
+    frame.stats.objects     = p.culled + static_cast<uint32_t>(blendedMax);
+    frame.stats.lights      = static_cast<uint32_t>(lights.size());
+    frame.stats.shadowMaps  = static_cast<uint32_t>(p.shadows.size());
+    frame.stats.drawn       = static_cast<uint32_t>(p.blended.size());
+    frame.stats.drawCalls   = static_cast<uint32_t>(p.blended.size() + p.grid.size() + p.outline.size());
+    frame.stats.triangles   = 0;
+    for (const Direct& d : p.blended) frame.stats.triangles += drawables[d.drawable].levels[d.lod].indexCount / 3;
+    return p;
+}
+
+void Renderer::readStats(Frame& frame) {
+    if (frame.drawn.mapped) {
+        std::vector<VkDrawIndexedIndirectCommand> commands(frame.commandCount);
+        if (!commands.empty()) std::memcpy(commands.data(), frame.drawn.mapped, commands.size() * sizeof(commands[0]));
+        for (const auto& c : commands) {
+            frame.stats.drawn += c.instanceCount;
+            frame.stats.triangles += uint64_t(c.instanceCount) * (c.indexCount / 3);
+            frame.stats.drawCalls += c.instanceCount > 0;
+        }
+        uint64_t t[kTimestamps]{};
+        if (frame.timestamps && vkGetQueryPoolResults(ctx_.device, frame.timestamps, 0, kTimestamps, sizeof(t), t, sizeof(t[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            auto ms = [&](int from, int to) { return static_cast<float>(static_cast<double>(t[to] - t[from]) * timestampPeriod_ * 1e-6); };
+            frame.stats.gpuCullMs   = ms(0, 1);
+            frame.stats.gpuShadowMs = ms(1, 2);
+            frame.stats.gpuMs       = ms(0, 3);
+        }
+        const GpuMemoryUse memory = ctx_.memoryUse();
+        frame.stats.gpuMemoryUsed     = memory.used;
+        frame.stats.gpuMemoryReserved = memory.reserved;
+        frame.stats.gpuAllocations    = memory.allocations;
+        stats_ = frame.stats;
+    }
+    frame.stats        = {};
+    frame.commandCount = 0;
+}
+
+void Renderer::drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout) {
+    const PushData push{shadowLayer, 0, 0, 0, 0};
+    vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+    constexpr uint32_t kStride = sizeof(VkDrawIndexedIndirectCommand);
+    const VkDeviceSize first   = VkDeviceSize(view) * p.commandCount * kStride;
+    if (p.opaqueCommands) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque);
+        vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first, p.opaqueCommands, kStride);
+    }
+    if (p.commandCount > p.opaqueCommands) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout);
+        vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first + VkDeviceSize(p.opaqueCommands) * kStride, p.commandCount - p.opaqueCommands, kStride);
+    }
+}
+
+void Renderer::drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::vector<Direct>& draws) {
+    if (draws.empty()) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    const PushData push{0, 1, 0, 0, 0};
+    vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+    for (const Direct& d : draws) {
+        const GpuScene::Drawable& drawable = gpuScene_.drawables()[d.drawable];
+        const auto&               level    = drawable.levels[d.lod];
+        vkCmdDrawIndexed(cmd, level.indexCount, 1, level.firstIndex, drawable.vertexOffset, d.instance);
+    }
+}
+
+// Draws the shadow maps that are out of date. They are shared by all frames in flight and are always left readable.
+void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p) {
+    constexpr VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    std::vector<VkImageMemoryBarrier2> barriers;
+    auto add = [&](VkImage image, uint32_t layer, uint32_t count, bool before, VkImageLayout from, VkImageLayout to) {
+        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask     = before ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kDepthStages : kDepthStages;
+        b.srcAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        b.dstStageMask     = before ? kDepthStages : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        b.dstAccessMask    = before ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        b.oldLayout        = from;
+        b.newLayout        = to;
+        b.image            = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, count};
+        barriers.push_back(b);
+    };
+    auto submit = [&] {
+        if (barriers.empty()) return;
+        VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        d.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
+        d.pImageMemoryBarriers    = barriers.data();
+        vkCmdPipelineBarrier2(cmd, &d);
+        barriers.clear();
+    };
+    if (!shadowMapsReady_) {  // the layout must be valid even if they are unused
+        add(shadowMap_.image, 0, 1, false, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        add(lightShadows_.image, 0, kShadowLayers, false, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        submit();
+        shadowMapsReady_ = true;
+    }
+    auto addAll = [&](bool before) {
+        const VkImageLayout drawing = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, reading = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        for (const ShadowView& s : p.shadows) {
+            add(s.layer < 0 ? shadowMap_.image : lightShadows_.image, static_cast<uint32_t>(std::max(s.layer, 0)), 1, before, before ? reading : drawing, before ? drawing : reading);
+        }
+        submit();
+    };
+    addAll(true);
+    for (size_t i = 0; i < p.shadows.size(); ++i) {
+        const ShadowView& s    = p.shadows[i];
+        const uint32_t    size = s.layer < 0 ? kShadowMapSize : kLayerSize;
+        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depth.imageView               = s.layer < 0 ? shadowMap_.view : lightShadowLayers_[static_cast<size_t>(s.layer)];
+        depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depth.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.clearValue.depthStencil = {1.0f, 0};
+        const VkRect2D  area{{0, 0}, {size, size}};
+        VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        pass.renderArea       = area;
+        pass.layerCount       = 1;
+        pass.pDepthAttachment = &depth;
+        vkCmdBeginRendering(cmd, &pass);
+        const VkViewport vp{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &area);
+        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, shadowPipeline_, shadowCutoutPipeline_);
+        vkCmdEndRendering(cmd);
+    }
+    addAll(false);
+}
+
+void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui) {
+    VkCommandBuffer    cmd  = frame.cmd;
+    const VkExtent2D   ext  = swapchain_.extent;
+    const bool         msaa = swapchain_.samples != VK_SAMPLE_COUNT_1_BIT;
+    const Environment& env  = scene.environment;
 
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
+    if (frame.timestamps) vkCmdResetQueryPool(cmd, frame.timestamps, 0, kTimestamps);
+    auto timestamp = [&](uint32_t i) { if (frame.timestamps) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frame.timestamps, i); };
 
-    const VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuffer_.buffer, &offset);
-    vkCmdBindIndexBuffer(cmd, indexBuffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
-    const VkDescriptorSet sets[] = {frame.descriptorSet, textureSet({-1, -1, -1, -1, -1})};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 2, sets, 0, nullptr);
+    // A picture for an agent or a file should be complete.
+    gpuScene_.update(cmd, frame.garbage, !captures_.empty());
+    const Prepared p   = prepare(frame, scene, camera);
+    frame.commandCount = p.commandCount;
 
-    std::vector<Draw> draws;
-    for (const auto [e, transform, mesh] : scene.registry().view<const Transform, const MeshRenderer>().each()) {
-        const size_t before = draws.size();
-        collectDraws(transform, mesh, scene.find<Surface>(e), camera.position(), draws);
-        for (size_t i = before; i < draws.size(); ++i) draws[i].entity = e;
+    // ---- The GPU finds out what is visible and which lights matter where ----
+    timestamp(0);
+    const VkDescriptorSet sets[] = {frame.descriptorSet, gpuScene_.textureSet()};
+    for (const VkPipelineBindPoint point : {VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS}) {
+        vkCmdBindDescriptorSets(cmd, point, pipelineLayout_, 0, 2, sets, 0, nullptr);
     }
-    // Opaque first, then cut-outs, then transparent ones from back to front.
-    std::stable_sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) {
-        if (a.alphaMode != b.alphaMode) return a.alphaMode < b.alphaMode;
-        return a.alphaMode == AlphaMode::Blend && a.distance > b.distance;
-    });
-
-    // Shadow maps: of the sun, and one layer for each view of the other lights. Their layout must be valid even if they are
-    // unused. They are shared by all frames in flight; the first barrier waits for the previous frame to finish reading it.
-    auto shadowBarrier = [&](VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
-                             VkAccessFlags2 dstAccess, VkImageLayout from, VkImageLayout to) {
-        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        b.srcStageMask     = srcStage;
-        b.srcAccessMask    = srcAccess;
-        b.dstStageMask     = dstStage;
-        b.dstAccessMask    = dstAccess;
-        b.oldLayout        = from;
-        b.newLayout        = to;
-        b.image            = shadowMap_.image;
-        b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
-        VkImageMemoryBarrier2 both[] = {b, b};
-        both[1].image                = lightShadows_.image;
-        VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        d.imageMemoryBarrierCount = 2;
-        d.pImageMemoryBarriers    = both;
-        vkCmdPipelineBarrier2(cmd, &d);
-    };
-    constexpr VkPipelineStageFlags2 kDepthStages =
-        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-    shadowBarrier(VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                  kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
-    if (env.shadows) drawShadows(cmd, shadowMap_.view, kShadowMapSize, ubo.lightViewProj, -1, entt::null, draws);
-    for (const ShadowView& s : shadowViews) {
-        drawShadows(cmd, lightShadowLayers_[static_cast<size_t>(s.layer)], kLayerSize, ubo.shadowViewProj[s.layer], s.layer, s.light, draws);
+    const PushData cull{0, 0, p.culled, 1 + static_cast<uint32_t>(p.shadows.size()), p.commandCount};
+    if (p.commandCount) {
+        const VkBufferCopy all{0, 0, VkDeviceSize(cull.viewCount) * p.commandCount * sizeof(VkDrawIndexedIndirectCommand)};
+        vkCmdCopyBuffer(cmd, frame.commandTemplate.buffer, frame.commands.buffer, 1, &all);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     }
-    shadowBarrier(kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(cull), &cull);
+    if (p.culled) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline_);
+        vkCmdDispatch(cmd, (p.culled + 63) / 64, 1, 1);
+    }
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightsPipeline_);
+    vkCmdDispatch(cmd, 1, 1, kGridZ);
+    memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+    if (p.commandCount) {
+        const VkBufferCopy main{0, 0, VkDeviceSize(p.commandCount) * sizeof(VkDrawIndexedIndirectCommand)};
+        vkCmdCopyBuffer(cmd, frame.commands.buffer, frame.drawn.buffer, 1, &main);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    }
+    timestamp(1);
+
+    const VkBuffer     vertices = gpuScene_.vertices();
+    const VkDeviceSize offset   = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &vertices, &offset);
+    vkCmdBindIndexBuffer(cmd, gpuScene_.indices(), 0, VK_INDEX_TYPE_UINT32);
+    recordShadows(cmd, frame, p);
+    timestamp(2);
 
     // Transition attachments into rendering layouts.
     std::vector<VkImageMemoryBarrier2> barriers;
@@ -1042,50 +1328,16 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    auto draw = [&](const MeshRange& range, const glm::mat4& model, const glm::vec3& color, int mode) {
-        PushData push{model, glm::vec4(color, 1.0f), glm::vec4(float(mode), 0.0f, 0.0f, 0.0f), glm::vec4(0.0f), glm::vec4(1.0f, 0.0f, 0.0f, 0.0f)};
-        vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
-        vkCmdDrawIndexed(cmd, range.indexCount, 1, range.firstIndex, range.vertexOffset, 0);
-    };
-
-    // Scene objects.
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, solidPipeline_);
-    const auto firstBlended = std::find_if(draws.begin(), draws.end(), [](const Draw& d) { return d.alphaMode == AlphaMode::Blend; });
-    auto       visible      = [&](const Draw& d) { return view.contains(d.center, d.radius) && !(settings.gameView && d.entity == settings.hidden); };
-    for (auto d = draws.begin(); d != firstBlended; ++d) if (visible(*d)) submitDraw(cmd, *d);
-
-    // Ground grid + coloured axes.
-    if (settings.showGrid && !settings.gameView) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline_);
-        const glm::mat4 identity(1.0f);
-        draw(gridRange_, identity, glm::vec3(0.24f, 0.25f, 0.28f), kPlain);
-        draw(axisXRange_, identity, glm::vec3(0.80f, 0.27f, 0.27f), kPlain);
-        draw(axisZRange_, identity, glm::vec3(0.27f, 0.45f, 0.85f), kPlain);
-    }
-
-    // Transparent parts, over the grid.
-    if (firstBlended != draws.end()) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline_);
-        for (auto d = firstBlended; d != draws.end(); ++d) if (visible(*d)) submitDraw(cmd, *d);
-    }
-
-    // Selection outline.
-    const MeshRenderer* selectedMesh = scene.selected != entt::null ? scene.find<MeshRenderer>(scene.selected) : nullptr;
-    if (selectedMesh && wirePipeline_ && settings.showSelectionOutline && !settings.gameView) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wirePipeline_);
-        std::vector<Draw> outline;
-        collectDraws(scene.transform(scene.selected), *selectedMesh, scene.find<Surface>(scene.selected), camera.position(), outline);
-        for (Draw& d : outline) {
-            d.color  = {1.0f, 0.62f, 0.15f, 1.0f};
-            d.params = {float(kPlain), 0.0f, 0.0f, 0.0f};
-            submitDraw(cmd, d);
-        }
-    }
+    drawIndirect(cmd, frame, p, 0, 0, solidPipeline_, cutoutPipeline_);
+    drawDirect(cmd, linePipeline_, p.grid);
+    drawDirect(cmd, blendPipeline_, p.blended);  // over the grid
+    drawDirect(cmd, wirePipeline_, p.outline);
 
     // Editor UI on top.
     if (ui) ImGui_ImplVulkan_RenderDrawData(ui, cmd);
 
     vkCmdEndRendering(cmd);
+    timestamp(3);
 
     if (!captures_.empty() && swapchain_.canCopyFrom) recordCapture(cmd, swapchain_.images[imageIndex]);
 

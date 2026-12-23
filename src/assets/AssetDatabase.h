@@ -3,6 +3,7 @@
 #include "assets/Preview.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -16,7 +17,7 @@ struct AssetInfo {
     std::string  name;  // relative to the asset folder, with forward slashes
     AssetType    type  = AssetType::Model;
     State        state = State::Pending;  // of the preview
-    AssetPreview preview;
+    AssetPreview preview;       // without the thumbnail; see AssetDatabase::thumbnail()
     std::string  error;         // why the preview failed
     uint64_t     revision = 0;  // changes with the preview
     uint64_t     fileSize = 0;
@@ -38,6 +39,8 @@ public:
 
     const std::vector<AssetInfo>& assets() const { return assets_; }  // sorted by name
     const AssetInfo*              find(const std::string& pathOrName) const;
+    // The picture itself, which is only kept in memory for some assets; otherwise read from the cache on disk.
+    Image                         thumbnail(const AssetInfo& asset) const;
     int                           pending() const;  // previews still to be made
     bool                          scanned() const { return scanned_; }  // false until the folder has been read once
     bool                          truncated() const { return truncated_; }
@@ -54,4 +57,6 @@ private:
     bool                    scanned_   = false;
     bool                    truncated_ = false;
     std::unique_ptr<Shared> shared_;
+    std::string             cacheFolder_;
+    std::map<std::string, Image> thumbnails_;  // recent ones, by path
 };

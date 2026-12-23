@@ -5,8 +5,32 @@
 #include <string>
 
 class Window;
+typedef struct VmaAllocator_T*  VmaAllocator;
+typedef struct VmaAllocation_T* VmaAllocation;
 
-// Owns the core Vulkan objects: instance, surface, physical/logical device, queue.
+struct GpuBuffer {
+    VkBuffer      buffer = VK_NULL_HANDLE;
+    VmaAllocation memory = nullptr;
+    VkDeviceSize  size   = 0;
+    uint8_t*      mapped = nullptr;
+};
+
+struct GpuImage {
+    VkImage       image  = VK_NULL_HANDLE;
+    VmaAllocation memory = nullptr;
+    VkImageView   view   = VK_NULL_HANDLE;
+};
+
+struct GpuMemoryUse {
+    uint32_t     allocations = 0;
+    VkDeviceSize used = 0, reserved = 0;
+};
+
+// Gpu: fastest for the GPU, filled by copying. Upload: written by the CPU and read by the GPU every frame, in GPU memory
+// if possible. Staging: to copy from. Readback: written by the GPU, read by the CPU.
+enum class Memory { Gpu, Upload, Staging, Readback };
+
+// Owns the core Vulkan objects: instance, surface, physical/logical device, queue and memory.
 class VulkanContext {
 public:
     explicit VulkanContext(Window& window);
@@ -15,7 +39,11 @@ public:
     VulkanContext(const VulkanContext&) = delete;
     VulkanContext& operator=(const VulkanContext&) = delete;
 
-    uint32_t findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags properties) const;
+    GpuBuffer    createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Memory memory) const;
+    GpuImage     createImage(const VkImageCreateInfo& info, VkImageAspectFlags aspect) const;  // with a view of all of it
+    void         destroy(GpuBuffer& buffer) const;  // empty ones are ignored
+    void         destroy(GpuImage& image) const;
+    GpuMemoryUse memoryUse() const;
 
     VkInstance       instance       = VK_NULL_HANDLE;
     VkSurfaceKHR     surface        = VK_NULL_HANDLE;
@@ -23,6 +51,7 @@ public:
     VkDevice         device         = VK_NULL_HANDLE;
     VkQueue          queue          = VK_NULL_HANDLE;  // graphics + present
     uint32_t         queueFamily    = 0;
+    VmaAllocator     allocator      = nullptr;
 
     std::string           deviceName;
     VkSampleCountFlagBits msaaSamples        = VK_SAMPLE_COUNT_1_BIT;
@@ -33,6 +62,8 @@ private:
     void createInstance();
     void pickPhysicalDevice();
     void createDevice();
+    void createAllocator();
+    void destroyAllocator();
 
     bool validationEnabled_ = false;
     VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;

@@ -58,6 +58,9 @@ set(ENABLE_ALL_WARNINGS             OFF CACHE BOOL "" FORCE)
 # Must match the rest of the program: without this, Jolt is built with another layout of std::exception,
 # the linker mixes the two, and throwing any exception corrupts memory.
 set(CPP_EXCEPTIONS_ENABLED          ON  CACHE BOOL "" FORCE)
+# Measuring tools of Jolt itself, which cost time in every step.
+set(PROFILER_IN_DEBUG_AND_RELEASE        OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE  OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(jolt
     GIT_REPOSITORY https://github.com/jrouwe/JoltPhysics.git
     GIT_TAG        v5.3.0
@@ -71,6 +74,13 @@ FetchContent_Declare(entt
     GIT_TAG        v4.0.0
     GIT_SHALLOW    TRUE
     SYSTEM)
+
+# Vulkan Memory Allocator - many buffers and images in few blocks of GPU memory
+FetchContent_Declare(vma
+    GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+    GIT_TAG        v3.4.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _not_a_dir)
 
 # cgltf - glTF parser
 FetchContent_Declare(cgltf
@@ -112,7 +122,7 @@ set(DRACO_INSTALL OFF CACHE BOOL "" FORCE)
 declare_sparse(draco  https://github.com/google/draco.git 1.5.9 "src;cmake" EXCLUDE_FROM_ALL SYSTEM)
 declare_sparse(basisu https://github.com/BinomialLLC/basis_universal.git v2_1_0r "transcoder;zstd" SOURCE_SUBDIR _not_a_dir)
 
-FetchContent_MakeAvailable(glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu)
+FetchContent_MakeAvailable(vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu)
 
 add_library(basisu_transcoder STATIC ${basisu_SOURCE_DIR}/transcoder/basisu_transcoder.cpp ${basisu_SOURCE_DIR}/zstd/zstddeclib.c)
 target_include_directories(basisu_transcoder SYSTEM PUBLIC ${basisu_SOURCE_DIR}/transcoder)
@@ -124,6 +134,8 @@ endif()
 # Importing models and images, and the watched asset folder. Needs no window or GPU.
 find_package(Threads REQUIRED)
 add_library(assets STATIC
+    src/core/Jobs.cpp
+    src/assets/Lods.cpp
     src/assets/ThirdParty.cpp
     src/assets/Files.cpp
     src/assets/Image.cpp
@@ -186,14 +198,14 @@ set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
-set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag)
+set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})
     set(out ${SHADER_OUT_DIR}/${shader}.spv)
     add_custom_command(
         OUTPUT  ${out}
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.3 -O -o ${out} ${SHADER_SRC_DIR}/${shader}
-        DEPENDS ${SHADER_SRC_DIR}/${shader} ${SHADER_SRC_DIR}/frame.glsl
+        DEPENDS ${SHADER_SRC_DIR}/${shader} ${SHADER_SRC_DIR}/frame.glsl ${SHADER_SRC_DIR}/vertex.glsl
         COMMENT "Compiling shader ${shader}")
     list(APPEND SPIRV_FILES ${out})
 endforeach()
@@ -207,17 +219,21 @@ add_executable(VulkanEngine
     src/core/Window.cpp
     src/render/VulkanContext.cpp
     src/render/Swapchain.cpp
+    src/render/GpuMemory.cpp
     src/render/GpuTextures.cpp
+    src/render/GpuScene.cpp
     src/render/Renderer.cpp
     src/render/MeshLibrary.cpp
     src/render/TextureLibrary.cpp
     src/scene/Components.cpp
     src/scene/Scene.cpp
+    src/scene/Snapshot.cpp
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
     src/scene/CameraDirector.cpp
     src/physics/PhysicsWorld.cpp
     src/core/FileDialog.cpp
+    src/core/ProcessMemory.cpp
     src/editor/Editor.cpp
     src/editor/EditorSession.cpp
     src/editor/EditorHost.cpp
@@ -228,6 +244,7 @@ add_executable(VulkanEngine
     src/editor/Theme.cpp)
 
 target_include_directories(VulkanEngine PRIVATE src)
+target_include_directories(VulkanEngine SYSTEM PRIVATE ${vma_SOURCE_DIR}/include)
 target_link_libraries(VulkanEngine PRIVATE volk glfw glm::glm imgui nlohmann_json::nlohmann_json Jolt agent)
 if(WIN32)
     target_link_libraries(VulkanEngine PRIVATE dwmapi comdlg32 ole32)  # dark title bar, file dialogs
@@ -258,6 +275,7 @@ add_executable(engine_tests
     src/render/TextureLibrary.cpp
     src/scene/Components.cpp
     src/scene/Scene.cpp
+    src/scene/Snapshot.cpp
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
     src/scene/CameraDirector.cpp
@@ -270,6 +288,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite history ecs cameras obj io physics tools mcp gltf assets compression)
+foreach(suite jobs memory history ecs cameras obj io physics tools mcp gltf assets compression)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

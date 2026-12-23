@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+
+// For each view (the camera and every shadow map that has to be drawn): lists the instances that are inside, and counts
+// them in the draw commands.
+layout(local_size_x = 64) in;
+
+struct View {
+    vec4 planes[6];
+    vec4 eye;       // w = smallest radius worth drawing at a distance of 1
+    uint excluded;  // entity that this view leaves out
+    uint pad0, pad1, pad2;
+};
+struct Command {
+    uint indexCount, instanceCount, firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 4) writeonly buffer Visible { uint visible[]; };
+layout(std430, set = 0, binding = 7) buffer Commands { Command commands[]; };
+layout(std430, set = 0, binding = 8) readonly buffer Views { View views[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.instanceCount) return;
+    vec3  center = instances[i].position;
+    float radius = instances[i].radius;
+    for (uint v = 0; v < pc.viewCount; ++v) {
+        if (views[v].excluded == instances[i].entity) continue;
+        if (radius < views[v].eye.w * distance(views[v].eye.xyz, center)) continue;
+        bool inside = true;
+        for (int p = 0; p < 6; ++p) inside = inside && dot(views[v].planes[p].xyz, center) + views[v].planes[p].w >= -radius;
+        if (!inside) continue;
+        uint c    = v * pc.commandCount + instances[i].command;
+        uint slot = atomicAdd(commands[c].instanceCount, 1);
+        visible[commands[c].firstInstance + slot] = i;
+    }
+}

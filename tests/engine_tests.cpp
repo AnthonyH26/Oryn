@@ -1,5 +1,7 @@
 // Headless tests for the non-rendering parts of the engine: run with ctest or directly.
-// Usage: engine_tests [history|ecs|cameras|obj|io|physics|tools|mcp|gltf|assets|compression]
+// Usage: engine_tests [jobs|memory|history|ecs|cameras|obj|io|physics|tools|mcp|gltf|assets|compression]
+#include "assets/Lods.h"
+#include "core/Jobs.h"
 #include "physics/PhysicsWorld.h"
 #include "render/MeshLibrary.h"
 #include "scene/Camera.h"
@@ -8,11 +10,18 @@
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
 
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
 
 #include "check.h"
 
@@ -34,6 +43,124 @@ namespace {
 
 
 void writeText(const std::filesystem::path& path, const std::string& text) { std::ofstream(path, std::ios::binary) << text; }
+
+void testJobs() {
+    // Every item once, also when nested and from several threads at once.
+    std::vector<std::thread> callers;
+    std::atomic<int>         wrong{0};
+    for (int c = 0; c < 4; ++c) {
+        callers.emplace_back([&] {
+            for (int round = 0; round < 50; ++round) {
+                std::vector<std::atomic<int>> hits(10007);
+                jobs::parallelFor(hits.size(), 1000, [&](size_t begin, size_t end) {
+                    if (begin % 1000 || end - begin > 1000) ++wrong;
+                    jobs::parallelFor(end - begin, 100, [&](size_t b, size_t e) { for (size_t i = b; i < e; ++i) ++hits[begin + i]; });
+                });
+                for (const auto& h : hits) if (h != 1) ++wrong;
+            }
+        });
+    }
+    for (std::thread& t : callers) t.join();
+    CHECK(wrong == 0);
+    bool caught = false;
+    try {
+        jobs::parallelFor(100, 1, [](size_t i, size_t) { if (i == 42) throw std::runtime_error("42"); });
+    } catch (const std::runtime_error& e) {
+        caught = std::string(e.what()) == "42";
+    }
+    CHECK(caught);
+    CHECK(jobs::threads() == std::max(1, static_cast<int>(std::thread::hardware_concurrency())));
+
+    // Rotations agree with the matrices of the gizmo.
+    Transform t;
+    t.rotation = {25.0f, -130.0f, 71.0f};
+    const glm::mat3 a(t.matrix()), b = glm::mat3_cast(t.orientation());
+    for (int i = 0; i < 3; ++i) CHECK(glm::distance(a[i], b[i]) < 1e-4f);
+
+    // Simpler versions stay close to the original.
+    MeshData sphere = primitiveMesh(PrimitiveType::Sphere);
+    buildLods(sphere);
+    CHECK(sphere.lods.size() >= 2);
+    size_t before = sphere.indices.size();
+    for (const MeshLod& lod : sphere.lods) {
+        CHECK(lod.indexCount < before && lod.indexCount % 3 == 0 && lod.parts.size() == 1 && lod.errors[0] < 0.1f);
+        before = lod.indexCount;
+        for (uint32_t i = 0; i < lod.indexCount; ++i) CHECK(sphere.lodIndices[lod.firstIndex + i] < sphere.vertices.size());
+    }
+    MeshData cube = primitiveMesh(PrimitiveType::Cube);
+    buildLods(cube);
+    CHECK(cube.lods.empty() && cube.indices.size() == 36);
+}
+
+// Doing the same things again must not need more memory. Counts exactly in Debug builds.
+void testMemory() {
+    const auto path = tempDir("memory") / "tri.obj";
+    writeText(path, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    const std::string model = MeshLibrary::toUtf8(path), file = MeshLibrary::toUtf8(tempDir("memory") / "m.scene");
+    std::string       message;
+    Camera            camera;
+    {
+        Scene scene;
+        scene.addModel(MeshLibrary::load(model, message), {0, 0, 0});
+        scene.addPlayer({3, 1, 0});
+        for (int i = 0; i < 40; ++i) scene.add(static_cast<PrimitiveType>(i % kPrimitiveCount), {i % 7, 1 + i, i % 5});
+        CHECK(saveScene(file, scene.state(), camera, message));
+    }
+    auto cycle = [&] {
+        SceneState state;
+        CHECK(loadScene(file, state, camera, message));
+        Scene   scene;
+        History history;
+        scene.load(std::move(state));
+        history.reset(scene);
+        const SceneSnapshot before = history.current();
+        {
+            PhysicsWorld world(scene);
+            for (int i = 0; i < 30; ++i) world.update(scene, 1.0f / 60.0f, {});
+        }
+        before.restore(scene, 0);
+        for (int i = 0; i < 20; ++i) {
+            scene.duplicate(scene.entities()[static_cast<size_t>(i)]);
+            history.commit(scene);
+        }
+        while (history.canUndo()) history.undo(scene);
+        CHECK(history.current() == before && before.matches(scene));
+        MeshLibrary::releaseUnused({}, {});
+    };
+    for (int i = 0; i < 3; ++i) cycle();
+#ifdef _DEBUG
+    _CrtMemState start, end, difference;
+    _CrtMemCheckpoint(&start);
+    for (int i = 0; i < 5; ++i) cycle();
+    _CrtMemCheckpoint(&end);
+    _CrtMemDifference(&difference, &start, &end);
+    std::cout << "kept after 5 rounds: " << difference.lCounts[_NORMAL_BLOCK] << " blocks, " << difference.lSizes[_NORMAL_BLOCK] << " bytes\n";
+    CHECK(end.lCounts[_NORMAL_BLOCK] <= start.lCounts[_NORMAL_BLOCK] + 8);
+#endif
+
+    // Undo steps share what has not changed.
+    Scene scene;
+    for (int i = 0; i < 1000; ++i) scene.add(PrimitiveType::Cube, {i, 0, 0});
+    History history;
+    history.reset(scene);
+    const SceneSnapshot first = history.current();
+    scene.transform(scene.entities()[500]).position.y = 5.0f;
+    history.commit(scene);
+    int shared = 0;
+    for (size_t i = 0; i < 1000; ++i) shared += &first.entity(i) == &history.current().entity(i);
+    CHECK(shared == 999 && !(first == history.current()));
+    scene.duplicate(scene.entities()[10]);  // moves the others
+    history.commit(scene);
+    CHECK(history.current().size() == 1001 && &history.current().entity(12) == &first.entity(11));
+
+    // Unloaded models come back under the same id.
+    const int id = MeshLibrary::load(model, message);
+    MeshLibrary::releaseUnused({}, {});
+    CHECK(!MeshLibrary::get(id).loaded && MeshLibrary::get(id).data.vertices.empty());
+    CHECK(MeshLibrary::load(model, message) == id && MeshLibrary::get(id).loaded && MeshLibrary::get(id).data.vertices.size() == 3);
+    MeshLibrary::releaseUnused({id}, {});
+    CHECK(MeshLibrary::get(id).loaded);
+}
 
 void testHistory() {
     Scene   scene;
@@ -370,6 +497,15 @@ void testPhysics() {
         simulate(scene, 3.0f);
         CHECK(std::abs(y(scene, lamp) - 3.0f) < 0.05f && y(scene, shelf) == 2.0f);
     }
+    {  // A flat model can fall, too.
+        const auto path = tempDir("physics") / "sheet.obj";
+        writeText(path, "v 0 0 0\nv 1 0 0\nv 0 0 1\nf 1 3 2\n");
+        Scene              scene;
+        std::string        error;
+        const entt::entity sheet = scene.addModel(MeshLibrary::load(MeshLibrary::toUtf8(path), error), {0, 3, 0});
+        simulate(scene, 3.0f);
+        CHECK(std::abs(y(scene, sheet)) < 0.05f);
+    }
     {  // The player walks at its speed, stays upright and jumps to its jump height.
         Scene              scene;
         const entt::entity walker = scene.addPlayer({0, 0.5f, 0});
@@ -395,7 +531,16 @@ void testPhysics() {
 
 int main(int argc, char** argv) {
     const std::string only = argc > 1 ? argv[1] : "";
+#ifdef _DEBUG
+    // Failed assertions should end up in the log instead of a dialog.
+    for (const int type : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+        _CrtSetReportMode(type, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+    }
+#endif
     try {
+        if (only.empty() || only == "jobs") testJobs();
+        if (only.empty() || only == "memory") testMemory();
         if (only.empty() || only == "history") testHistory();
         if (only.empty() || only == "ecs") testEcs();
         if (only.empty() || only == "cameras") testCameras();

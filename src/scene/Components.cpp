@@ -23,8 +23,8 @@ void Transform::setFromMatrix(const glm::mat4& m) {
 }
 
 glm::quat Transform::orientation() const {
-    const glm::mat4 m = matrix();
-    return glm::normalize(glm::quat_cast(glm::mat3(glm::normalize(glm::vec3(m[0])), glm::normalize(glm::vec3(m[1])), glm::normalize(glm::vec3(m[2])))));
+    const glm::vec3 half = glm::radians(rotation) * 0.5f, s = glm::sin(half), c = glm::cos(half);
+    return glm::quat(c.z, 0, 0, s.z) * glm::quat(c.y, 0, s.y, 0) * glm::quat(c.x, s.x, 0, 0);
 }
 
 glm::vec3 Transform::forward() const { return -glm::normalize(glm::vec3(matrix()[2])); }

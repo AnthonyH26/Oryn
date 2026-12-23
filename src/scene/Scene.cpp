@@ -3,6 +3,7 @@
 #include "render/MeshLibrary.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <unordered_map>
 
@@ -21,16 +22,24 @@ glm::vec3 Environment::directionToSun() const {
 }
 
 entt::entity Scene::findById(EntityId id) const {
-    const auto it = std::find_if(order_.begin(), order_.end(), [&](entt::entity e) { return this->id(e) == id; });
-    return it == order_.end() ? entt::entity{entt::null} : *it;
+    const auto it = byId_.find(id);
+    return it == byId_.end() ? entt::entity{entt::null} : it->second;
 }
 
 // "Cube 1", "Cube 2", ...: the lowest number not used yet.
 std::string Scene::uniqueName(const std::string& base) const {
-    for (int n = 1;; ++n) {
-        std::string candidate = base + " " + std::to_string(n);
-        if (std::none_of(order_.begin(), order_.end(), [&](entt::entity e) { return name(e) == candidate; })) return candidate;
+    std::vector<bool> used(order_.size() + 2);  // one of these numbers must be free
+    for (const entt::entity e : order_) {
+        const std::string& other = name(e);
+        if (other.size() <= base.size() + 1 || other[base.size()] != ' ' || other[base.size() + 1] == '0' || other.compare(0, base.size(), base) != 0) continue;
+        size_t      number = 0;
+        const char* end    = other.data() + other.size();
+        const auto  result = std::from_chars(other.data() + base.size() + 1, end, number);
+        if (result.ec == std::errc() && result.ptr == end && number < used.size()) used[number] = true;
     }
+    size_t n = 1;
+    while (used[n]) ++n;
+    return base + " " + std::to_string(n);
 }
 
 entt::entity Scene::insert(EntityData data, size_t at) {
@@ -38,6 +47,7 @@ entt::entity Scene::insert(EntityData data, size_t at) {
     if (data.id == 0) data.id = nextId_;
     nextId_ = std::max(nextId_, data.id + 1);
     registry_.emplace<Identity>(e, data.id);
+    byId_[data.id] = e;
     registry_.emplace<Transform>(e);
     setData(e, data);
     order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(at), e);
@@ -133,6 +143,7 @@ void Scene::remove(entt::entity e) {
     const auto it = std::find(order_.begin(), order_.end(), e);
     if (it == order_.end()) return;
     order_.erase(it);
+    byId_.erase(id(e));
     registry_.destroy(e);
     if (selected == e) selected = entt::null;
 }
@@ -170,17 +181,21 @@ SceneState Scene::state() const {
 bool Scene::matches(const SceneState& state) const {
     if (order_.size() != state.entities.size() || !(environment == state.environment)) return false;
     for (size_t i = 0; i < order_.size(); ++i) {
-        const entt::entity e    = order_[i];
-        const EntityData&  d    = state.entities[i];
-        bool               same = id(e) == d.id && name(e) == d.name && transform(e) == d.transform;
-        Components::forEach([&]<typename C>() {
-            const C*    live  = find<C>(e);
-            const auto& saved = d.get<C>();
-            same              = same && (live != nullptr) == saved.has_value() && (!live || *live == *saved);
-        });
-        if (!same) return false;
+        if (!matches(order_[i], state.entities[i])) return false;
     }
     return true;
+}
+
+bool Scene::matches(entt::entity e, const EntityData& d) const {
+    const Identity& identity = registry_.get<Identity>(e);
+    bool            same     = identity.id == d.id && transform(e) == d.transform && identity.name == d.name;
+    Components::forEach([&]<typename C>() {
+        if (!same) return;
+        const C*    live  = find<C>(e);
+        const auto& saved = d.get<C>();
+        same              = (live != nullptr) == saved.has_value() && (!live || *live == *saved);
+    });
+    return same;
 }
 
 void Scene::load(SceneState state) {
@@ -200,9 +215,16 @@ void Scene::load(SceneState state) {
 }
 
 void Scene::setState(const SceneState& state, EntityId selection) {
+    rebuild(state.environment, state.entities.size(), [&](size_t i) -> const EntityData& { return state.entities[i]; }, selection);
+}
+
+void Scene::rebuild(const Environment& env, size_t count, const std::function<const EntityData&(size_t)>& entity, EntityId selection) {
     registry_.clear();
     order_.clear();
-    environment = state.environment;
-    for (const EntityData& d : state.entities) append(d);
+    byId_.clear();
+    order_.reserve(count);
+    byId_.reserve(count);
+    environment = env;
+    for (size_t i = 0; i < count; ++i) append(entity(i));
     selected = selection ? findById(selection) : entt::entity{entt::null};
 }

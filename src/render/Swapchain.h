@@ -1,16 +1,8 @@
 #pragma once
 
-#include "render/VkCommon.h"
+#include "render/VulkanContext.h"
 
 #include <vector>
-
-class VulkanContext;
-
-struct GpuImage {
-    VkImage        image  = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    VkImageView    view   = VK_NULL_HANDLE;
-};
 
 // The swapchain plus everything whose size depends on it: image views, the multisampled
 // colour target, the depth buffer, and one "render finished" semaphore per swapchain image.
@@ -40,7 +32,6 @@ public:
 private:
     void create(VkExtent2D windowExtent, VkSwapchainKHR oldSwapchain);
     void createImage(GpuImage& img, VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlags aspect);
-    void destroyImage(GpuImage& img);
     void destroyDependents();
 
     VulkanContext& ctx_;

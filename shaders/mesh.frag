@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
 #include "frame.glsl"
 
 layout(location = 0) in vec3 vWorldPos;
@@ -8,18 +9,23 @@ layout(location = 2) in vec3 vObjectPos;
 layout(location = 3) in vec2 vUv;
 layout(location = 4) in vec4 vTangent;  // w = 0 if unknown
 layout(location = 5) in vec4 vColor;
+layout(location = 6) flat in uint vInstance;
 
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 1) uniform sampler2DShadow shadowMap;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow lightShadowMaps;
 
-// White, or a flat normal, where the material has no texture.
-layout(set = 1, binding = 0) uniform sampler2D baseColorMap;
-layout(set = 1, binding = 1) uniform sampler2D metallicRoughnessMap;
-layout(set = 1, binding = 2) uniform sampler2D normalMap;
-layout(set = 1, binding = 3) uniform sampler2D occlusionMap;
-layout(set = 1, binding = 4) uniform sampler2D emissiveMap;
+layout(std430, set = 0, binding = 6) readonly buffer Cells { Cell cells[]; };
+
+// All textures. The first is white and the second a flat normal, for materials without one.
+layout(set = 1, binding = 0) uniform sampler2D textures[];
+
+// Without cut-outs, the GPU can skip hidden pixels before running this shader.
+layout(constant_id = 0) const bool CUTOUT = false;
+
+#define material instances[vInstance]
+vec4 map(uint index) { return texture(textures[nonuniformEXT(index)], vUv); }
 
 const float TAU = 6.28318530718;
 
@@ -64,10 +70,10 @@ float sunVisibility(vec3 N, float NdotL) {
 
 // The same for the lights of the scene. `fromLight` points from the light to the surface.
 float lightVisibility(int i, vec3 N, vec3 fromLight, float NdotL) {
-    int layer = int(floor(frame.lights[i].params.y + 0.5));
+    int layer = int(floor(lights[i].params.y + 0.5));
     if (layer < 0 || NdotL <= 0.0) return 1.0;
-    int   type  = int(frame.lights[i].color.w + 0.5);
-    float texel = frame.lights[i].params.z;
+    int   type  = int(lights[i].color.w + 0.5);
+    float texel = lights[i].params.z;
     if (type != LIGHT_DIRECTIONAL) texel *= length(fromLight);
     if (type == LIGHT_POINT) {  // six layers: +X -X +Y -Y +Z -Z
         vec3 a = abs(fromLight);
@@ -116,7 +122,7 @@ vec3 surfaceNormal() {
     vec3  px = dFdx(vWorldPos), py = dFdy(vWorldPos);
     vec2  ux = dFdx(vUv), uy = dFdy(vUv);
     float det = ux.x * uy.y - uy.x * ux.y;
-    if (pc.params.w == 0.0) return N;
+    if (material.params.w == 0.0) return N;
 
     vec3 T, B;
     if (vTangent.w != 0.0) {
@@ -131,34 +137,34 @@ vec3 surfaceNormal() {
         T = normalize(T);
         B = cross(N, T) * (dot(cross(N, T), B) < 0.0 ? -1.0 : 1.0);
     }
-    vec3 n = texture(normalMap, vUv).xyz * 2.0 - 1.0;
-    n.xy *= pc.params.w;
+    vec3 n = map(material.maps.z).xyz * 2.0 - 1.0;
+    n.xy *= material.params.w;
     return normalize(T * n.x + B * n.y + N * max(n.z, 1e-3));
 }
 
 void main() {
-    int mode = int(pc.params.x + 0.5);
+    int mode = int(material.params.x + 0.5);
     if (mode == MODE_PLAIN) {
-        outColor = vec4(pc.color.rgb, 1.0);
+        outColor = vec4(material.color.rgb, 1.0);
         return;
     }
 
-    vec4 base = pc.color * vColor * texture(baseColorMap, vUv);
+    vec4 base = material.color * vColor * map(material.maps.x);
     vec3 N    = surfaceNormal();
-    vec3 mr   = texture(metallicRoughnessMap, vUv).rgb;
-    vec3 glow = pc.emissive.rgb * texture(emissiveMap, vUv).rgb;
-    float occlusion = mix(1.0, texture(occlusionMap, vUv).r, pc.extra.y);
-    if (base.a < pc.emissive.w) discard;
+    vec3 mr   = map(material.maps.y).rgb;
+    vec3 glow = material.emissive.rgb * map(material.emissiveMap).rgb;
+    float occlusion = mix(1.0, map(material.maps.w).r, material.extra.y);
+    if (CUTOUT && base.a < material.emissive.w) discard;
     if (mode == MODE_RAINBOW) base.rgb = toLinear(rainbow(vObjectPos));
-    float opacity = pc.extra.w > 0.5 ? base.a : 1.0;
+    float opacity = material.extra.w > 0.5 ? base.a : 1.0;
     if (mode == MODE_UNLIT) {
         outColor = vec4(finish(base.rgb + glow), opacity);
         return;
     }
 
     vec3  albedo    = base.rgb;
-    float roughness = clamp(pc.params.y * mr.g, 0.05, 1.0);
-    float metallic  = clamp(pc.params.z * mr.b, 0.0, 1.0);
+    float roughness = clamp(material.params.y * mr.g, 0.05, 1.0);
+    float metallic  = clamp(material.params.z * mr.b, 0.0, 1.0);
     vec3  F0        = mix(vec3(0.04), albedo, metallic);
     float alpha     = roughness * roughness;
 
@@ -173,26 +179,31 @@ void main() {
     vec3 L = frame.toSun.xyz;
     color += shade(N, V, L, albedo, F0, metallic, alpha) * frame.sunColor.rgb * sunVisibility(N, dot(N, L));
 
-    int count = int(frame.params.y + 0.5);
-    for (int i = 0; i < count; ++i) {
-        int type = int(frame.lights[i].color.w + 0.5);
-        if (type == LIGHT_DIRECTIONAL) {
-            vec3 D = -frame.lights[i].direction.xyz;
-            color += shade(N, V, D, albedo, F0, metallic, alpha) * frame.lights[i].color.rgb * lightVisibility(i, N, -D, dot(N, D));
-            continue;
-        }
-        vec3  toLight = frame.lights[i].positionRange.xyz - vWorldPos;
+    for (int i = 0; i < int(frame.counts.x); ++i) {
+        vec3 D = -lights[i].direction.xyz;
+        color += shade(N, V, D, albedo, F0, metallic, alpha) * lights[i].color.rgb * lightVisibility(i, N, -D, dot(N, D));
+    }
+
+    float depth = dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
+    float slice = log(max(depth, 1e-4) / frame.clusters.z) / log(frame.clusters.w / frame.clusters.z) * float(GRID.z);
+    uvec3 at    = min(uvec3(gl_FragCoord.xy / frame.clusters.xy * vec2(GRID.xy), max(slice, 0.0)), GRID - 1u);
+    uint  cell  = at.x + GRID.x * (at.y + GRID.y * at.z);
+    uint  count = cells[cell].count;
+    for (uint k = 0u; k < count; ++k) {
+        int   i       = int(cells[cell].lights[k]);
+        int   type    = int(lights[i].color.w + 0.5);
+        vec3  toLight = lights[i].positionRange.xyz - vWorldPos;
         float dist    = length(toLight);
-        float x       = dist / frame.lights[i].positionRange.w;
+        float x       = dist / lights[i].positionRange.w;
         float window  = clamp(1.0 - x * x * x * x, 0.0, 1.0);  // reaches exactly zero at the range
         float falloff = window * window / (dist * dist + 1.0);
         vec3  dir     = toLight / max(dist, 1e-4);
-        if (type == LIGHT_SPOT) falloff *= smoothstep(frame.lights[i].direction.w, frame.lights[i].params.x, dot(-dir, frame.lights[i].direction.xyz));
+        if (type == LIGHT_SPOT) falloff *= smoothstep(lights[i].direction.w, lights[i].params.x, dot(-dir, lights[i].direction.xyz));
         if (falloff > 0.0) {
-            color += shade(N, V, dir, albedo, F0, metallic, alpha) * frame.lights[i].color.rgb * falloff * lightVisibility(i, N, -toLight, dot(N, dir));
+            color += shade(N, V, dir, albedo, F0, metallic, alpha) * lights[i].color.rgb * falloff * lightVisibility(i, N, -toLight, dot(N, dir));
         }
     }
 
-    color += albedo * pc.extra.z + glow;
+    color += albedo * material.extra.z + glow;
     outColor = vec4(finish(color), opacity);
 }

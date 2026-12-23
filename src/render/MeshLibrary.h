@@ -5,11 +5,12 @@
 #include "render/Mesh.h"
 
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
-// Imported models, loaded once per path and kept for the lifetime of the program, so ids stay
-// valid across undo, play mode and scene changes. Main thread only.
+// Imported models, loaded once per path. Ids stay valid for the lifetime of the program; the data is kept until
+// releaseUnused(). Main thread only.
 namespace MeshLibrary {
 
 struct Asset {
@@ -21,10 +22,16 @@ struct Asset {
     std::vector<files::Stamp> sources;            // all files it was made from
     std::vector<std::string>  notes;              // what could not be imported
     int                       version = 1;        // increases when the file is imported again
+    bool                      loaded  = true;     // false after releaseUnused(): the id stays, the data is gone
 };
 
 // Imports a .glb, .gltf or .obj file. Returns its id, or -1 with `error` set.
 int          load(const std::string& path, std::string& error);
+// Imports several files at once on all cores, so that load() then finds them. Files that fail are left to load().
+void         preload(const std::vector<std::string>& paths);
+// Frees all models except those with these ids, and all textures except theirs and `textures`. Only when nothing, such
+// as an undo step, can bring back others.
+void         releaseUnused(const std::set<int>& models, std::set<int> textures);
 const Asset& get(int id);
 int          count();
 // Imports the models again that use one of these files. Returns the names of those that were updated. If a file

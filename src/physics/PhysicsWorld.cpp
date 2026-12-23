@@ -1,5 +1,6 @@
 #include "physics/PhysicsWorld.h"
 
+#include "core/Jobs.h"
 #include "render/MeshLibrary.h"
 #include "scene/Scene.h"
 
@@ -28,14 +29,18 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <map>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
 
 constexpr float kStep     = 1.0f / 60.0f;
 constexpr int   kMaxSteps = 5;  // per frame; slower than real time beyond this
+constexpr auto  kMaxCatchUp = std::chrono::milliseconds(8);  // no further step in this frame after this time
 
 constexpr JPH::ObjectLayer     kStaticLayer = 0, kMovingLayer = 1;
 constexpr JPH::BroadPhaseLayer kStaticBroad(0), kMovingBroad(1);
@@ -116,9 +121,12 @@ JPH::Ref<JPH::Shape> makeShape(const MeshRenderer* mesh, const glm::vec3& scale,
             default: break;
         }
     }
+    // A hull without volume would have no inertia, which the simulation cannot handle.
+    const glm::vec3 half = s * (mesh->modelId >= 0 ? MeshLibrary::get(mesh->modelId).halfExtents : glm::vec3(0.5f));
+    if (moving && std::min({half.x, half.y, half.z}) < 0.005f) return box(half);
     JPH::Ref<JPH::Shape> shape = moving ? convexHull(mesh->mesh(), s) : triangleMesh(mesh->mesh(), s);
     if (shape) return shape;
-    return box(s * (mesh->modelId >= 0 ? MeshLibrary::get(mesh->modelId).halfExtents : glm::vec3(0.5f)));  // degenerate geometry
+    return box(half);  // degenerate geometry
 }
 
 struct Pose {
@@ -133,16 +141,22 @@ struct PhysicsWorld::Impl {
         entt::entity entity = entt::null;
         JPH::BodyID  id;
         Pose         previous, current;
+        bool         moved = false;  // since the transform was last written
+    };
+    struct Player {
+        entt::entity entity;
+        size_t       body;  // index in `moving`
     };
 
     JPH::BroadPhaseLayerInterfaceTable      broadPhaseLayers{2, 2};
     JPH::ObjectLayerPairFilterTable         layerPairs{2};
     JPH::ObjectVsBroadPhaseLayerFilterTable layerVsBroad{broadPhaseLayers, 2, (setupLayers(), layerPairs), 2};
-    JPH::TempAllocatorImplWithMallocFallback tempAllocator{8 * 1024 * 1024};
+    std::unique_ptr<JPH::TempAllocator>     tempAllocator;  // memory for one step, made to fit the number of bodies
     JPH::JobSystemThreadPool                jobs{JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
-                                  std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, 8)};
+                                  std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, 64)};
     JPH::PhysicsSystem                      system;
     std::vector<Body>                       moving;
+    std::vector<Player>                     players;
     float                                   gravity     = 9.81f;
     float                                   accumulator = 0.0f;
     bool                                    jumpQueued  = false;
@@ -181,7 +195,7 @@ struct PhysicsWorld::Impl {
     Pose poseOf(JPH::BodyID id) {
         JPH::RVec3 p;
         JPH::Quat  q;
-        system.GetBodyInterface().GetPositionAndRotation(id, p, q);
+        system.GetBodyInterfaceNoLock().GetPositionAndRotation(id, p, q);
         return {{static_cast<float>(p.GetX()), static_cast<float>(p.GetY()), static_cast<float>(p.GetZ())},
                 {q.GetW(), q.GetX(), q.GetY(), q.GetZ()}};
     }
@@ -193,6 +207,8 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
     Impl& w     = *impl_;
     w.gravity   = scene.environment.gravity;
     const auto maxBodies = static_cast<JPH::uint>(std::max<size_t>(scene.entities().size() + 1, 1024));
+    // Running out of it is allowed, but slow.
+    w.tempAllocator = std::make_unique<JPH::TempAllocatorImplWithMallocFallback>(static_cast<JPH::uint>(std::min<size_t>(8 + maxBodies / 128, 256)) << 20);
     w.system.Init(maxBodies, 0, std::max(maxBodies * 8, 16384u), std::max(maxBodies * 4, 8192u), w.broadPhaseLayers,
                   w.layerVsBroad, w.layerPairs);
     w.system.SetGravity(JPH::Vec3(0, -w.gravity, 0));
@@ -205,7 +221,34 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
         bodies.CreateAndAddBody(ground, JPH::EActivation::DontActivate);
     }
 
+    // Collision shapes take a while to make, so each different one is made once, on all cores.
+    using ShapeKey = std::tuple<int, int, bool, float, float, float>;  // model, primitive, moving, scale
+    struct ShapeJob {
+        const MeshRenderer*  mesh = nullptr;
+        glm::vec3            scale{1.0f};
+        bool                 moving = false;
+        JPH::Ref<JPH::Shape> shape;
+    };
+    auto isMoving = [&](entt::entity e, const RigidBody* body) { return scene.has<PlayerController>(e) || body->type == RigidBody::Type::Dynamic; };
+    auto keyOf    = [](const MeshRenderer* mesh, const glm::vec3& scale, bool moving) {
+        return ShapeKey{mesh ? mesh->modelId : -1, mesh ? static_cast<int>(mesh->shape) : -1, moving, scale.x, scale.y, scale.z};
+    };
+    std::map<ShapeKey, size_t> shapeIndex;
+    std::vector<ShapeJob>      shapes;
+    for (const entt::entity e : scene.entities()) {
+        const RigidBody* body = scene.find<RigidBody>(e);
+        if (!body && !scene.has<PlayerController>(e)) continue;
+        const MeshRenderer* mesh   = scene.find<MeshRenderer>(e);
+        const bool          moving = isMoving(e, body);
+        const glm::vec3     scale  = scene.transform(e).scale;
+        if (shapeIndex.try_emplace(keyOf(mesh, scale, moving), shapes.size()).second) shapes.push_back({mesh, scale, moving, nullptr});
+    }
+    jobs::parallelFor(shapes.size(), 1, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) shapes[i].shape = makeShape(shapes[i].mesh, shapes[i].scale, shapes[i].moving);
+    });
+
     // In scene order rather than through a view, so that every run of the same scene gives the same result.
+    std::vector<JPH::BodyID> added[2];  // static, moving
     for (const entt::entity e : scene.entities()) {
         const RigidBody* component = scene.find<RigidBody>(e);
         const bool       player    = scene.has<PlayerController>(e);
@@ -214,11 +257,9 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
         const Transform& transform = scene.transform(e);
         const bool       moving    = player || body.type == RigidBody::Type::Dynamic;
 
-        const glm::mat4 m = transform.matrix();
-        const glm::mat3 r(glm::normalize(glm::vec3(m[0])), glm::normalize(glm::vec3(m[1])), glm::normalize(glm::vec3(m[2])));
-        const Pose      pose{transform.position, glm::normalize(glm::quat_cast(r))};
+        const Pose pose{transform.position, transform.orientation()};
 
-        JPH::BodyCreationSettings s(makeShape(scene.find<MeshRenderer>(e), transform.scale, moving), JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
+        JPH::BodyCreationSettings s(shapes[shapeIndex.at(keyOf(scene.find<MeshRenderer>(e), transform.scale, moving))].shape, JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
                                     JPH::Quat(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w),
                                     moving ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
                                     moving ? kMovingLayer : kStaticLayer);
@@ -233,8 +274,18 @@ PhysicsWorld::PhysicsWorld(const Scene& scene) {
             s.mAllowedDOFs   = JPH::EAllowedDOFs::TranslationX | JPH::EAllowedDOFs::TranslationY | JPH::EAllowedDOFs::TranslationZ;
             s.mAllowSleeping = false;
         }
-        const JPH::BodyID id = bodies.CreateAndAddBody(s, moving ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
-        if (moving && !id.IsInvalid()) w.moving.push_back({e, id, pose, pose});
+        const JPH::Body* created = bodies.CreateBody(s);
+        if (!created) continue;
+        added[moving].push_back(created->GetID());
+        if (!moving) continue;
+        if (player) w.players.push_back({e, w.moving.size()});
+        w.moving.push_back({e, created->GetID(), pose, pose});
+    }
+    for (const bool moving : {false, true}) {  // together, which is much faster than one by one
+        std::vector<JPH::BodyID> ids = added[moving];  // gets reordered
+        if (ids.empty()) continue;
+        const auto prepared = bodies.AddBodiesPrepare(ids.data(), static_cast<int>(ids.size()));
+        bodies.AddBodiesFinalize(ids.data(), static_cast<int>(ids.size()), prepared, moving ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
     }
     w.system.OptimizeBroadPhase();
 }
@@ -246,22 +297,38 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
     w.jumpQueued |= input.jump;  // remembered until a step runs
     w.accumulator = std::min(w.accumulator + deltaSeconds, kStep * kMaxSteps);
 
+    // If the simulation cannot keep up, catching up would make it even slower. Then it runs in slow motion instead.
+    // Not when it is advanced step by step, which has to be exact.
+    const bool late  = deltaSeconds > kStep * 1.5f;
+    const auto start = std::chrono::steady_clock::now();
     while (w.accumulator >= kStep) {
+        if (late && std::chrono::steady_clock::now() - start > kMaxCatchUp) {
+            w.accumulator = std::fmod(w.accumulator, kStep);
+            break;
+        }
         w.accumulator -= kStep;
-        for (Impl::Body& b : w.moving) {
-            if (const auto* player = scene.find<PlayerController>(b.entity)) w.drivePlayer(*player, b, input.move);
+        for (const Impl::Player& p : w.players) {
+            if (const auto* player = scene.find<PlayerController>(p.entity)) w.drivePlayer(*player, w.moving[p.body], input.move);
         }
         w.jumpQueued = false;
-        w.system.Update(kStep, 1, &w.tempAllocator, &w.jobs);
-        for (Impl::Body& b : w.moving) {
-            b.previous = b.current;
-            b.current  = w.poseOf(b.id);
-        }
+        w.system.Update(kStep, 1, w.tempAllocator.get(), &w.jobs);
+        jobs::parallelFor(w.moving.size(), 512, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                Impl::Body& b = w.moving[i];
+                b.previous    = b.current;
+                b.current     = w.poseOf(b.id);
+                b.moved |= b.previous.position != b.current.position || b.previous.rotation != b.current.rotation;
+            }
+        });
     }
 
     // Blend the last two steps so motion is smooth at any frame rate.
     const float t = w.accumulator / kStep;
-    for (const Impl::Body& b : w.moving) {
+    jobs::parallelFor(w.moving.size(), 256, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+        Impl::Body& b = w.moving[i];
+        if (!b.moved) continue;  // asleep
+        b.moved = b.previous.position != b.current.position || b.previous.rotation != b.current.rotation;
         Transform&      transform = scene.transform(b.entity);
         const glm::vec3 scale     = transform.scale;
         const glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::mix(b.previous.position, b.current.position, t)) *
@@ -269,5 +336,6 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
                             glm::scale(glm::mat4(1.0f), scale);
         transform.setFromMatrix(m);
         transform.scale = scale;  // avoid drift from the decomposition
-    }
+        }
+    });
 }

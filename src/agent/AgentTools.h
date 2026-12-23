@@ -27,7 +27,7 @@ public:
 
 private:
     json run(const std::string& name, const json& args, std::string& summary);
-    json getScene() const;
+    json getScene(const json& args = json::object()) const;
     json createEntities(const json& args, std::string& summary);
     json updateEntities(const json& args, std::string& summary);
     json deleteEntities(const json& args, std::string& summary);

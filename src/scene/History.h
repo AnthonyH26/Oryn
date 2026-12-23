@@ -1,32 +1,35 @@
 #pragma once
 
 #include "scene/Scene.h"
+#include "scene/Snapshot.h"
 
 #include <utility>
 #include <vector>
 
 // Undo/redo by whole-scene snapshots. The editor calls commit() whenever no edit is in progress,
-// so a complete drag becomes one step and individual edits need no bookkeeping.
+// so a complete drag becomes one step and individual edits need no bookkeeping. The snapshots share what is the same.
 class History {
 public:
     void reset(const Scene& scene) {
         undo_.clear();
         redo_.clear();
-        current_ = {scene.state(), scene.selectedId()};
+        current_ = {SceneSnapshot(scene, {}), scene.selectedId()};
     }
 
     void commit(const Scene& scene) {
-        if (!scene.matches(current_.state)) {
+        if (!current_.state.matches(scene)) {
+            SceneSnapshot now(scene, current_.state);
             undo_.push_back(std::move(current_));
             if (undo_.size() > kMaxSteps) undo_.erase(undo_.begin());
             redo_.clear();
-            current_.state = scene.state();
+            current_.state = std::move(now);
         }
         current_.selected = scene.selectedId();
     }
 
     void undo(Scene& scene) { step(scene, undo_, redo_); }
     void redo(Scene& scene) { step(scene, redo_, undo_); }
+    const SceneSnapshot& current() const { return current_.state; }  // as of the last commit, undo or redo
     bool canUndo() const { return !undo_.empty(); }
     bool canRedo() const { return !redo_.empty(); }
 
@@ -34,7 +37,7 @@ private:
     static constexpr size_t kMaxSteps = 100;
 
     struct Snapshot {
-        SceneState state;
+        SceneSnapshot state;
         EntityId   selected = 0;
     };
 
@@ -44,7 +47,7 @@ private:
         to.push_back(std::move(current_));
         current_ = std::move(from.back());
         from.pop_back();
-        scene.setState(current_.state, current_.selected);
+        current_.state.restore(scene, current_.selected);
     }
 
     std::vector<Snapshot> undo_, redo_;

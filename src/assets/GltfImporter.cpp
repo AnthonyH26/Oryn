@@ -1,6 +1,7 @@
 // glTF 2.0 (.gltf with separate or embedded files, and .glb).
 #include "assets/Compression.h"
 #include "assets/ModelImporter.h"
+#include "core/Jobs.h"
 
 #include <cgltf.h>
 
@@ -14,7 +15,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <future>
 #include <map>
 #include <memory>
 #include <new>
@@ -374,7 +374,15 @@ private:
     void decodeImages() {
         std::map<size_t, std::vector<uint8_t>> external;
         std::map<size_t, std::string>          problems;
-        std::map<size_t, std::future<Image>>   pending;
+        struct Encoded {
+            size_t         image;
+            const uint8_t* bytes;
+            size_t         size;
+            Image          decoded;
+            std::string    error;
+        };
+        std::vector<Encoded> encoded;
+        std::set<size_t>     pending;
         for (size_t image : textureImages_) {
             if (pending.count(image) || problems.count(image)) continue;
             const cgltf_image& im = data_->images[image];
@@ -390,18 +398,25 @@ private:
                     size       = file.size();
                 }
                 if (!bytes) throw std::runtime_error("it has no data");
-                pending[image] = std::async(std::launch::async, [bytes, size] { return decodeImage(bytes, size); });
+                encoded.push_back({image, bytes, size, {}, {}});
+                pending.insert(image);
             } catch (const std::exception& e) {
                 problems[image] = e.what();
             }
         }
         std::map<size_t, Image> images;
-        for (auto& [image, result] : pending) {
-            try {
-                images[image] = result.get();
-            } catch (const std::exception& e) {
-                problems[image] = e.what();
+        jobs::parallelFor(encoded.size(), 1, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                try {
+                    encoded[i].decoded = decodeImage(encoded[i].bytes, encoded[i].size);
+                } catch (const std::exception& e) {
+                    encoded[i].error = *e.what() ? e.what() : "it could not be decoded";
+                }
             }
+        });
+        for (Encoded& e : encoded) {
+            if (e.error.empty()) images[e.image] = std::move(e.decoded);
+            else problems[e.image] = e.error;
         }
         std::map<size_t, int> remaining;
         for (size_t image : textureImages_) ++remaining[image];

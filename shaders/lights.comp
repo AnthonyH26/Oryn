@@ -1,0 +1,30 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+
+// Lists the lights that reach each cell of the view.
+layout(local_size_x = 16, local_size_y = 9, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 6) writeonly buffer Cells { Cell cells[]; };
+
+void main() {
+    uvec3 id   = gl_GlobalInvocationID;
+    float n    = frame.clusters.z, f = frame.clusters.w;
+    float near = id.z == 0u ? 0.0 : n * pow(f / n, float(id.z) / float(GRID.z));
+    float far  = n * pow(f / n, float(id.z + 1u) / float(GRID.z));
+
+    // Box around the cell, seen from the camera with z = distance along the view direction.
+    vec2 a = vec2(id.xy) / vec2(GRID.xy) * 2.0 - 1.0, b = vec2(id.xy + 1u) / vec2(GRID.xy) * 2.0 - 1.0;
+    vec2 ra = (a + frame.lens.zw) / frame.lens.xy, rb = (b + frame.lens.zw) / frame.lens.xy;
+    vec2 lo = min(min(ra, rb) * near, min(ra, rb) * far), hi = max(max(ra, rb) * near, max(ra, rb) * far);
+
+    uint cell = id.x + GRID.x * (id.y + GRID.y * id.z), count = 0u;
+    uint total = uint(frame.params.y + 0.5);
+    for (uint i = frame.counts.x; i < total && count < LIGHTS_PER_CELL; ++i) {
+        vec3 c = lights[i].bounds.xyz - frame.cameraPos.xyz;
+        vec3 p = vec3(dot(c, frame.cameraRight.xyz), dot(c, frame.cameraUp.xyz), dot(c, frame.cameraForward.xyz));
+        vec3 d = p - clamp(p, vec3(lo, near), vec3(hi, far));
+        if (dot(d, d) <= lights[i].bounds.w * lights[i].bounds.w) cells[cell].lights[count++] = i;
+    }
+    cells[cell].count = count;
+}

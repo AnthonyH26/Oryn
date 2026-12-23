@@ -203,6 +203,11 @@ json entityProperties() {
                  {"blend", number("Seconds to glide here from the previous camera; 0 (default) = cut", 0, 1000)}})}};
 }
 
+std::string lowerCase(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
 }  // namespace
 
 const char* AgentTools::instructions() {
@@ -224,7 +229,12 @@ json AgentTools::definitions() {
     const json none   = json::array();
 
     return json::array({
-        tool("get_scene", "Get scene", "Returns all entities with their properties, the environment, the camera, and the play and file state.", {}, none, true),
+        tool("get_scene", "Get scene", "Returns the entities with their properties, the environment, the camera, and the play and file state.",
+             {{"search", text("Only entities whose name contains this")}, {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Skip this many"}}},
+              {"limit", {{"type", "integer"}, {"minimum", 0}, {"maximum", 5000}, {"description", "Default 500; \"omitted\" tells how many more there are"}}}},
+             none, true),
+        tool("get_performance", "Get performance",
+             "Returns frame rate, CPU and GPU time per frame in milliseconds, how much is drawn, and memory use. Averages and counts of the last half second.", {}, none, true),
         tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it.",
              {{"full_window", flag("Include the editor's panels")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
              none, true),
@@ -311,7 +321,19 @@ void AgentTools::call(const std::string& name, const json& args, const Respond& 
 }
 
 json AgentTools::run(const std::string& name, const json& args, std::string& summary) {
-    if (name == "get_scene") { summary = "read the scene"; return getScene(); }
+    if (name == "get_scene") { summary = "read the scene"; return getScene(args); }
+    if (name == "get_performance") {
+        summary = "read the performance";
+        const PerformanceStats p  = host_.performance();
+        const RenderStats&     r  = p.render;
+        auto                   mb = [](uint64_t bytes) { return std::round(static_cast<double>(bytes) / 1048576.0 * 10.0) / 10.0; };
+        auto                   ms = [](float v) { return std::round(static_cast<double>(v) * 1000.0) / 1000.0; };
+        return {{"fps", ms(p.fps)}, {"frameMs", ms(p.frameMs)}, {"cpuRenderMs", ms(r.cpuMs)},
+                {"gpuMs", {{"total", ms(r.gpuMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}}},
+                {"objects", r.objects}, {"objectsDrawn", r.drawn}, {"trianglesDrawn", r.triangles}, {"drawCalls", r.drawCalls},
+                {"lightsInView", r.lights}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
+                {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations}}}};
+    }
     if (name == "list_assets") return listAssets(args, summary);
     if (name == "set_asset_folder") {
         std::string message;
@@ -395,7 +417,7 @@ json AgentTools::state() const {
     return j;
 }
 
-json AgentTools::getScene() const {
+json AgentTools::getScene(const json& args) const {
     const Scene&  scene = host_.scene();
     const Camera& cam   = host_.camera();
     json          j     = state();
@@ -406,7 +428,16 @@ json AgentTools::getScene() const {
                            {"pitch", glm::degrees(cam.pitch)},        {"distance", cam.distance}};
     j["environment"]    = SceneJson::toJson(scene.environment);
     j["entities"]       = json::array();
-    for (const entt::entity e : scene.entities()) j["entities"].push_back(entityJson(scene, e, baseDir(host_.sceneFile())));
+    const int         offset = std::max(args.value("offset", 0), 0), limit = std::clamp(args.value("limit", 500), 0, 5000);
+    const std::string search = lowerCase(args.value("search", ""));
+    const auto        base   = baseDir(host_.sceneFile());
+    int               total  = 0;
+    for (const entt::entity e : scene.entities()) {
+        if (!search.empty() && lowerCase(scene.name(e)).find(search) == std::string::npos) continue;
+        const int index = total++;
+        if (index >= offset && index - offset < limit) j["entities"].push_back(entityJson(scene, e, base));
+    }
+    if (total - offset > limit) j["omitted"] = total - offset - limit;
     return j;
 }
 
@@ -672,18 +703,14 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
     const AssetDatabase& db     = host_.assets();
     const std::string    type   = args.value("type", "");
     const int            limit  = std::clamp(args.value("limit", 200), 1, 1000);
-    auto                 lower  = [](std::string s) {
-        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return s;
-    };
-    const std::string search = lower(args.value("search", ""));
+    const std::string    search = lowerCase(args.value("search", ""));
     if (!type.empty() && type != "model" && type != "texture") throw std::runtime_error("\"type\" must be model or texture");
 
     json list  = json::array();
     int  total = 0;
     for (const AssetInfo& a : db.assets()) {
         if (!type.empty() && (type == "model") != (a.type == AssetType::Model)) continue;
-        if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
+        if (!search.empty() && lowerCase(a.name).find(search) == std::string::npos) continue;
         if (++total > limit) continue;
         json j = {{"name", a.name}, {"type", a.type == AssetType::Model ? "model" : "texture"}, {"path", a.path}};
         if (a.state == AssetInfo::State::Failed) j["error"] = a.error;
@@ -712,7 +739,7 @@ void AgentTools::previewAsset(const json& args, const Respond& respond) {
     if (!a) throw std::runtime_error("there is no asset \"" + name + "\"");
     if (a->state == AssetInfo::State::Failed) throw std::runtime_error("the asset cannot be used: " + a->error);
     if (a->state == AssetInfo::State::Pending) throw std::runtime_error("the preview is not ready yet; try again in a moment");
-    const std::vector<uint8_t> png = encodePng(a->preview.thumbnail);
+    const std::vector<uint8_t> png = encodePng(host_.assets().thumbnail(*a));
     respond({{"content", json::array({{{"type", "image"}, {"data", base64(png)}, {"mimeType", "image/png"}}})}}, "looked at " + a->name);
 }
 

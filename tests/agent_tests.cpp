@@ -95,6 +95,12 @@ public:
         CapturedImage image{200, 100, std::vector<uint8_t>(200 * 100 * 3, 128)};
         done(image, "");
     }
+    PerformanceStats performance() const override {
+        PerformanceStats p;
+        p.fps          = 60.0f;
+        p.render.drawn = 7;
+        return p;
+    }
     void notify(const std::string&, bool) override {}
 };
 
@@ -257,6 +263,12 @@ void testTools() {
 
     r = call("get_scene");
     CHECK(r["entities"].size() == 4 && r["entities"][0]["name"] == "Ball" && r["entities"][0]["material"]["color"][1] == 0.3 && r["entities"][0]["id"] == ids[0] && r["unsaved"] == true);
+    r = call("get_scene", {{"offset", 1}, {"limit", 2}});
+    CHECK(!call.failed && r["entities"].size() == 2 && r["entities"][0]["name"] != "Ball" && r["omitted"] == 1);
+    r = call("get_scene", {{"search", "bALL"}});
+    CHECK(r["entities"].size() == 1 && r["entities"][0]["name"] == "Ball" && !r.contains("omitted"));
+    r = call("get_performance");
+    CHECK(!call.failed && r["fps"] == 60.0 && r["objectsDrawn"] == 7);
     call("set_camera", {{"focus", "Ball"}, {"yaw", 90}, {"pitch", 200}});
     CHECK(!call.failed && host.theCamera.target.y == 4.0f && host.theCamera.pitch < 1.56f);
     call("select_entity", {{"entity", "Ball"}});

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 
 using SceneJson::json;
@@ -373,8 +374,32 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         const int version = j.value("version", 1);
         if (version > kVersion) throw std::runtime_error("the scene was made by a newer version");
 
+        // Read all models and textures at once on all cores. Reading the entities below then finds them.
+        {
+            std::set<std::string>                  models;
+            std::set<std::pair<std::string, bool>> textures;
+            for (const json& item : j.at("entities")) {
+                if (!item.is_object()) continue;
+                // Version 1 has these properties directly in the entity.
+                const auto mesh = item.find("mesh"), material = item.find("material");
+                const json& m = mesh != item.end() ? *mesh : item;
+                const json& s = material != item.end() ? *material : item;
+                if (m.is_object() && m.contains("model") && m["model"].is_string()) models.insert(m["model"].get<std::string>());
+                for (const MapKey& k : kMaps) {
+                    if (s.is_object() && s.contains(k.key) && s[k.key].is_string()) textures.insert({s[k.key].get<std::string>(), k.slot == TextureSlot::Color});
+                }
+            }
+            std::vector<std::string>             paths;
+            std::vector<TextureLibrary::Request> requests;
+            for (const std::string& m : models) if (!m.empty()) paths.push_back(absolutePath(m, file.parent_path()));
+            for (const auto& [t, srgb] : textures) if (!t.empty()) requests.push_back({absolutePath(t, file.parent_path()), srgb});
+            MeshLibrary::preload(paths);
+            TextureLibrary::preload(requests);
+        }
+
         SceneState  loaded;
         std::string warning;
+        loaded.entities.reserve(j.at("entities").size());
         for (const json& item : j.at("entities")) {
             EntityData e;
             json upgraded;

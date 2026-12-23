@@ -13,12 +13,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 // ---------------------------------------------------------------------------
 // Scene files
 // ---------------------------------------------------------------------------
 
-bool Editor::isDirty() const { return playing() ? !(playBackup_ == savedState_) : !scene_.matches(savedState_); }
+bool Editor::isDirty() const { return playing() ? !(playBackup_ == savedState_) : !savedState_.matches(scene_); }
 
 // Runs the action now, or after asking what to do with unsaved changes.
 void Editor::request(FileAction action) {
@@ -49,8 +50,16 @@ bool Editor::allowClose() {
 
 void Editor::sceneReplaced(const std::string& path) {
     scenePath_  = path;
-    savedState_ = scene_.state();
     history_.reset(scene_);
+    savedState_ = history_.current();
+
+    // Nothing can bring back the models and textures of the previous scene now, so free their memory.
+    std::set<int> models, textures;
+    for (const auto [e, mesh] : scene_.registry().view<const MeshRenderer>().each()) models.insert(mesh.modelId);
+    for (const auto [e, surface] : scene_.registry().view<const Surface>().each()) {
+        for (const auto* map : {&surface.colorMap, &surface.normalMap, &surface.metallicRoughnessMap}) textures.insert(map->id);
+    }
+    MeshLibrary::releaseUnused(models, std::move(textures));
 }
 
 void Editor::openScene(const std::string& path) {
@@ -86,7 +95,9 @@ void Editor::notify(const std::string& message, bool isError) {
 
 void Editor::updateTitle() {
     const std::string name  = scenePath_.empty() ? "Untitled" : MeshLibrary::toUtf8(MeshLibrary::toPath(scenePath_).stem());
-    const std::string title = name + (isDirty() ? "*" : "") + " - Vulkan Engine";
+    // The latest undo step, as comparing every entity in every frame would take long.
+    const bool        dirty = !((playing() ? playBackup_ : history_.current()) == savedState_);
+    const std::string title = name + (dirty ? "*" : "") + " - Vulkan Engine";
     if (title == title_) return;
     title_ = title;
     glfwSetWindowTitle(window_.handle(), title_.c_str());
@@ -130,7 +141,7 @@ void Editor::startPlaying() {
     if (playing()) return;
     viewCamera(entt::null, 0.0f);
     history_.commit(scene_);
-    playBackup_   = scene_.state();
+    playBackup_   = history_.current();
     playSelected_ = scene_.selectedId();
     playCamera_   = camera_;
     paused_       = false;
@@ -144,7 +155,8 @@ void Editor::stopPlaying() {
     captureMouse(false);
     physics_.reset();
     paused_ = false;
-    scene_.setState(playBackup_, playSelected_);
+    playBackup_.restore(scene_, playSelected_);
+    playBackup_ = {};
     camera_ = playCamera_;
 }
 

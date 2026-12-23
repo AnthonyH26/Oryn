@@ -54,10 +54,9 @@ bool Editor::openSceneFile(const std::string& path, std::string& message) {
 }
 
 bool Editor::saveSceneFile(const std::string& path, std::string& message) {
-    SceneState state = scene_.state();
-    if (!saveScene(path, state, editorCamera(), message)) return false;
+    if (!saveScene(path, scene_.state(), editorCamera(), message)) return false;
     scenePath_  = path;
-    savedState_ = std::move(state);
+    savedState_ = SceneSnapshot(scene_, history_.current());
     return true;
 }
 

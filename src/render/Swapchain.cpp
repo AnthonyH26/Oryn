@@ -133,35 +133,12 @@ void Swapchain::createImage(GpuImage& img, VkFormat fmt, VkImageUsageFlags usage
     ii.tiling        = VK_IMAGE_TILING_OPTIMAL;
     ii.usage         = usage;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VK_CHECK(vkCreateImage(ctx_.device, &ii, nullptr, &img.image));
-
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(ctx_.device, img.image, &req);
-    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    ai.allocationSize  = req.size;
-    ai.memoryTypeIndex = ctx_.findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VK_CHECK(vkAllocateMemory(ctx_.device, &ai, nullptr, &img.memory));
-    VK_CHECK(vkBindImageMemory(ctx_.device, img.image, img.memory, 0));
-
-    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vi.image            = img.image;
-    vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format           = fmt;
-    vi.subresourceRange = {aspect, 0, 1, 0, 1};
-    VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &img.view));
-}
-
-void Swapchain::destroyImage(GpuImage& img) {
-    VkDevice d = ctx_.device;
-    if (img.view) vkDestroyImageView(d, img.view, nullptr);
-    if (img.image) vkDestroyImage(d, img.image, nullptr);
-    if (img.memory) vkFreeMemory(d, img.memory, nullptr);
-    img = {};
+    img              = ctx_.createImage(ii, aspect);
 }
 
 void Swapchain::destroyDependents() {
-    destroyImage(colorMsaa);
-    destroyImage(depth);
+    ctx_.destroy(colorMsaa);
+    ctx_.destroy(depth);
     for (VkImageView v : views) vkDestroyImageView(ctx_.device, v, nullptr);
     for (VkSemaphore s : renderFinished) vkDestroySemaphore(ctx_.device, s, nullptr);
     views.clear();

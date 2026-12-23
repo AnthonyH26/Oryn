@@ -20,7 +20,7 @@ public:
         ImVec2      uv0, uv1;
     };
     Ref  get(const AssetInfo& asset);
-    void endFrame(const std::vector<AssetInfo>& assets);  // uploads what get() asked for; after building the UI
+    void endFrame(const AssetDatabase& database);  // uploads what get() asked for; after building the UI
 
 private:
     static constexpr int kPerRow   = 12;

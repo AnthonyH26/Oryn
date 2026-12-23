@@ -1,29 +1,24 @@
 #pragma once
 
 #include "agent/EngineHost.h"
-#include "render/GpuTextures.h"
-#include "render/Material.h"
-#include "render/Mesh.h"
+#include "render/GpuScene.h"
 #include "render/Swapchain.h"
-#include "render/VkCommon.h"
 
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 
 #include <array>
-#include <map>
 #include <string>
 #include <vector>
 
 struct ImDrawData;
 class Camera;
-struct MeshRenderer;
-struct Surface;
-struct Transform;
 class Scene;
-class VulkanContext;
 class Window;
 
+// Draws the scene with as little work per object as possible. The CPU writes one small record per object, on all cores.
+// A compute shader then finds out what is visible in the picture and in each shadow map, and the GPU draws all objects
+// with the same mesh together. Shadow maps are only drawn again when something in them has changed.
 class Renderer {
 public:
     struct Settings {
@@ -47,6 +42,9 @@ public:
     // Reads back part of the next frame that is drawn (an empty rectangle means all of it).
     void captureNextFrame(VkRect2D area, EngineHost::CaptureCallback done);
 
+    // Of the last frame that the GPU has finished.
+    const RenderStats& stats() const { return stats_; }
+
     VkFormat              colorFormat() const { return swapchain_.format; }
     VkFormat              depthFormat() const { return swapchain_.depthFormat; }
     VkSampleCountFlagBits sampleCount() const { return swapchain_.samples; }
@@ -56,46 +54,50 @@ public:
 
 private:
     static constexpr uint32_t kFramesInFlight = 2;
-
-    struct Buffer {
-        VkBuffer       buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        void*          mapped = nullptr;
-    };
+    static constexpr int      kShadowLayers   = 32;  // for the lights of the scene: a point light needs 6, others 1
 
     struct Frame {
         VkCommandBuffer cmd            = VK_NULL_HANDLE;
         VkSemaphore     imageAvailable = VK_NULL_HANDLE;
         VkFence         inFlight       = VK_NULL_HANDLE;
-        Buffer          uniforms;
-        VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+        VkDescriptorSet descriptorSet  = VK_NULL_HANDLE;
+        VkQueryPool     timestamps     = VK_NULL_HANDLE;
+
+        // Written by the CPU. The larger ones grow with the scene.
+        GpuBuffer uniforms, instances, lights, commandTemplate, views;
+        // Written by the GPU: what to draw, and which lights reach which part of the view.
+        GpuBuffer commands, visible, cells;
+        GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
+
+        GpuGarbage  garbage;
+        RenderStats stats;
+        uint32_t    commandCount = 0;  // in `drawn`
     };
 
-    struct MeshRange {
-        uint32_t firstIndex   = 0;
-        uint32_t indexCount   = 0;
-        int32_t  vertexOffset = 0;
+    // A shadow map that has to be drawn in this frame.
+    struct ShadowView {
+        int       layer = -1;  // -1: the sun
+        glm::mat4 viewProj{1.0f};
+        uint32_t  excluded = 0;
+    };
+    // What a shadow map shows at the moment.
+    struct ShadowState {
+        glm::mat4 viewProj{0.0f};
+        uint64_t  casters = 0;  // checksum
+        uint32_t  owner   = 0xffffffffu;
+        bool      valid   = false;
     };
 
-    // An imported model from the MeshLibrary; the index in imported_ is its library id.
-    struct ImportedMesh {
-        Buffer    vertices;
-        Buffer    indices;
-        int       version = 0;
+    struct Direct {
+        uint32_t drawable = 0, lod = 0, instance = 0;
+        float    distance = 0.0f;
     };
-
-    // One draw call: geometry with its material worked out.
-    struct Draw {
-        MeshRange       range;
-        int             meshId = -1;  // -1: the shared primitive buffers
-        glm::mat4       model{1.0f};
-        glm::vec4       color{1.0f}, params{0.0f}, emissive{0.0f}, extra{1.0f, 0.0f, 0.0f, 0.0f};  // as in PushData
-        VkDescriptorSet textures  = VK_NULL_HANDLE;
-        AlphaMode       alphaMode = AlphaMode::Opaque;
-        float           distance  = 0.0f;  // to the camera, for sorting
-        entt::entity    entity    = entt::null;
-        glm::vec3       center{0.0f};      // bounding sphere in the world
-        float           radius    = 0.0f;
+    // Everything that the CPU works out for a frame.
+    struct Prepared {
+        uint32_t                culled = 0;         // the first instances; the others are drawn directly
+        uint32_t                commandCount = 0, opaqueCommands = 0;
+        std::vector<ShadowView> shadows;
+        std::vector<Direct>     blended, grid, outline;
     };
 
     struct PipelineDesc {
@@ -104,26 +106,25 @@ private:
         bool                depthBias   = false;
         bool                shadowMap   = false;  // depth only, no MSAA
         bool                blend       = false;
+        bool                cutout      = false;
     };
 
-    void createDescriptors();
-    void createShadowMap();
-    GpuImage createDepthImage(uint32_t size, uint32_t layers);
-    void createPipelines();
-    VkPipeline createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
-    void uploadMeshes();
-    void uploadAssets();  // whatever was imported or reloaded since the last frame
-    VkSampler       sampler(const SamplerDesc& desc);
-    VkDescriptorSet textureSet(const std::array<int, 5>& textures);
-    void            resetTextureSets();
-    void            collectDraws(const Transform& transform, const MeshRenderer& mesh, const Surface* surface, const glm::vec3& eye, std::vector<Draw>& draws);
-    void createFrames();
-    void recreateSwapchain();
-    void recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui);
+    void           createDescriptors();
+    void           createShadowMaps();
+    void           createPipelines();
+    VkPipeline     createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
+    VkPipeline     createComputePipeline(const std::string& shader);
+    VkShaderModule loadShader(const std::string& path);
+    void           createFrames();
+    void           recreateSwapchain();
 
-    void submitDraw(VkCommandBuffer cmd, const Draw& d);
-    void drawShadows(VkCommandBuffer cmd, VkImageView target, uint32_t size, const glm::mat4& viewProj, int layer, entt::entity light,
-                     const std::vector<Draw>& draws);
+    void     reserve(Frame& frame, GpuBuffer& buffer, uint32_t binding, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory);
+    Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
+    void     recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui);
+    void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);
+    void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout);
+    void     drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::vector<Direct>& draws);
+    void     readStats(Frame& frame);
 
     struct Capture {
         VkRect2D                    area{};
@@ -132,54 +133,38 @@ private:
     void recordCapture(VkCommandBuffer cmd, VkImage image);
     void finishCaptures(Frame& frame);
 
-    Buffer createBuffer(VkBufferUsageFlags usage, VkDeviceSize size, const void* data);
-    void destroyBuffer(Buffer& b);
-    VkShaderModule loadShader(const std::string& path);
-
     VulkanContext& ctx_;
     Window&        window_;
     Swapchain      swapchain_;
+    GpuScene       gpuScene_;
 
-    VkDescriptorSetLayout setLayout_      = VK_NULL_HANDLE;
-    VkDescriptorPool      descriptorPool_ = VK_NULL_HANDLE;
-    VkPipelineLayout      pipelineLayout_ = VK_NULL_HANDLE;
-    VkPipeline            solidPipeline_  = VK_NULL_HANDLE;
-    VkPipeline            wirePipeline_   = VK_NULL_HANDLE;  // null if fillModeNonSolid unsupported
-    VkPipeline            linePipeline_   = VK_NULL_HANDLE;
-    VkPipeline            shadowPipeline_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout setLayout_            = VK_NULL_HANDLE;
+    VkDescriptorPool      descriptorPool_       = VK_NULL_HANDLE;
+    VkPipelineLayout      pipelineLayout_       = VK_NULL_HANDLE;
+    VkPipeline            solidPipeline_        = VK_NULL_HANDLE;
+    VkPipeline            cutoutPipeline_       = VK_NULL_HANDLE;
+    VkPipeline            blendPipeline_        = VK_NULL_HANDLE;
+    VkPipeline            wirePipeline_         = VK_NULL_HANDLE;  // null if fillModeNonSolid unsupported
+    VkPipeline            linePipeline_         = VK_NULL_HANDLE;
+    VkPipeline            shadowPipeline_       = VK_NULL_HANDLE;
     VkPipeline            shadowCutoutPipeline_ = VK_NULL_HANDLE;
-    VkPipeline            blendPipeline_  = VK_NULL_HANDLE;
+    VkPipeline            cullPipeline_         = VK_NULL_HANDLE;
+    VkPipeline            lightsPipeline_       = VK_NULL_HANDLE;
 
-    // Set 1: the textures of a material, one set for each combination in use.
-    GpuTextures                                   gpuTextures_;
-    VkDescriptorSetLayout                         textureLayout_ = VK_NULL_HANDLE;
-    std::vector<VkDescriptorPool>                 texturePools_;
-    std::map<std::array<int, 5>, VkDescriptorSet> textureSets_;
-    std::map<int, VkSampler>                      samplers_;
-    GpuImage                                      white_, flatNormal_;
-    struct Texture {
-        GpuImage image;
-        int      version = 0;
-    };
-    std::vector<Texture> textures_;  // by TextureLibrary id
-
-    GpuImage  shadowMap_;                         // of the sun
-    GpuImage  lightShadows_;                      // of the other lights: one array layer per view
-    std::vector<VkImageView> lightShadowLayers_;
-    VkSampler shadowSampler_ = VK_NULL_HANDLE;
-
-    Buffer                                vertexBuffer_;
-    Buffer                                indexBuffer_;
-    std::array<MeshRange, kPrimitiveCount> primitiveRanges_{};
-    MeshRange                             gridRange_;
-    MeshRange                             axisXRange_;
-    MeshRange                             axisZRange_;
-    std::vector<ImportedMesh>             imported_;
+    GpuImage                               shadowMap_;     // of the sun
+    GpuImage                               lightShadows_;  // of the other lights: one array layer per view
+    std::vector<VkImageView>               lightShadowLayers_;
+    VkSampler                              shadowSampler_ = VK_NULL_HANDLE;
+    ShadowState                            sunShadow_;
+    std::array<ShadowState, kShadowLayers> layerShadows_{};
+    bool                                   shadowMapsReady_ = false;
 
     VkCommandPool                      commandPool_ = VK_NULL_HANDLE;
     std::array<Frame, kFramesInFlight> frames_{};
-    uint32_t                           frameIndex_ = 0;
+    uint32_t                           frameIndex_      = 0;
+    float                              timestampPeriod_ = 0.0f;  // nanoseconds; 0 = not supported
+    RenderStats                        stats_;
 
     std::vector<Capture> captures_;
-    Buffer               captureBuffer_;  // exists only while a capture is in flight
+    GpuBuffer            captureBuffer_;  // exists only while a capture is in flight
 };

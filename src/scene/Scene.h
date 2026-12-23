@@ -6,7 +6,9 @@
 
 #include <glm/glm.hpp>
 
+#include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct Environment {
@@ -77,8 +79,10 @@ public:
 
     SceneState state() const;
     bool       matches(const SceneState& state) const;  // same as state() == state, without copying
+    bool       matches(entt::entity e, const EntityData& data) const;
     // Replaces everything. Entities get new handles but keep their ids.
     void setState(const SceneState& state, EntityId selection);
+    void rebuild(const Environment& env, size_t count, const std::function<const EntityData&(size_t)>& entity, EntityId selection);
     // Replaces everything by a scene from a file, whose ids are only used to resolve references.
     void     load(SceneState state);
     EntityId selectedId() const { return selected == entt::null ? 0 : id(selected); }
@@ -95,6 +99,7 @@ private:
 
     entt::registry            registry_;
     std::vector<entt::entity> order_;
+    std::unordered_map<EntityId, entt::entity> byId_;
     EntityId                  nextId_     = 1;
     int                       colorIndex_ = 0;
 };
