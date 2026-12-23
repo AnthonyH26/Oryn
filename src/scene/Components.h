@@ -20,7 +20,7 @@
 // Every entity has a name and a transform, which is relative to its parent if it has one; see WorldTransform.
 struct Transform {
     glm::vec3 position{0.0f};
-    glm::vec3 rotation{0.0f};  // Euler angles in degrees (same convention as ImGuizmo)
+    glm::vec3 rotation{0.0f};  // Euler angles in degrees (around X, then Y, then Z; as in ImGuizmo)
     glm::vec3 scale{1.0f};
 
     glm::mat4 matrix() const;
@@ -112,9 +112,10 @@ struct Light {
     bool operator==(const Light&) const = default;
 };
 
-// Takes part in the simulation while playing. Shaped like the MeshRenderer; without one, a box of the entity's scale.
+// Takes part in the simulation while playing. A trigger is an area that things pass through; it only reports what enters
+// and leaves. Shaped like the MeshRenderer; without one, a box of the entity's scale.
 struct RigidBody {
-    enum class Type : int { Static, Dynamic, Count };
+    enum class Type : int { Static, Dynamic, Trigger, Count };
 
     Type  type       = Type::Dynamic;
     float mass       = 1.0f;

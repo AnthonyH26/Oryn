@@ -3,24 +3,17 @@
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 
-#include <imgui.h>
-#include <ImGuizmo.h>
-
-#include <glm/gtc/type_ptr.hpp>
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 
-// Compose/decompose through ImGuizmo so the inspector values and the gizmo agree exactly.
-glm::mat4 Transform::matrix() const {
-    glm::mat4 m(1.0f);
-    ImGuizmo::RecomposeMatrixFromComponents(&position.x, &rotation.x, &scale.x, glm::value_ptr(m));
-    return m;
-}
+glm::mat4 Transform::matrix() const { return WorldTransform(*this).matrix(); }
 
 void Transform::setFromMatrix(const glm::mat4& m) {
-    ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(m), &position.x, &rotation.x, &scale.x);
+    position = glm::vec3(m[3]);
+    scale    = {glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2]))};
+    const glm::vec3 s = glm::max(scale, glm::vec3(1e-12f)), x = glm::vec3(m[0]) / s.x, y = glm::vec3(m[1]) / s.y, z = glm::vec3(m[2]) / s.z;
+    rotation = glm::degrees(glm::vec3(std::atan2(y.z, z.z), std::atan2(-x.z, std::sqrt(y.z * y.z + z.z * z.z)), std::atan2(x.y, x.x)));
 }
 
 glm::quat Transform::orientation() const {

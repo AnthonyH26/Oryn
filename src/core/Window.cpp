@@ -61,6 +61,7 @@ Window::Window(int width, int height, const char* title) {
     glfwSetWindowUserPointer(window_, this);
     glfwSetFramebufferSizeCallback(window_, onFramebufferResize);
     glfwSetDropCallback(window_, onDrop);
+    glfwSetScrollCallback(window_, onScroll);  // the UI adds itself in front of this
 
     useDarkTitleBar(window_);
     glfwSetWindowSizeLimits(window_, minWidth, minHeight, GLFW_DONT_CARE, GLFW_DONT_CARE);
@@ -107,6 +108,12 @@ void Window::onDrop(GLFWwindow* window, int count, const char** paths) {
     glfwGetCursorPos(window, &x, &y);
     self->dropPosition_ = {static_cast<float>(x), static_cast<float>(y)};
     self->dropped_.insert(self->dropped_.end(), paths, paths + count);
+}
+
+float Window::takeScroll() { return std::exchange(scroll_, 0.0f); }
+
+void Window::onScroll(GLFWwindow* window, double, double y) {
+    static_cast<Window*>(glfwGetWindowUserPointer(window))->scroll_ += static_cast<float>(y);
 }
 
 bool Window::consumeResized() {

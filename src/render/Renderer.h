@@ -1,7 +1,7 @@
 #pragma once
 
-#include "agent/EngineHost.h"
 #include "render/GpuScene.h"
+#include "render/RenderStats.h"
 #include "render/Swapchain.h"
 #include "scene/WorldTransforms.h"
 
@@ -41,7 +41,7 @@ public:
     void drawFrame(const Scene& scene, const Camera& camera, ImDrawData* ui);
 
     // Reads back part of the next frame that is drawn (an empty rectangle means all of it).
-    void captureNextFrame(VkRect2D area, EngineHost::CaptureCallback done);
+    void captureNextFrame(VkRect2D area, CaptureCallback done);
 
     // Of the last frame that the GPU has finished.
     const RenderStats& stats() const { return stats_; }
@@ -129,7 +129,7 @@ private:
 
     struct Capture {
         VkRect2D                    area{};
-        EngineHost::CaptureCallback done;
+        CaptureCallback done;
     };
     void recordCapture(VkCommandBuffer cmd, VkImage image);
     void finishCaptures(Frame& frame);

@@ -31,6 +31,8 @@ public:
     // Files dropped onto the window since the last call, as UTF-8 paths, and the pointer position at that time.
     std::vector<std::string> takeDroppedFiles(glm::vec2& position);
 
+    float takeScroll();  // of the mouse wheel since the last call
+
     // Returns true once after the framebuffer has been resized.
     bool consumeResized();
 
@@ -39,10 +41,12 @@ public:
 private:
     static void onFramebufferResize(GLFWwindow* window, int width, int height);
 
+    static void onScroll(GLFWwindow* window, double x, double y);
     static void onDrop(GLFWwindow* window, int count, const char** paths);
 
     GLFWwindow* window_ = nullptr;
     std::vector<std::string> dropped_;
     glm::vec2                dropPosition_{0.0f};
+    float scroll_ = 0.0f;
     bool resized_ = false;
 };

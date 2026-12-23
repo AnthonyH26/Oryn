@@ -2,11 +2,13 @@
 
 #include "agent/EngineHost.h"
 #include "assets/AssetDatabase.h"
+#include "core/InputDevices.h"
 #include "render/VkCommon.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
 #include "scene/History.h"
 #include "scene/Scene.h"
+#include "runtime/Runtime.h"
 #include "scene/SceneIO.h"
 
 #include <glm/glm.hpp>
@@ -18,7 +20,6 @@
 
 struct ImDrawData;
 struct ImVec2;
-class PhysicsWorld;
 class PluginManager;
 class Renderer;
 class ThumbnailAtlas;
@@ -26,7 +27,8 @@ class VulkanContext;
 class Window;
 
 // Real-time scene editor UI: menus, hierarchy, inspector, gizmos, picking, camera controls,
-// scene files, undo and play mode (the last three are in EditorSession.cpp), and assets (EditorAssets.cpp).
+// scene files, undo and play mode (the last three are in EditorSession.cpp), input mapping and events of games (EditorGame.cpp),
+// and assets (EditorAssets.cpp).
 // It is also the EngineHost through which plugins, and so AI agents, work with the engine (EditorHost.cpp).
 class Editor final : private EngineHost {
 public:
@@ -76,6 +78,9 @@ private:
     void drawStatusBar(float deltaSeconds);
     void updatePerformance(float deltaSeconds);
     void drawPerformance();
+    void drawInput();   // which keys do what
+    void drawEvents();  // of the running game
+    void drawBody(entt::entity e, bool selected);  // outline of an invisible one
     void drawGizmo();
     void handleShortcuts();
     void handleViewportInput();
@@ -112,7 +117,8 @@ private:
     void        play() override;
     void        pause() override { paused_ = playing(); }
     void        stop() override { stopPlaying(); }
-    void        step(float seconds, const PlayerInput& input) override;
+    void        step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) override;
+    Runtime*    runtime() override { return runtime_.get(); }
     glm::vec3   freeSpot(float radius) const override;
     entt::entity viewedCamera() const override;
     void         viewCamera(entt::entity camera, float blendSeconds) override;
@@ -131,13 +137,13 @@ private:
     void drawUnsavedPrompt();
 
     // Play mode.
-    bool playing() const { return physics_ != nullptr; }
+    bool playing() const { return runtime_ != nullptr; }
     void startPlaying();
     void stopPlaying();
     void updatePlay(float deltaSeconds);
     void updateView();                   // applies the camera that is looked through
     void captureMouse(bool captured);    // hides the pointer and turns the view with the mouse
-    bool mouseLook() const { return playing() && CameraDirector::mouseLook(scene_, director_.active()); }
+    bool mouseLook() const { return playing() && runtime_->mouseLook(); }
     // The user's own view, also while the scene is seen through one of its cameras.
     const Camera& editorCamera() const { return playing() ? playCamera_ : lookThrough_ ? ownCamera_ : camera_; }
     void drawPlayControls();
@@ -187,16 +193,17 @@ private:
     bool        noticeIsError_ = false;
     float       noticeSeconds_ = 0.0f;
 
-    std::unique_ptr<PhysicsWorld> physics_;  // exists only while playing
+    std::unique_ptr<Runtime>      runtime_;  // exists only while playing
     bool                          paused_ = false;
     SceneSnapshot                 playBackup_;
     EntityId                      playSelected_ = 0;
     Camera                        playCamera_;
-    CameraDirector                director_;
+    InputDevices                  devices_;
+    bool                          showInput_ = false, showEvents_ = false, showCollisions_ = true;
+    int                           listening_ = -1;  // action that gets the next key that is pressed
+    std::string                   newAction_;
     EntityId                      lookThrough_ = 0;  // while not playing
     Camera                        ownCamera_;        // to return to from lookThrough_
-    bool                          mouseCaptured_ = false;
-    glm::dvec2                    lastCursor_{0.0};
 
     std::unique_ptr<PluginManager>  plugins_;
     std::unique_ptr<AssetDatabase>  assets_;

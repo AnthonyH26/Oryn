@@ -25,6 +25,12 @@ void read(const json& j, const char* key, float& out, float min, float max);
 // "parent" is left to the caller. A component that the entity doesn't have yet is added with defaults; null removes it.
 // Sets `warning` if a model or texture cannot be loaded.
 void read(const json& j, EntityData& e, const std::filesystem::path& baseDir, std::string& warning);
-void read(const json& j, Environment& env);
+void read(const json& j, Environment& env);  // without the input
+
+// [{"name", "kind", "bindings": [{"source", "direction"}]}]. Reading replaces all actions.
+json toJson(const InputMap& input);
+void read(const json& j, InputMap& input);
+json toJson(const InputAction& action);
+void read(const json& j, InputAction& action);
 
 }  // namespace SceneJson

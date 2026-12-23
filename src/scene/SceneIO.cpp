@@ -16,9 +16,9 @@ using SceneJson::json;
 
 namespace {
 
-constexpr int kVersion = 4;
+constexpr int kVersion = 5;
 
-const char* const kBodies[] = {"static", "dynamic"};
+const char* const kBodies[] = {"static", "dynamic", "trigger"};
 const char* const kLights[] = {"point", "spot", "directional"};
 const char* const kModes[]  = {"fixed", "follow", "firstPerson", "thirdPerson"};
 
@@ -335,6 +335,59 @@ void SceneJson::read(const json& j, Environment& env) {
     read(j, "fogColor", env.fogColor);
 }
 
+json SceneJson::toJson(const InputAction& a) {
+    json bindings = json::array();
+    for (const InputBinding& b : a.bindings) {
+        json j = {{"source", inputSourceName(b.source)}};
+        if (a.kind == InputAction::Kind::Stick) j["direction"] = {b.direction.x, b.direction.y};
+        else if (b.direction.x != 1.0f) j["direction"] = {b.direction.x};
+        bindings.push_back(std::move(j));
+    }
+    return {{"name", a.name}, {"kind", inputKindName(a.kind)}, {"bindings", std::move(bindings)}};
+}
+
+void SceneJson::read(const json& j, InputAction& a) {
+    ::read(j, "name", a.name);
+    if (a.name.empty()) throw std::runtime_error("an action needs a name");
+    readEnum(j, "kind", a.kind, [](int i) { return inputKindName(static_cast<InputAction::Kind>(i)); });
+    const auto list = j.find("bindings");
+    if (list == j.end()) return;
+    if (!list->is_array() || list->size() > 32) throw std::runtime_error("\"bindings\" must be a list of at most 32 items");
+    a.bindings.clear();
+    for (const json& item : *list) {
+        InputBinding b;
+        std::string  source;
+        if (item.is_string()) source = item.get<std::string>();  // short form
+        else ::read(item, "source", source);
+        if (!findInputSource(source, b.source)) throw std::runtime_error("unknown input source \"" + source + "\"");
+        if (const auto d = item.is_object() ? item.find("direction") : item.end(); item.is_object() && d != item.end()) {
+            const auto v = d->is_number() ? std::vector<float>{d->get<float>()} : d->get<std::vector<float>>();
+            if (v.empty() || v.size() > 2 || !std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x) && std::abs(x) <= 100.0f; })) throw std::runtime_error("\"direction\" must have 1 or 2 numbers");
+            b.direction = {v[0], v.size() > 1 ? v[1] : 0.0f};
+        }
+        a.bindings.push_back(b);
+    }
+}
+
+json SceneJson::toJson(const InputMap& input) {
+    json j = json::array();
+    for (const InputAction& a : input.actions) j.push_back(toJson(a));
+    return j;
+}
+
+void SceneJson::read(const json& j, InputMap& input) {
+    if (!j.is_array()) throw std::runtime_error("\"input\" must be a list of actions");
+    InputMap map;
+    map.actions.clear();
+    for (const json& item : j) {
+        InputAction a;
+        read(item, a);
+        if (map.find(a.name)) throw std::runtime_error("the action \"" + a.name + "\" is there twice");
+        map.actions.push_back(std::move(a));
+    }
+    input = std::move(map);
+}
+
 bool saveScene(const std::string& path, const SceneState& state, const Camera& camera, std::string& message) {
     try {
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
@@ -343,6 +396,7 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
         j["camera"]      = {{"target", SceneJson::toJson(camera.target)}, {"yaw", camera.yaw}, {"pitch", camera.pitch},
                             {"distance", camera.distance}};
         j["environment"] = SceneJson::toJson(state.environment);
+        if (!(state.environment.input == InputMap{})) j["input"] = SceneJson::toJson(state.environment.input);
         j["entities"]    = json::array();
         for (const EntityData& e : state.entities) {
             json entity = {{"id", e.id}};
@@ -415,6 +469,7 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         }
 
         SceneJson::read(j.value("environment", json::object()), loaded.environment);
+        if (const auto it = j.find("input"); it != j.end()) SceneJson::read(*it, loaded.environment.input);
 
         Camera     cam = camera;
         const json jc  = j.value("camera", json::object());

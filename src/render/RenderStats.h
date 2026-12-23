@@ -1,0 +1,27 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+// What it took to draw a frame.
+struct RenderStats {
+    float    cpuMs = 0.0f;      // preparing and recording
+    float    gpuMs = 0.0f;      // everything, including:
+    float    gpuCullMs = 0.0f, gpuShadowMs = 0.0f;
+    uint32_t objects = 0;       // in the scene; each material of a model counts
+    uint32_t drawn = 0;         // of them, in the picture
+    uint32_t drawCalls = 0;     // for the picture
+    uint32_t lights = 0;        // that reach into the picture
+    uint32_t shadowMaps = 0;    // that had to be drawn again
+    uint64_t triangles = 0;
+    uint64_t gpuMemoryUsed = 0, gpuMemoryReserved = 0;
+    uint32_t gpuAllocations = 0;
+};
+
+struct CapturedImage {
+    int                  width = 0, height = 0;
+    std::vector<uint8_t> rgb;
+};
+using CaptureCallback = std::function<void(const CapturedImage& image, const std::string& error)>;

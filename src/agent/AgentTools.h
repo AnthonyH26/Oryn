@@ -3,6 +3,7 @@
 #include <entt/entity/fwd.hpp>
 #include <nlohmann/json.hpp>
 
+#include <filesystem>
 #include <functional>
 #include <string>
 
@@ -33,12 +34,18 @@ private:
     json deleteEntities(const json& args, std::string& summary);
     json setCamera(const json& args, std::string& summary);
     json stepSimulation(const json& args, std::string& summary);
+    json raycast(const json& args, std::string& summary) const;
+    json setInput(const json& args, std::string& summary);
+    json changeGame(const json& args, std::string& summary);
+    json gameEvents(uint64_t since, size_t limit) const;
     json saveScene(const json& args, std::string& summary);
     json listAssets(const json& args, std::string& summary) const;
     void previewAsset(const json& args, const Respond& respond);
     void screenshot(const json& args, const Respond& respond);
 
     json state() const;
+    // Adds an entity made as described; throws if something is wrong with it.
+    entt::entity makeEntity(const json& description, const std::filesystem::path& dir);
     // Handles "parent", "before" and "space" of an entity's properties, and removes what is then done.
     void place(entt::entity e, json& item, bool created) const;
     json resolveTarget(json item) const;  // the target of a camera from name to id

@@ -2,7 +2,6 @@
 #include "editor/Editor.h"
 
 #include "core/Window.h"
-#include "physics/PhysicsWorld.h"
 #include "plugins/PluginManager.h"
 #include "render/Renderer.h"
 
@@ -65,27 +64,20 @@ void Editor::play() {
     paused_ = false;
 }
 
-void Editor::step(float seconds, const PlayerInput& input) {
+void Editor::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
     startPlaying();
     paused_ = true;
-    constexpr float kStep = 1.0f / 60.0f;
-    const int       steps = std::max(1, static_cast<int>(seconds / kStep + 0.5f));
-    PlayerInput     now   = input;
-    for (int i = 0; i < steps; ++i) {
-        physics_->update(scene_, kStep, now);
-        director_.update(scene_, kStep, camera_);
-        now.jump = false;
-    }
+    runtime_->step(seconds, actions, worldMove);
 }
 
 entt::entity Editor::viewedCamera() const {
-    const EntityId id = playing() ? director_.active() : lookThrough_;
+    const EntityId id = playing() ? runtime_->cameras().active() : lookThrough_;
     return id ? scene_.findById(id) : entt::entity{entt::null};
 }
 
 void Editor::viewCamera(entt::entity camera, float blendSeconds) {
     const EntityId id = camera == entt::null ? 0 : scene_.id(camera);
-    if (playing()) return director_.use(id, blendSeconds);
+    if (playing()) return runtime_->cameras().use(id, blendSeconds);
     if (id && !lookThrough_) ownCamera_ = camera_;
     if (!id && lookThrough_) camera_ = ownCamera_;
     lookThrough_ = id;

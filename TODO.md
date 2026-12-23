@@ -5,7 +5,7 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | Why at this place |
 |---|---|---|
-| 1 | [Game runtime and gameplay API](#1-game-runtime-and-gameplay-api) | All that follows builds on it, and moving it gets harder with every new system |
+| 1 | [Game runtime and gameplay API](#1-game-runtime-and-gameplay-api) | Done, except for small things |
 | 2 | [Animation](#2-animation) | The largest gap in what can be shown |
 | 3 | [Audio](#3-audio) | Small and independent; can be moved forward at any time |
 | 4 | [Character controller](#4-character-controller) | Needs input mapping (1); looks right only with animation (2) |
@@ -21,14 +21,11 @@ Done: entity hierarchy with local and world transforms.
 
 ## 1. Game runtime and gameplay API
 
-Today the game loop is part of the `Editor` class (`EditorSession.cpp`), and game input is read through ImGui.
+Done: runtime library and `OrynPlayer`, input mapping, gameplay API in C++ (`src/game/Game.h`), events, triggers, timers, and bodies that come
+and go during a game. Left over:
 
-- [ ] **Runtime without the editor**: a library that loads a scene and runs physics, cameras and players. The editor's play mode uses it.
-- [ ] **Input mapping**: named actions and axes ("Jump", "Move") for keyboard, mouse and gamepad, which can be changed and saved.
-      Agents trigger actions by name in `step_simulation`.
-- [ ] **Gameplay API** in C++: scene, entities, components, physics (forces, ray casts), input, time; later animation and audio.
-      It shows nothing of Vulkan, EnTT or Jolt.
-- [ ] **Events**: collisions, triggers, timers, and entities created or removed while playing. Physics cannot add or remove bodies during a game yet.
+- [ ] **Try a real gamepad**: only tested with simulated values so far.
+- [ ] Animation and audio in the gameplay API, together with 2 and 3.
 
 ## 2. Animation
 
@@ -80,7 +77,7 @@ The `PlayerController` is driven from within `PhysicsWorld` and pushed around as
 ## 6. Projects and standalone builds
 
 - [ ] **Project folder**: settings, start scene, input mapping, assets and plugins; the asset folder and recent files belong to it.
-- [ ] **Code layout**: `Editor/`, `Runtime/` and `Plugins/` as separate parts; the first step is taken in 1.
+- [ ] **Code layout**: `Editor/`, `Runtime/` and `Plugins/` as separate parts. The libraries are separate already.
 - [ ] **Standalone executable**: the runtime with only the assets that are used, without editor and MCP server.
 - [ ] **Prepared assets**: models and textures converted once at build time, for fast loading (see compressed textures in 9).
 
@@ -91,7 +88,7 @@ The `PlayerController` is driven from within `PhysicsWorld` and pushed around as
 - [ ] **Navigation**: walkable areas and path finding, so that characters can find their way (Recast/Detour is a candidate).
 - [ ] **Saved games**: the state of a running game, separate from the scene file.
 - [ ] **Joints**: hinges, springs and sliders between bodies, for doors and vehicles.
-- [ ] **Trigger zones and collision layers**: areas that only report what enters, and what collides with what.
+- [ ] **Collision layers**: what collides with what.
 
 ## 8. Picture quality
 
@@ -130,7 +127,7 @@ Soon:
 Later:
 - [ ] **Prefabs**: a branch of the hierarchy as a file that can be placed many times; changes to it reach all copies.
 - [ ] **Copy and paste**, also between scenes, and searching the hierarchy.
-- [ ] **Agent tools**: duplicate entities, ray casts and measurements ("what is below this?"), and a view from any position
+- [ ] **Agent tools**: duplicate entities, and a view from any position
       without moving the user's camera.
 - [ ] **Performance tests** with fixed scenes, so that a change that makes the engine slower is noticed.
 - [ ] **Example projects** and a guide to the first game.

@@ -7,7 +7,7 @@
 #include "assets/Files.h"
 #include "agent/McpServer.h"
 #include "scene/Camera.h"
-#include "scene/CameraDirector.h"
+#include "runtime/Runtime.h"
 #include "scene/History.h"
 #include "scene/SceneIO.h"
 
@@ -31,7 +31,7 @@ public:
     History                       history;
     SceneState                    saved, backup;
     std::string                   path;
-    std::unique_ptr<PhysicsWorld> physics;
+    std::unique_ptr<Runtime>      game;
     bool                          paused = false;
 
     FakeHost() { history.reset(theScene); }
@@ -71,25 +71,24 @@ public:
         return true;
     }
 
-    bool isPlaying() const override { return physics != nullptr; }
+    bool isPlaying() const override { return game != nullptr; }
     bool isPaused() const override { return paused; }
     void play() override {
-        if (!physics) { backup = theScene.state(); physics = std::make_unique<PhysicsWorld>(theScene); looked = entt::null; before = theCamera; director.start(theScene, theCamera); }
+        if (!game) { backup = theScene.state(); looked = entt::null; before = theCamera; game = std::make_unique<Runtime>(theScene, theCamera); }
         paused = false;
     }
     void pause() override { paused = true; }
-    void stop() override { if (physics) { theScene.setState(backup, 0); theCamera = before; } physics.reset(); }
-    CameraDirector director;
+    void stop() override { if (game) { theScene.setState(backup, 0); theCamera = before; } game.reset(); }
     Camera         before;
     entt::entity   looked = entt::null;
-    entt::entity   viewedCamera() const override { return !physics ? looked : director.active() ? theScene.findById(director.active()) : entt::entity{entt::null}; }
-    void           viewCamera(entt::entity e, float blend) override { if (physics) director.use(e == entt::null ? 0 : theScene.id(e), blend); else looked = e; }
-    void step(float seconds, const PlayerInput& input) override {
+    entt::entity   viewedCamera() const override { return !game ? looked : game->cameras().active() ? theScene.findById(game->cameras().active()) : entt::entity{entt::null}; }
+    void           viewCamera(entt::entity e, float blend) override { if (game) game->cameras().use(e == entt::null ? 0 : theScene.id(e), blend); else looked = e; }
+    void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) override {
         play();
         paused = true;
-        PlayerInput now = input;
-        for (int i = 0; i < int(seconds * 60.0f + 0.5f); ++i) { physics->update(theScene, 1.0f / 60.0f, now); director.update(theScene, 1.0f / 60.0f, theCamera); now.jump = false; }
+        game->step(seconds, actions, worldMove);
     }
+    Runtime* runtime() override { return game.get(); }
     glm::vec3 freeSpot(float) const override { return {float(theScene.entities().size()) * 3.0f, 0, 0}; }
     void      capture(bool, CaptureCallback done) override {
         CapturedImage image{200, 100, std::vector<uint8_t>(200 * 100 * 3, 128)};
@@ -179,6 +178,83 @@ static void testHierarchyTools() {
     CHECK(scene.entities().size() == 5 && scene.parent(named("Hub")) == named("Wheel"));
 }
 
+// Input mapping, rays, events and changes of the running game.
+static void testGameTools() {
+    FakeHost   host;
+    AgentTools tools(host);
+    Caller     call{tools};
+    Scene&     scene = host.theScene;
+    const json cube  = {{"shape", "Cube"}};
+    call("create_entities", {{"entities", {{{"name", "Hero"}, {"player", json::object()}, {"position", {0, 0.5, 0}}},
+                                           {{"name", "Gate"}, {"position", {0, 1, -4}}, {"scale", {4, 2, 1}}, {"rigidBody", {{"type", "trigger"}}}},
+                                           {{"name", "Wall"}, {"mesh", cube}, {"position", {0, 1, -9}}, {"scale", {6, 2, 1}}, {"rigidBody", {{"type", "static"}}}}}}});
+    CHECK(!call.failed);
+
+    json r = call("get_input");
+    CHECK(!call.failed && r["actions"].size() == 3 && r["sources"].size() == kInputSources);
+    r = call("set_input", {{"actions", {{{"name", "Fire"}, {"bindings", {"MouseLeft", "PadRightTrigger"}}},
+                                        {{"name", "Jump"}, {"bindings", {"J"}}},
+                                        {{"name", "Lean"}, {"kind", "axis"}, {"bindings", {{{"source", "Q"}, {"direction", {-1}}}, "E"}}}}}});
+    CHECK(!call.failed && scene.environment.input.actions.size() == 5 && scene.environment.input.find("Lean")->bindings[0].direction.x == -1.0f);
+    CHECK(scene.environment.input.find("Jump")->bindings.size() == 1);
+    for (const json& bad : {json{{"name", "X"}, {"bindings", {"Nope"}}}, json{{"name", ""}}, json{{"name", "X"}, {"kind", "wheel"}}, json{{"name", "X"}, {"keys", {"A"}}}, json(3)}) {
+        const InputMap before = scene.environment.input;
+        call("set_input", {{"actions", {bad}}});
+        CHECK(call.failed && scene.environment.input == before);
+    }
+    call("undo");
+    CHECK(!call.failed && scene.environment.input == InputMap{});
+    call("redo");
+    call("set_input", {{"remove", {"Lean", "Unknown"}}});
+    CHECK(call.failed && scene.environment.input.find("Lean"));
+
+    // Rays work with and without a running game.
+    for (int i = 0; i < 2; ++i) {
+        r = call("raycast", {{"from", {0, 1, 0}}, {"to", {0, 1, -20}}, {"ignore", "Hero"}});
+        CHECK(!call.failed && r["hit"] == true && r["entity"]["name"] == "Wall" && std::abs(r["distance"].get<double>() - 8.5) < 0.01 && r["normal"][2] == 1.0);
+        r = call("raycast", {{"from", {30, 5, 0}}, {"direction", {0, -1, 0}}});
+        CHECK(r["entity"] == "floor" && std::abs(r["distance"].get<double>() - 5.0) < 0.01);
+        r = call("raycast", {{"from", {30, 5, 0}}, {"direction", {0, 1, 0}}});
+        CHECK(!call.failed && r["hit"] == false);
+        call("raycast", {{"from", {0, 0, 0}}});
+        CHECK(call.failed);
+        if (i == 0) {
+            call("change_game", {{"destroy", {"Wall"}}});
+            CHECK(call.failed && scene.entities().size() == 3);
+            call("get_events");
+            CHECK(call.failed);
+            host.play();
+        }
+    }
+    // Walking through the gate, by action and by direction.
+    const SceneState edited = host.backup;
+    host.theCamera.yaw      = 0.0f;
+    r = call("step_simulation", {{"seconds", 1}, {"actions", {{"Move", {0, 1}}, {"Fire", true}}}});
+    CHECK(!call.failed && std::any_of(r["events"]["list"].begin(), r["events"]["list"].end(), [](const json& e) { return e["type"] == "triggerEnter" && e["entity"]["name"] == "Gate" && e["other"]["name"] == "Hero"; }));
+    const auto last = r["events"]["last"];
+    call("step_simulation", {{"seconds", 1}, {"actions", {{"Dance", true}}}});
+    CHECK(call.failed);
+
+    r = call("change_game", {{"create", {{{"name", "Shot"}, {"mesh", {{"shape", "Sphere"}}}, {"position", {0, 5, -6}}, {"velocity", {0, 0, -10}}}}},
+                             {"change", {{{"entity", "Hero"}, {"position", {0, 0.5, 5}}}}}});
+    CHECK(!call.failed && r["created"][0]["velocity"][2] == -10.0 && r["changed"][0]["position"][2] == 5.0);
+    r = call("step_simulation", {{"seconds", 1}});
+    CHECK(std::any_of(r["events"]["list"].begin(), r["events"]["list"].end(), [](const json& e) { return e["type"] == "created"; }));
+    r = call("get_events", {{"since", last}, {"limit", 1}});
+    CHECK(!call.failed && r["list"].size() == 1 && r["list"][0]["type"] == "created" && r.contains("omitted"));
+    const size_t count = scene.entities().size();
+    call("change_game", {{"create", {{{"name", "Shot"}, {"mesh", cube}}}}});  // the name is used
+    CHECK(call.failed && scene.entities().size() == count);
+    call("change_game", {{"change", {{{"entity", "Shot"}, {"velocity", {1, 2}}}}}});
+    CHECK(call.failed);
+    r = call("change_game", {{"change", {{{"entity", "Shot"}, {"parent", "Hero"}, {"material", {{"metallic", 1}}}, {"impulse", {0, 1, 0}}}}}, {"destroy", {"Wall"}}});
+    CHECK(!call.failed && r["destroyed"] == 1 && scene.entities().size() == count - 1);
+    r = call("step_simulation", {{"seconds", 0.5}});
+    CHECK(!call.failed);
+    call("control_play", {{"action", "stop"}});
+    CHECK(!call.failed && scene.state() == edited);
+}
+
 // Models, textures and the asset folder over the agent interface.
 static void testAssetTools() {
     const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "asset_tools";
@@ -238,6 +314,7 @@ static void testAssetTools() {
 void testTools() {
     testAssetTools();
     testHierarchyTools();
+    testGameTools();
     FakeHost   host;
     AgentTools tools(host);
     Caller     call{tools};

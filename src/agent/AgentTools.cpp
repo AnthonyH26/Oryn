@@ -3,6 +3,7 @@
 #include "agent/EngineHost.h"
 #include "assets/AssetDatabase.h"
 #include "render/MeshLibrary.h"
+#include "runtime/Runtime.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
 #include "scene/Scene.h"
@@ -190,7 +191,7 @@ json entityProperties() {
                  {"softness", number("Spot only: 0 sharp edge, 1 fades from the centre, default 0.3", 0, 1)},
                  {"shadows", flag("Default true. There are 32 shadow maps for the lights in view: point uses 6, the others 1")}})},
             {"rigidBody", component("Collides while playing, in the shape of the mesh; without a mesh, as an invisible box of size `scale`",
-                {{"type", choice("static never moves, dynamic falls and can be pushed. Bodies beneath a dynamic one become part of it and move with it, whatever their type", {"static", "dynamic"})},
+                {{"type", choice("static never moves, dynamic falls and can be pushed, trigger is an area that things pass through and that reports what enters and leaves (see step_simulation). Bodies beneath a dynamic one become part of it and move with it, whatever their type", {"static", "dynamic", "trigger"})},
                  {"mass", number("Kilograms", 0.01, 100000)},
                  {"friction", number("Surface friction", 0, 2)},
                  {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)}})},
@@ -210,6 +211,33 @@ json entityProperties() {
                  {"blend", number("Seconds to glide here from the previous camera; 0 (default) = cut", 0, 1000)}})}};
 }
 
+json gameItem(bool existing) {
+    json properties = entityProperties();
+    if (existing) {
+        properties["entity"] = entityRef();
+        properties.erase("before");
+    }
+    properties["velocity"]        = vector3("m/s in world directions");
+    properties["angularVelocity"] = vector3("Radians per second around the world axes");
+    properties["impulse"]         = vector3("Push in newton seconds: the speed changes by impulse / mass");
+    json item = {{"type", "object"}, {"properties", std::move(properties)}, {"additionalProperties", false}};
+    if (existing) item["required"] = {"entity"};
+    return item;
+}
+
+json inputAction() {
+    return {{"type", "object"},
+            {"properties", {{"name", text("Unique name")},
+                            {"kind", choice("button (default): on or off. axis: -1 to 1. stick: two directions", {"button", "axis", "stick"})},
+                            {"bindings", {{"type", "array"}, {"description", "Replaces all triggers of the action"},
+                                          {"items", {{"type", {"string", "object"}}, {"description", "Name from get_input, or an object"},
+                                                     {"properties", {{"source", text("Name from get_input")},
+                                                                     {"direction", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 1}, {"maxItems", 2},
+                                                                                    {"description", "What it stands for. axis: [1] or [-1]; stick: [right, forward]. Default [1]"}}}}}}}}}}},
+            {"required", {"name"}},
+            {"additionalProperties", false}};
+}
+
 std::string lowerCase(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
@@ -222,7 +250,7 @@ const char* AgentTools::instructions() {
            "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, light, rigidBody, player, camera), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
-           "\"stop\" to restore the scene. The scene cannot be edited while playing.\n"
+           "\"stop\" to restore the scene. The scene cannot be edited while playing, but change_game acts on the running game.\n"
            "Use list_assets to find models and textures, and preview_asset to look at one before using it.\n"
            "Nothing is written to disk until save_scene is called.";
 }
@@ -289,11 +317,31 @@ json AgentTools::definitions() {
         tool("control_play", "Control play mode", "Runs the game in real time for the user. Stopping restores the scene as it was before playing.",
              {{"action", choice("play also resumes", {"play", "pause", "stop"})}}, {"action"}),
         tool("step_simulation", "Step simulation",
-             "Advances the game by an exact time, starting it if necessary, and leaves it paused. Returns the entities that moved, in world coordinates; those that only follow their parent are not listed.",
+             "Advances the game by an exact time, starting it if necessary, and leaves it paused. Returns the entities that moved, in world coordinates (those that only follow their parent are not listed), and the events.",
              {{"seconds", number("Simulated time", 0.01, kMaxSeconds)},
               {"move", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2},
                         {"description", "World direction [x, z] in which players walk; length 1 is full speed"}}},
-              {"jump", flag("Players jump at the start")}}, {"seconds"}),
+              {"jump", flag("Players jump at the start")},
+              {"actions", {{"type", "object"}, {"description", "Actions of the input mapping to hold down for the whole time, by name: {\"Fire\": true, \"Throttle\": 0.5, \"Move\": [0, 1]}. Move is relative to the camera"}}}}, {"seconds"}),
+        tool("change_game", "Change running game",
+             "Acts on the game while it is playing or paused, for example to try out what game code would do. Nothing of this is kept when it stops. "
+             "Works through the lists in this order and stops at the first mistake; what came before it stays.",
+             {{"create", {{"type", "array"}, {"items", gameItem(false)}, {"maxItems", kMaxBatch}, {"description", "Like create_entities, plus velocity, angularVelocity and impulse"}}},
+              {"change", {{"type", "array"}, {"items", gameItem(true)}, {"maxItems", kMaxBatch}, {"description", "Like update_entities, plus velocity, angularVelocity and impulse. A new position moves things there at once"}}},
+              {"destroy", {{"type", "array"}, {"items", entityRef()}, {"maxItems", kMaxBatch}}}}, none),
+        tool("raycast", "Cast ray",
+             "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers.",
+             {{"from", vector3("Start in the world")}, {"direction", vector3("Of any length")}, {"to", vector3("Instead of direction: end in the world")},
+              {"distance", number("Default 1000, or as far as `to`", 0.001, 100000)}, {"ignore", entityRef()}}, {"from"}, true),
+        tool("get_events", "Get game events", "Returns the latest collisions, triggers, created and destroyed entities and log messages of the running game.",
+             {{"since", {{"type", "integer"}, {"minimum", 0}, {"description", "Only those after this number, which is `last` of an earlier answer"}}},
+              {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 100"}}}}, none, true),
+        tool("get_input", "Get input mapping", "Returns the actions of the scene, what triggers them, and the names of all keys, buttons and sticks.", {}, none, true),
+        tool("set_input", "Set input mapping",
+             "Changes which keys, buttons and sticks trigger which actions. Can be undone. Move (stick), Look (stick) and Jump (button) control players and cameras; others are for game code.",
+             {{"actions", {{"type", "array"}, {"items", inputAction()}, {"maxItems", kMaxBatch}, {"description", "Adds these, or changes those that exist"}}},
+              {"remove", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Names"}}},
+              {"reset", flag("Start from the defaults")}}, none),
         tool("undo", "Undo", "Reverts the last edit, whether made by you or by the user.", {}, none),
         tool("redo", "Redo", "Repeats the last undone edit.", {}, none),
         tool("new_scene", "New scene", "Replaces the scene with an empty one.", {{"discard_changes", discard()}}, none),
@@ -354,6 +402,20 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "set_camera") return setCamera(args, summary);
     if (name == "step_simulation") return stepSimulation(args, summary);
     if (name == "save_scene") return saveScene(args, summary);
+    if (name == "change_game") return changeGame(args, summary);
+    if (name == "raycast") return raycast(args, summary);
+    if (name == "set_input") return setInput(args, summary);
+    if (name == "get_input") {
+        summary      = "read the input mapping";
+        json sources = json::array();
+        for (int i = 0; i < kInputSources; ++i) sources.push_back(inputSourceName(static_cast<InputSource>(i)));
+        return {{"actions", SceneJson::toJson(host_.scene().environment.input)}, {"sources", sources}};
+    }
+    if (name == "get_events") {
+        summary = "read the game events";
+        if (!host_.runtime()) throw std::runtime_error("the game is not running");
+        return gameEvents(args.value("since", uint64_t{0}), static_cast<size_t>(std::clamp(args.value("limit", 100), 1, 1000)));
+    }
 
     if (name == "set_environment") {
         requireEditable();
@@ -434,6 +496,9 @@ json AgentTools::getScene(const json& args) const {
     j["camera"]         = {{"target", SceneJson::toJson(cam.target)}, {"yaw", glm::degrees(cam.yaw)},
                            {"pitch", glm::degrees(cam.pitch)},        {"distance", cam.distance}};
     j["environment"]    = SceneJson::toJson(scene.environment);
+    json actions        = json::array();
+    for (const InputAction& a : scene.environment.input.actions) actions.push_back(a.name);
+    j["inputActions"]   = std::move(actions);
     j["entities"]       = json::array();
     const int         offset = std::max(args.value("offset", 0), 0), limit = std::clamp(args.value("limit", 500), 0, 5000);
     const std::string search = lowerCase(args.value("search", ""));
@@ -553,10 +618,44 @@ void apply(Scene& scene, entt::entity e, const json& item, const std::filesystem
 
 }  // namespace
 
+entt::entity AgentTools::makeEntity(const json& description, const std::filesystem::path& dir) {
+    Scene& scene = host_.scene();
+    checkKeys(description, {{"properties", entityProperties()}});
+    json       item  = resolveTarget(description);
+    auto       given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
+
+    EntityData  parsed;  // to know which defaults to start from
+    std::string warning;
+    SceneJson::read(item, parsed, dir, warning);
+    if (!warning.empty()) throw std::runtime_error(warning);
+
+    entt::entity e;
+    if (const auto& mesh = parsed.get<MeshRenderer>()) {
+        const bool plane = mesh->shape == PrimitiveType::Plane;
+        if (mesh->modelId >= 0) e = scene.addModel(mesh->modelId, host_.freeSpot(0.92f));
+        else e = scene.add(mesh->shape, host_.freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0, plane ? 0.001f : 0.5f, 0));
+    } else if (given("material")) {
+        throw std::runtime_error("a material needs a mesh");
+    } else if (given("player")) {
+        e = scene.addPlayer(host_.freeSpot(0.6f) + glm::vec3(0, 0.5f, 0));
+    } else if (given("light")) {
+        e = scene.addLight({host_.camera().target.x, 2.5f, host_.camera().target.z}, parsed.get<Light>()->type);
+    } else if (given("camera")) {
+        Transform t;
+        t.position = {0, 2, 5};
+        e          = scene.addCamera(parsed.get<GameCamera>()->mode, t);
+    } else {
+        e = scene.addEmpty(host_.freeSpot(0.92f) + glm::vec3(0, 0.5f, 0));
+    }
+    place(e, item, true);
+    apply(scene, e, item, dir);
+    checkName(scene, e);
+    return e;
+}
+
 json AgentTools::createEntities(const json& args, std::string& summary) {
     requireEditable();
     const json&               items  = batch(args, "entities");
-    const json                schema = {{"properties", entityProperties()}};
     const auto                dir    = baseDir(host_.sceneFile());
     std::vector<entt::entity> created;
 
@@ -564,36 +663,7 @@ json AgentTools::createEntities(const json& args, std::string& summary) {
         const entt::entity selected = scene.selected;  // leave the user's selection alone
         for (size_t i = 0; i < items.size(); ++i) {
             try {
-                checkKeys(items[i], schema);
-                json       item  = resolveTarget(items[i]);
-                auto       given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
-
-                EntityData  parsed;  // to know which defaults to start from
-                std::string warning;
-                SceneJson::read(item, parsed, dir, warning);
-                if (!warning.empty()) throw std::runtime_error(warning);
-
-                entt::entity e;
-                if (const auto& mesh = parsed.get<MeshRenderer>()) {
-                    const bool plane = mesh->shape == PrimitiveType::Plane;
-                    if (mesh->modelId >= 0) e = scene.addModel(mesh->modelId, host_.freeSpot(0.92f));
-                    else e = scene.add(mesh->shape, host_.freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0, plane ? 0.001f : 0.5f, 0));
-                } else if (given("material")) {
-                    throw std::runtime_error("a material needs a mesh");
-                } else if (given("player")) {
-                    e = scene.addPlayer(host_.freeSpot(0.6f) + glm::vec3(0, 0.5f, 0));
-                } else if (given("light")) {
-                    e = scene.addLight({host_.camera().target.x, 2.5f, host_.camera().target.z}, parsed.get<Light>()->type);
-                } else if (given("camera")) {
-                    Transform t;
-                    t.position = {0, 2, 5};
-                    e          = scene.addCamera(parsed.get<GameCamera>()->mode, t);
-                } else {
-                    e = scene.addEmpty(host_.freeSpot(0.92f) + glm::vec3(0, 0.5f, 0));
-                }
-                place(e, item, true);
-                apply(scene, e, item, dir);
-                checkName(scene, e);
+                const entt::entity e = makeEntity(items[i], dir);
                 created.push_back(e);
             } catch (const std::exception& e) {
                 throw std::runtime_error("entities[" + std::to_string(i) + "]: " + e.what() + " (nothing was created)");
@@ -686,16 +756,34 @@ json AgentTools::setCamera(const json& args, std::string& summary) {
 json AgentTools::stepSimulation(const json& args, std::string& summary) {
     const float seconds = args.at("seconds").get<float>();
     if (!(seconds >= 0.01f && seconds <= kMaxSeconds)) throw std::runtime_error("\"seconds\" must be between 0.01 and 10");
-    PlayerInput input;
+    std::optional<glm::vec2>         worldMove;
+    std::map<std::string, glm::vec2> actions;
     if (args.contains("move")) {
         const auto move = args["move"].get<std::vector<float>>();
         if (move.size() != 2 || !std::isfinite(move[0]) || !std::isfinite(move[1])) throw std::runtime_error("\"move\" must have 2 numbers");
-        input.move = {move[0], 0.0f, move[1]};
-        if (glm::length(input.move) > 1.0f) input.move = glm::normalize(input.move);
+        worldMove = glm::vec2(move[0], move[1]);
     }
-    input.jump = args.value("jump", false);
+    if (args.value("jump", false)) actions["Jump"] = {1.0f, 0.0f};
+    if (args.contains("actions")) {
+        if (!args["actions"].is_object()) throw std::runtime_error("\"actions\" must be an object");
+        for (const auto& [action, value] : args["actions"].items()) {
+            if (!host_.scene().environment.input.find(action)) {
+                std::string names;
+                for (const InputAction& a : host_.scene().environment.input.actions) names += (names.empty() ? "" : ", ") + a.name;
+                throw std::runtime_error("there is no action \"" + action + "\"; there are " + names);
+            }
+            glm::vec2 v(0.0f);
+            if (value.is_boolean()) v.x = value.get<bool>() ? 1.0f : 0.0f;
+            else if (value.is_number()) v.x = value.get<float>();
+            else if (value.is_array() && value.size() == 2 && value[0].is_number() && value[1].is_number()) v = {value[0].get<float>(), value[1].get<float>()};
+            else throw std::runtime_error("the action \"" + action + "\" needs true, a number or 2 numbers");
+            if (!std::isfinite(v.x) || !std::isfinite(v.y)) throw std::runtime_error("number out of range");
+            actions[action] = v;
+        }
+    }
 
     host_.play();  // so that the handles below stay valid
+    const uint64_t eventsBefore = host_.runtime()->eventCount();
     const Scene&                                     scene = host_.scene();
     struct Before {
         entt::entity   entity;
@@ -704,10 +792,11 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     };
     std::vector<Before> before;
     for (const entt::entity e : scene.entities()) before.push_back({e, scene.transform(e), scene.world(e)});
-    host_.step(seconds, input);
+    host_.step(seconds, actions, worldMove);
 
     json moved = json::array();
     for (const auto& [e, local, from] : before) {
+        if (!scene.registry().valid(e)) continue;  // destroyed; the events tell
         const Transform& now = scene.transform(e);
         if (glm::distance(local.position, now.position) < 1e-3f && glm::distance(local.rotation, now.rotation) < 0.05f) continue;
         const Transform to = scene.world(e).asTransform();
@@ -721,7 +810,213 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     std::snprintf(buffer, sizeof(buffer), "simulated %.2f s", static_cast<double>(seconds));
     summary = buffer;
     const entt::entity viewed = host_.viewedCamera();
-    return {{"play", "paused"}, {"viewedCamera", viewed == entt::null ? json() : json(scene.name(viewed))}, {"moved", moved}};
+    return {{"play", "paused"}, {"viewedCamera", viewed == entt::null ? json() : json(scene.name(viewed))}, {"moved", moved}, {"events", gameEvents(eventsBefore, 50)}};
+}
+
+// Collisions can be so many that they would hide the rest, so they come last if there is not enough room.
+json AgentTools::gameEvents(uint64_t since, size_t limit) const {
+    using T = oryn::Event::Type;
+    const Runtime&                  runtime = *host_.runtime();
+    const auto&                     events  = runtime.events();
+    const uint64_t                  first   = runtime.eventCount() - events.size();  // number of the oldest one that is still known
+    std::vector<size_t>             chosen, collisions;
+    for (size_t i = 0; i < events.size(); ++i) {
+        if (first + i < since) continue;
+        const bool collision = events[i].type == T::CollisionBegin || events[i].type == T::CollisionEnd;
+        (collision ? collisions : chosen).push_back(i);
+    }
+    const uint64_t total = runtime.eventCount() - std::min(since, runtime.eventCount());
+    auto           latest = [](std::vector<size_t>& list, size_t n) { if (list.size() > n) list.erase(list.begin(), list.end() - static_cast<std::ptrdiff_t>(n)); };
+    latest(chosen, limit);
+    latest(collisions, limit - chosen.size());
+    chosen.insert(chosen.end(), collisions.begin(), collisions.end());
+    std::sort(chosen.begin(), chosen.end());
+
+    json list = json::array();
+    for (const size_t i : chosen) {
+        const oryn::Event& e = events[i];
+        json               j = {{"time", e.time}, {"type", oryn::eventTypeName(e.type)}};
+        auto               who = [](EntityId id, const std::string& name) { return id == 0 ? json("floor") : json{{"id", id}, {"name", name}}; };
+        if (e.type == T::Log) j["text"] = e.text;
+        else j["entity"] = who(e.entity, e.name);
+        if (e.type == T::CollisionBegin || e.type == T::CollisionEnd || e.type == T::TriggerEnter || e.type == T::TriggerExit) j["other"] = who(e.other, e.otherName);
+        if (e.type == T::CollisionBegin) {
+            j["point"] = SceneJson::toJson(e.point);
+            j["speed"] = e.speed;
+        }
+        list.push_back(std::move(j));
+    }
+    json result = {{"last", runtime.eventCount()}, {"list", std::move(list)}};
+    if (total > chosen.size()) result["omitted"] = total - chosen.size();
+    return result;
+}
+
+json AgentTools::raycast(const json& args, std::string& summary) const {
+    glm::vec3 from(0.0f), direction(0.0f);
+    SceneJson::read(args, "from", from);
+    SceneJson::read(args, "direction", direction);
+    float distance = 1000.0f;
+    if (args.contains("to")) {
+        if (args.contains("direction")) throw std::runtime_error("give either \"direction\" or \"to\"");
+        glm::vec3 to(0.0f);
+        SceneJson::read(args, "to", to);
+        direction = to - from;
+        distance  = glm::length(direction);
+    }
+    if (glm::length(direction) < 1e-6f) throw std::runtime_error("\"direction\" or \"to\" is needed, and must lead somewhere");
+    SceneJson::read(args, "distance", distance, 0.001f, 100000.0f);
+    const Scene&          scene  = host_.scene();
+    const entt::entity    ignore = args.contains("ignore") ? findEntity(args["ignore"]) : entt::entity{entt::null};
+    std::optional<RayHit> hit;
+    if (Runtime* runtime = host_.runtime()) {
+        const auto h = runtime->game().raycast(from, direction, distance, ignore == entt::null ? oryn::Entity() : runtime->game().entity(scene.id(ignore)));
+        if (h) hit = RayHit{h->entity ? scene.findById(h->entity.id()) : entt::entity{entt::null}, h->point, h->normal, h->distance};
+    } else {
+        hit = PhysicsWorld(scene).raycast(scene, from, direction, distance, ignore);
+    }
+    summary = "cast a ray";
+    if (!hit) return {{"hit", false}};
+    return {{"hit", true}, {"entity", hit->entity == entt::null ? json("floor") : json{{"id", scene.id(hit->entity)}, {"name", scene.name(hit->entity)}}},
+            {"point", SceneJson::toJson(hit->point)}, {"normal", SceneJson::toJson(hit->normal)}, {"distance", hit->distance}};
+}
+
+json AgentTools::setInput(const json& args, std::string& summary) {
+    requireEditable();
+    InputMap map = args.value("reset", false) ? InputMap{} : host_.scene().environment.input;
+    for (const json& name : args.value("remove", json::array())) {
+        if (std::erase_if(map.actions, [&](const InputAction& a) { return name.is_string() && a.name == name.get<std::string>(); }) == 0) throw std::runtime_error("there is no action " + name.dump());
+    }
+    const json schema = inputAction();
+    for (const json& item : args.value("actions", json::array())) {
+        checkKeys(item, schema);
+        InputAction read;
+        const auto  name = item.find("name");
+        if (name == item.end() || !name->is_string()) throw std::runtime_error("an action needs a name");
+        const auto it = std::find_if(map.actions.begin(), map.actions.end(), [&](const InputAction& a) { return a.name == name->get<std::string>(); });
+        if (it != map.actions.end()) read = *it;
+        SceneJson::read(item, read);
+        if (it != map.actions.end()) *it = std::move(read);
+        else map.actions.push_back(std::move(read));
+    }
+    host_.commitEdit();
+    host_.scene().environment.input = map;
+    host_.commitEdit();
+    summary = "changed the input mapping";
+    return {{"actions", SceneJson::toJson(map)}};
+}
+
+json AgentTools::changeGame(const json& args, std::string& summary) {
+    Runtime* runtime = host_.runtime();
+    if (!runtime) throw std::runtime_error("the game is not running; use control_play or step_simulation first, or update_entities to change the scene itself");
+    Scene&         scene    = host_.scene();
+    const auto     dir      = baseDir(host_.sceneFile());
+    const EntityId selected = scene.selectedId();
+    const json     schemas[] = {gameItem(false), gameItem(true)};
+    json           result   = json::object();
+    size_t         count    = 0;
+
+    auto each = [&](const char* key, auto&& f) {
+        const json list = args.value(key, json::array());
+        if (!list.is_array() || list.size() > kMaxBatch) throw std::runtime_error(std::string("\"") + key + "\" must be an array of at most " + std::to_string(kMaxBatch) + " items");
+        for (size_t i = 0; i < list.size(); ++i, ++count) {
+            try {
+                f(list[i]);
+            } catch (const std::exception& e) {
+                scene.selected = selected ? scene.findById(selected) : entt::entity{entt::null};
+                throw std::runtime_error(std::string(key) + "[" + std::to_string(i) + "]: " + e.what() + (count ? " (the " + plural(count, "item") + " before it took effect)" : ""));
+            }
+        }
+    };
+    // Reads and removes what only a running game has.
+    struct Motion {
+        std::optional<glm::vec3> velocity, angular, impulse;
+    };
+    auto takeMotion = [](json& item) {
+        Motion m;
+        auto   take = [&](const char* key, std::optional<glm::vec3>& out) {
+            if (!item.contains(key)) return;
+            SceneJson::read(item, key, out.emplace(0.0f));
+            item.erase(key);
+        };
+        take("velocity", m.velocity);
+        take("angularVelocity", m.angular);
+        take("impulse", m.impulse);
+        return m;
+    };
+    auto applyMotion = [&](entt::entity e, const Motion& m) {
+        oryn::Entity entity = runtime->game().entity(scene.id(e));
+        if (m.velocity) entity.setVelocity(*m.velocity);
+        if (m.angular) entity.setAngularVelocity(*m.angular);
+        if (m.impulse) entity.applyImpulse(*m.impulse);
+    };
+
+    std::vector<entt::entity> created, changed;
+    each("create", [&](json item) {
+        checkKeys(item, schemas[0]);
+        const Motion motion = takeMotion(item);
+        const size_t before = scene.entities().size();
+        entt::entity e;
+        try {
+            e = makeEntity(item, dir);
+        } catch (...) {
+            // It may be there already, but the game does not know it yet.
+            if (scene.entities().size() > before && scene.selected != entt::null) scene.remove(scene.selected);
+            throw;
+        }
+        runtime->added(e);
+        applyMotion(e, motion);
+        created.push_back(e);
+    });
+    each("change", [&](json item) {
+        checkKeys(item, schemas[1]);
+        if (!item.contains("entity")) throw std::runtime_error("\"entity\" is missing");
+        const entt::entity e      = findEntity(item["entity"]);
+        const Motion       motion = takeMotion(item);
+        item.erase("entity");
+        if (const auto parent = item.find("parent"); parent != item.end()) {
+            const oryn::Entity to = parent->is_null() ? oryn::Entity() : runtime->game().entity(scene.id(findEntity(*parent)));
+            if (!runtime->game().entity(scene.id(e)).setParent(to)) throw std::runtime_error("an entity cannot be placed beneath itself");
+            item.erase("parent");
+        }
+        if (!item.empty()) {
+            const EntityData before = scene.data(e);
+            json             left   = resolveTarget(item);
+            try {
+                place(e, left, false);
+                apply(scene, e, left, dir);
+                if (left.contains("name")) checkName(scene, e);
+            } catch (...) {
+                scene.setData(e, before);
+                throw;
+            }
+            runtime->changed(e);
+        }
+        applyMotion(e, motion);
+        changed.push_back(e);
+    });
+    size_t destroyed = 0;
+    each("destroy", [&](const json& ref) {
+        const entt::entity e = findEntity(ref);
+        destroyed += scene.subtree(e).size();
+        runtime->destroy(e);
+    });
+    scene.selected = selected ? scene.findById(selected) : entt::entity{entt::null};
+
+    for (const auto& [key, list] : {std::pair{"created", &created}, {"changed", &changed}}) {
+        if (list->empty()) continue;
+        result[key] = json::array();
+        for (const entt::entity e : *list) {
+            if (!scene.registry().valid(e)) continue;
+            json            j = entityJson(scene, e, dir);
+            const glm::vec3 v = runtime->game().entity(scene.id(e)).velocity();
+            if (v != glm::vec3(0.0f)) j["velocity"] = SceneJson::toJson(v);
+            result[key].push_back(std::move(j));
+        }
+    }
+    if (destroyed) result["destroyed"] = destroyed;
+    if (count == 0) throw std::runtime_error("give \"create\", \"change\" or \"destroy\"");
+    summary = "changed the running game";
+    return result;
 }
 
 json AgentTools::saveScene(const json& args, std::string& summary) {

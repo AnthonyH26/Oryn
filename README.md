@@ -44,11 +44,15 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
   a transform, and any combination of *Mesh*, *Material*, *Light*, *Physics*, *Player* and *Camera*; see [below](#entities-and-components).
 - **Hierarchy**: entities can have a parent, whose movement, rotation and scale they follow; see [below](#parents-and-children).
 - **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
-  `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 to 3) still open;
-  saving writes version 4, which older builds of the engine cannot read.
+  `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 to 4) still open;
+  saving writes version 5, which older builds of the engine cannot read.
 - **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
 - **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
-- **Player**: any entity with a *Player* component is moved with WASD and jumps with Space. Without a camera in the scene, the view orbits it.
+- **Player**: any entity with a *Player* component is moved with WASD and jumps with Space, or with a gamepad. Without a camera in the scene, the view orbits it.
+- **Input mapping**: *View > Input Mapping* sets which keys, mouse buttons and gamepad controls trigger which actions. It is saved in the scene.
+- **Triggers**: a *Physics* component of type *Trigger* is an area that reports what enters and leaves it. *View > Game Events* lists that and
+  all collisions while playing.
+- **Player program**: `OrynPlayer.exe my.scene` plays a scene without the editor. Esc frees the mouse, a click catches it again.
 - **Cameras**: *Fixed*, *Follow*, *First person* or *Third person*. Add one with *Camera* in the Hierarchy, and *Look through* it in the
   Inspector. In first and third person, click into the game to look around with the mouse; Esc frees it. See [below](#cameras-and-cutscenes).
 - **Lighting**: sun with soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
@@ -119,6 +123,18 @@ world, and `Scene::setWorld` puts it somewhere. The Inspector shows either, and 
 - **Cameras** can be children, too: a *Fixed* one beneath the player goes along with it.
 - **Order**: `Scene::entities()` lists each entity directly before its children. The renderer works out all world transforms once per
   frame, level by level on all cores (`WorldTransforms`).
+
+## Game code
+
+Games are written in C++ against [`src/game/Game.h`](src/game/Game.h), which has an example at the top. Put your `.cpp` files into a folder `game/`
+beside `src/`: they become part of the editor's play mode and of `OrynPlayer`. The API offers entities, components, input actions, timers,
+events, forces, ray casts and cameras, and shows nothing of Vulkan, EnTT or Jolt.
+
+- **Libraries**: `runtime` (scene, physics, input, game API) needs no window or GPU; `graphics` (window, renderer) shows it. The editor, the player
+  and the tests all use the same `Runtime` class.
+- **Order in a frame**: input, timers, `onUpdate`, physics, events, cameras.
+- **Changes during the game** are gone when it stops, as in the editor's play mode in general.
+- **Agents** hold down actions with `step_simulation`, act on the running game with `change_game`, and look with `raycast` and `get_events`.
 
 ## Cameras and cutscenes
 

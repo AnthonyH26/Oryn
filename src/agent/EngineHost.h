@@ -1,33 +1,18 @@
 #pragma once
 
-#include "physics/PhysicsWorld.h"
+#include "render/RenderStats.h"
 
 #include <entt/entity/fwd.hpp>
 #include <glm/glm.hpp>
 
-#include <cstdint>
-#include <functional>
+#include <map>
+#include <optional>
 #include <string>
-#include <vector>
 
 class AssetDatabase;
 class Camera;
+class Runtime;
 class Scene;
-
-// What it took to draw a frame.
-struct RenderStats {
-    float    cpuMs = 0.0f;      // preparing and recording
-    float    gpuMs = 0.0f;      // everything, including:
-    float    gpuCullMs = 0.0f, gpuShadowMs = 0.0f;
-    uint32_t objects = 0;       // in the scene; each material of a model counts
-    uint32_t drawn = 0;         // of them, in the picture
-    uint32_t drawCalls = 0;     // for the picture
-    uint32_t lights = 0;        // that reach into the picture
-    uint32_t shadowMaps = 0;    // that had to be drawn again
-    uint64_t triangles = 0;
-    uint64_t gpuMemoryUsed = 0, gpuMemoryReserved = 0;
-    uint32_t gpuAllocations = 0;
-};
 
 struct PerformanceStats {
     float       fps = 0.0f, frameMs = 0.0f;  // average of the last half second
@@ -36,17 +21,10 @@ struct PerformanceStats {
     int         threads = 0;
 };
 
-struct CapturedImage {
-    int                  width = 0, height = 0;
-    std::vector<uint8_t> rgb;
-};
-
 // What plugins can do with the engine, implemented by the editor. Everything here must be called on the
 // main thread. None of it opens a dialog, so an agent can never block on a question meant for a person.
 class EngineHost {
 public:
-    using CaptureCallback = std::function<void(const CapturedImage& image, const std::string& error)>;
-
     virtual ~EngineHost() = default;
 
     virtual Scene&  scene()  = 0;
@@ -70,7 +48,9 @@ public:
     virtual void play()            = 0;  // starts or resumes
     virtual void pause()           = 0;
     virtual void stop()            = 0;  // restores the scene
-    virtual void step(float seconds, const PlayerInput& input) = 0;  // plays if needed, advances, stays paused
+    // Plays if needed, advances, stays paused. See Runtime::step().
+    virtual void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) = 0;
+    virtual Runtime* runtime() = 0;  // the running game, or null while stopped
 
     // The camera of the scene that the user sees through, or null. Setting it while stopped only shows its view; while
     // playing, it overrules the start times of the cameras until set to null. A negative blend uses the camera's own.

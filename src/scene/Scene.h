@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/Input.h"
 #include "scene/Components.h"
 
 #include <entt/entity/registry.hpp>
@@ -27,6 +28,8 @@ struct Environment {
     float     exposure = 1.0f;  // brightness of the picture
     float     fog      = 0.0f;  // density per metre; 0 = none
     glm::vec3 fogColor{0.105f, 0.11f, 0.125f};  // sRGB
+
+    InputMap input;
 
     bool operator==(const Environment&) const = default;
 
@@ -81,6 +84,7 @@ public:
     glm::vec4 bounds(entt::entity e) const;
 
     // These select the new entity.
+    entt::entity add(EntityData data) { return append(std::move(data)); }  // the parent, if any, must be the last branch
     entt::entity add(PrimitiveType type, const glm::vec3& position);
     entt::entity addLight(const glm::vec3& position, Light::Type type = Light::Type::Point);  // pointing down
     entt::entity addCamera(GameCamera::Mode mode, const Transform& transform);

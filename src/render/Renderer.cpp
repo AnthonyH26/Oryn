@@ -593,7 +593,7 @@ void Renderer::recreateSwapchain() {
     swapchain_.recreate(extent);
 }
 
-void Renderer::captureNextFrame(VkRect2D area, EngineHost::CaptureCallback done) {
+void Renderer::captureNextFrame(VkRect2D area, CaptureCallback done) {
     if (!swapchain_.canCopyFrom) return done({}, "this graphics driver does not support screenshots");
     captures_.push_back({area, std::move(done)});
 }

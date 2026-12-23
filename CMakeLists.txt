@@ -212,17 +212,19 @@ endforeach()
 add_custom_target(shaders DEPENDS ${SPIRV_FILES})
 
 # ---------------------------------------------------------------------------
-# Engine / editor executable
+# Engine: `runtime` plays games and needs no window or GPU, `graphics` shows them. Neither knows the editor.
 # ---------------------------------------------------------------------------
-add_executable(VulkanEngine
-    src/main.cpp
-    src/core/Window.cpp
-    src/render/VulkanContext.cpp
-    src/render/Swapchain.cpp
-    src/render/GpuMemory.cpp
-    src/render/GpuTextures.cpp
-    src/render/GpuScene.cpp
-    src/render/Renderer.cpp
+function(engine_settings target)
+    target_include_directories(${target} PUBLIC src)
+    target_compile_definitions(${target} PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
+    endif()
+endfunction()
+
+add_library(runtime STATIC
+    src/game/Input.cpp
+    src/runtime/Runtime.cpp
     src/render/MeshLibrary.cpp
     src/render/TextureLibrary.cpp
     src/scene/Components.cpp
@@ -232,34 +234,63 @@ add_executable(VulkanEngine
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
     src/scene/CameraDirector.cpp
-    src/physics/PhysicsWorld.cpp
+    src/physics/PhysicsWorld.cpp)
+engine_settings(runtime)
+target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt)
+
+add_library(graphics STATIC
+    src/core/Window.cpp
+    src/core/InputDevices.cpp
+    src/render/VulkanContext.cpp
+    src/render/Swapchain.cpp
+    src/render/GpuMemory.cpp
+    src/render/GpuTextures.cpp
+    src/render/GpuScene.cpp
+    src/render/Renderer.cpp)
+engine_settings(graphics)
+target_include_directories(graphics SYSTEM PUBLIC ${vma_SOURCE_DIR}/include)
+target_link_libraries(graphics PUBLIC runtime volk glfw imgui)
+target_compile_definitions(graphics PRIVATE SHADER_DIR="${SHADER_OUT_DIR}/")
+if(WIN32)
+    target_link_libraries(graphics PRIVATE dwmapi)  # dark title bar
+endif()
+add_dependencies(graphics shaders)
+
+# The agent tools work on the running game, too.
+target_link_libraries(agent PUBLIC runtime)
+
+# ---------------------------------------------------------------------------
+# The editor, and a player for scenes
+# ---------------------------------------------------------------------------
+# Code of your own game: every .cpp file in game/ becomes part of the editor and of the player. See src/game/Game.h.
+file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/game/*.cpp)
+
+add_executable(VulkanEngine
+    ${GAME_SOURCES}
+    src/main.cpp
     src/core/FileDialog.cpp
     src/core/ProcessMemory.cpp
     src/editor/Editor.cpp
     src/editor/EditorSession.cpp
+    src/editor/EditorGame.cpp
     src/editor/EditorHost.cpp
     src/editor/EditorAssets.cpp
     src/editor/ThumbnailAtlas.cpp
     src/plugins/PluginManager.cpp
     src/plugins/McpPlugin.cpp
     src/editor/Theme.cpp)
-
-target_include_directories(VulkanEngine PRIVATE src)
-target_include_directories(VulkanEngine SYSTEM PRIVATE ${vma_SOURCE_DIR}/include)
-target_link_libraries(VulkanEngine PRIVATE volk glfw glm::glm imgui nlohmann_json::nlohmann_json Jolt agent)
+engine_settings(VulkanEngine)
+target_link_libraries(VulkanEngine PRIVATE graphics agent)
+target_compile_definitions(VulkanEngine PRIVATE ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 if(WIN32)
-    target_link_libraries(VulkanEngine PRIVATE dwmapi comdlg32 ole32)  # dark title bar, file dialogs
+    target_link_libraries(VulkanEngine PRIVATE comdlg32 ole32)  # file dialogs
 endif()
-target_compile_definitions(VulkanEngine PRIVATE
-    GLM_FORCE_DEPTH_ZERO_TO_ONE
-    GLM_FORCE_RADIANS
-    NOMINMAX
-    ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
-    SHADER_DIR="${SHADER_OUT_DIR}/")
-add_dependencies(VulkanEngine shaders)
+
+add_executable(OrynPlayer src/player/main.cpp ${GAME_SOURCES})
+engine_settings(OrynPlayer)
+target_link_libraries(OrynPlayer PRIVATE graphics)
 
 if(MSVC)
-    target_compile_options(VulkanEngine PRIVATE /W4 /permissive- /utf-8)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT VulkanEngine)
 endif()
 
@@ -272,24 +303,15 @@ add_executable(engine_tests
     tests/agent_tests.cpp
     tests/asset_tests.cpp
     tests/compression_tests.cpp
-    src/render/MeshLibrary.cpp
-    src/render/TextureLibrary.cpp
-    src/scene/Components.cpp
-    src/scene/Scene.cpp
-    src/scene/WorldTransforms.cpp
-    src/scene/Snapshot.cpp
-    src/scene/SceneIO.cpp
-    src/scene/Camera.cpp
-    src/scene/CameraDirector.cpp
-    src/physics/PhysicsWorld.cpp)
+    tests/game_tests.cpp)
 target_include_directories(engine_tests PRIVATE src)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
-target_link_libraries(engine_tests PRIVATE glm::glm imgui nlohmann_json::nlohmann_json Jolt agent
+target_link_libraries(engine_tests PRIVATE runtime agent
     meshoptimizer draco::draco)  # to make compressed test files
 target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs hierarchy cameras obj io physics tools mcp gltf assets compression)
+foreach(suite jobs memory history ecs hierarchy cameras obj io physics game tools mcp gltf assets compression)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

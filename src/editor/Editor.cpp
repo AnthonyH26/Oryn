@@ -3,7 +3,6 @@
 #include "core/Window.h"
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
-#include "physics/PhysicsWorld.h"
 #include "plugins/PluginManager.h"
 #include "render/Mesh.h"
 #include "core/Jobs.h"
@@ -59,7 +58,7 @@ float intersectTriangle(const glm::vec3& o, const glm::vec3& d, const glm::vec3&
 }  // namespace
 
 Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& scene, Camera& camera)
-    : ctx_(ctx), window_(window), renderer_(renderer), scene_(scene), camera_(camera) {
+    : ctx_(ctx), window_(window), renderer_(renderer), scene_(scene), camera_(camera), devices_(window) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -140,6 +139,8 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawToolbar();
     drawUnsavedPrompt();
     drawPerformance();
+    drawInput();
+    drawEvents();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
     handleShortcuts();
@@ -257,6 +258,10 @@ void Editor::drawMenuBar() {
     if (ImGui::BeginMenu("View")) {
         ImGui::MenuItem("Assets", nullptr, &showAssets_);
         ImGui::MenuItem("Performance", nullptr, &showPerformance_);
+        ImGui::MenuItem("Game Events", nullptr, &showEvents_);
+        ImGui::SetItemTooltip("Collisions, triggers and messages of the running game");
+        ImGui::MenuItem("Input Mapping", nullptr, &showInput_);
+        ImGui::SetItemTooltip("Which keys and buttons do what in the game");
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();
@@ -773,7 +778,7 @@ void Editor::drawAddCameraMenu() {
 // Shows through which camera the scene is seen, and lets the user choose while playing.
 void Editor::drawCameraBar() {
     const entt::entity viewed = viewedCamera();
-    if (scene_.registry().view<const GameCamera>().empty() || mouseCaptured_ || viewportSize_.x < ui::px(240)) return;
+    if (scene_.registry().view<const GameCamera>().empty() || devices_.mouseCaptured() || viewportSize_.x < ui::px(240)) return;
     ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + viewportSize_.x * 0.5f, viewportPos_.y + ui::px(10)), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::px(8), ui::px(5)));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
@@ -787,18 +792,18 @@ void Editor::drawCameraBar() {
         ImGui::SameLine();
         if (playing()) {
             ImGui::SetNextItemWidth(ui::px(210));
-            if (ImGui::BeginCombo("##camera", (director_.chosen() ? name : "Automatic: " + name).c_str())) {
-                if (ImGui::Selectable("Automatic", !director_.chosen())) viewCamera(entt::null, -1.0f);
+            if (ImGui::BeginCombo("##camera", (runtime_->cameras().chosen() ? name : "Automatic: " + name).c_str())) {
+                if (ImGui::Selectable("Automatic", !runtime_->cameras().chosen())) viewCamera(entt::null, -1.0f);
                 for (const entt::entity e : scene_.entities()) {
                     if (!scene_.has<GameCamera>(e)) continue;
                     ImGui::PushID(static_cast<int>(scene_.id(e)));
-                    if (ImGui::Selectable(scene_.name(e).c_str(), director_.chosen() == scene_.id(e))) viewCamera(e, -1.0f);
+                    if (ImGui::Selectable(scene_.name(e).c_str(), runtime_->cameras().chosen() == scene_.id(e))) viewCamera(e, -1.0f);
                     ImGui::PopID();
                 }
                 ImGui::EndCombo();
             }
             ImGui::SameLine();
-            ImGui::TextDisabled("%.1f s", static_cast<double>(director_.time()));
+            ImGui::TextDisabled("%.1f s", static_cast<double>(runtime_->cameras().time()));
         } else {
             ImGui::TextUnformatted(name.c_str());
             ImGui::SameLine();
@@ -857,19 +862,19 @@ void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
 }
 
 void Editor::drawPhysics(RigidBody& body, bool player) {
-    static const char* const kTypes[] = {"Static", "Dynamic"};
+    static const char* const kTypes[] = {"Static", "Dynamic", "Trigger"};
     ImGui::BeginDisabled(player);
     ui::propertyLabel("Body");
     int type = static_cast<int>(player ? RigidBody::Type::Dynamic : body.type);
     if (ImGui::Combo("##body", &type, kTypes, IM_ARRAYSIZE(kTypes))) body.type = static_cast<RigidBody::Type>(type);
-    ImGui::SetItemTooltip("Static objects never move; dynamic ones fall and collide in play mode");
+    ImGui::SetItemTooltip("Static objects never move; dynamic ones fall and collide in play mode.\nThings pass through a trigger, which reports what enters and leaves (View > Game Events).");
     ImGui::EndDisabled();
 
     if (player || body.type == RigidBody::Type::Dynamic) {
         ui::propertyLabel("Mass");
         ImGui::DragFloat("##mass", &body.mass, 0.05f, 0.01f, 100000.0f, "%.2f kg", ImGuiSliderFlags_AlwaysClamp);
     }
-    if (player) return;  // slides along walls and doesn't bounce
+    if (player || body.type == RigidBody::Type::Trigger) return;  // slides along walls and doesn't bounce
     ui::propertyLabel("Friction");
     ImGui::SliderFloat("##friction", &body.friction, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ui::propertyLabel("Bounce");
@@ -1112,7 +1117,9 @@ void Editor::drawStatusBar(float deltaSeconds) {
                                                         {"Esc", "Free the mouse"}, {"Ctrl+P", "Stop"}};
         const bool play  = playing(), look = mouseLook();
         const int  count = look ? IM_ARRAYSIZE(kLookHints) : play ? IM_ARRAYSIZE(kPlayHints) : IM_ARRAYSIZE(kHints);
-        for (int i = 0; i < count; ++i) {
+        // The first two of a game are only right with the default keys.
+        const int  first = (play || look) && !(scene_.environment.input == InputMap{}) ? 2 : 0;
+        for (int i = first; i < count; ++i) {
             const auto& hint = look ? kLookHints[i] : play ? kPlayHints[i] : kHints[i];
             const float w = ui::keyHint(nullptr, {}, height, hint[0], hint[1]);
             if (left + w > right) break;
@@ -1174,6 +1181,10 @@ void Editor::drawViewportOverlay() {
         auto             at      = [&](int i, float z) { const float a = glm::radians(360.0f * i / kPoints); return t.position + q * glm::vec3(radius * std::cos(a), radius * std::sin(a), -z); };
         for (int i = 0; i < kPoints; ++i) line(at(i, spot ? depth : 0.0f), at(i + 1, spot ? depth : 0.0f));
         for (int i = 0; i < kPoints; i += kPoints / 4) line(spot ? t.position : at(i, 0.0f), at(i, depth));
+    }
+    // Bodies that cannot be seen: trigger areas, and the selected one.
+    for (const auto [e, body] : scene_.registry().view<const RigidBody>().each()) {
+        if (!scene_.has<MeshRenderer>(e) && (e == selected || body.type == RigidBody::Type::Trigger)) drawBody(e, e == selected);
     }
     for (const auto [e, camera] : scene_.registry().view<const GameCamera>().each()) {
         glm::vec2 p;
@@ -1246,7 +1257,7 @@ void Editor::drawGizmo() {
 
 void Editor::handleShortcuts() {
     const ImGuiIO& io = ImGui::GetIO();
-    if (io.WantTextInput || ImGuizmo::IsUsing()) return;
+    if (io.WantTextInput || ImGuizmo::IsUsing() || listening_ >= 0) return;
     if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;  // don't fight with camera drags
     if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
 
@@ -1262,9 +1273,9 @@ void Editor::handleShortcuts() {
         else if (ImGui::IsKeyPressed(ImGuiKey_D, false)) scene_.duplicate(scene_.selected);
         return;
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelected();
+    if (!playing() && ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelected();
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        if (mouseCaptured_) captureMouse(false);
+        if (devices_.mouseCaptured()) captureMouse(false);
         else if (lookThrough_) viewCamera(entt::null, 0.0f);
         else scene_.selected = entt::null;
     }
