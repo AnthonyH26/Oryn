@@ -2,7 +2,11 @@
 #include "editor/Editor.h"
 
 #include "animation/Animation.h"
+#include "assets/Files.h"
+#include "core/FileDialog.h"
+#include "core/Window.h"
 #include "editor/Theme.h"
+#include "render/MeshLibrary.h"
 
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -77,7 +81,7 @@ void Editor::updateAnimation(float deltaSeconds) {
     if (!previewed_) return;
     const entt::entity e   = scene_.findById(previewed_);
     const Animator*    a   = e == entt::null ? nullptr : scene_.find<Animator>(e);
-    const Rig*         rig = a ? animation::rigOf(scene_.find<MeshRenderer>(e)) : nullptr;
+    const Rig*         rig = a ? animation::rigOf(scene_.find<MeshRenderer>(e), a) : nullptr;
     if (previewRuns_ && rig) {
         previewPhase_ += deltaSeconds / std::max(animation::duration(*rig, *a, previewName_), 0.01f);
         previewPhase_ -= std::floor(previewPhase_);
@@ -90,7 +94,7 @@ void Editor::updateAnimation(float deltaSeconds) {
 
 void Editor::drawAnimation(entt::entity e) {
     Animator&  a   = *scene_.find<Animator>(e);
-    const Rig* rig = animation::rigOf(scene_.find<MeshRenderer>(e));
+    const Rig* rig = animation::rigOf(scene_.find<MeshRenderer>(e), &a);
     if (!rig) {
         ImGui::TextDisabled("The model has no animations.");
         return;
@@ -152,6 +156,42 @@ void Editor::drawAnimation(entt::entity e) {
             }
         }
     }
+    ImGui::BeginDisabled(playing());
+    if (a.rootMotion || std::any_of(rig->clips.begin(), rig->clips.end(), [](const AnimationClip& c) { return c.mover >= 0; })) {
+        ui::propertyLabel("Root motion");
+        checkbox("##rootMotion", &a.rootMotion);
+        ImGui::SetItemTooltip("Clips that lead somewhere, such as a roll, move the object itself");
+    }
+    editList("clipFiles", a.clipFiles, [&](std::string& file, auto removable) {
+        ui::propertyLabel("Clips from");
+        widthWithout(ui::px(28));
+        std::string name = files::fileName(file);
+        ImGui::InputText("##file", &name, ImGuiInputTextFlags_ReadOnly);
+        ImGui::SetItemTooltip("%s", file.c_str());
+        removable();
+    });
+    rig = animation::rigOf(scene_.find<MeshRenderer>(e), &a);  // the list may have changed
+    std::string added;
+    ui::propertyLabel("");
+    if (ImGui::Button("Add clips from a file...", ImVec2(-FLT_MIN, 0))) added = FileDialog::open(window_.handle(), FileDialog::Type::Model);
+    ImGui::SetItemTooltip("Animations of another .glb or .gltf file, for a skeleton with the same bones.\nFiles can also be dropped here from the Assets panel.");
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ASSET_PATH")) added = static_cast<const char*>(payload->Data);
+        ImGui::EndDragDropTarget();
+    }
+    if (!added.empty()) addClipFile(e, added), rig = animation::rigOf(scene_.find<MeshRenderer>(e), &a);
+    if (a.simple() && animation::locomotion(*rig, 1.0f)) {
+        ui::propertyLabel("");
+        if (ImGui::Button("Set up walking", ImVec2(-FLT_MIN, 0))) {
+            animation::setUpWalking(scene_, e);
+            rig = animation::rigOf(scene_.find<MeshRenderer>(e), &a);
+        }
+        ImGui::SetItemTooltip("Stands, walks, runs and jumps by how the object moves, with the clips that are called so");
+    }
+    if (const MeshLibrary::ClipSet* set = a.clipFiles.empty() ? nullptr : MeshLibrary::withClips(scene_.find<MeshRenderer>(e)->modelId, a.clipFiles)) {
+        for (const std::string& note : set->notes) ImGui::TextWrapped("Note: %s", note.c_str());
+    }
+    ImGui::EndDisabled();
     if (const std::string problem = animation::problem(a, rig); !problem.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ui::color::kDanger);
         ImGui::TextWrapped("Check: %s", problem.c_str());
@@ -190,7 +230,7 @@ void Editor::drawAnimationWindow() {
     }
     const entt::entity e   = scene_.selected;
     Animator*          a   = e == entt::null ? nullptr : scene_.find<Animator>(e);
-    const Rig*         rig = a ? animation::rigOf(scene_.find<MeshRenderer>(e)) : nullptr;
+    const Rig*         rig = a ? animation::rigOf(scene_.find<MeshRenderer>(e), a) : nullptr;
     if (!rig) {
         ui::emptyState(ui::Icon::Play, "No animation", "Select a model that has animations.");
         ImGui::End();
@@ -222,10 +262,10 @@ void Editor::drawAnimationWindow() {
         ImGui::SetItemTooltip("Value at the start");
         ImGui::SameLine(0.0f, gap);
         ImGui::SetNextItemWidth(part);
-        std::vector<std::string> sources{"speed", "verticalSpeed"};
+        std::vector<std::string> sources{"speed", "verticalSpeed", "grounded", "crouching"};
         for (const InputAction& action : scene_.environment.input.actions) sources.push_back("input:" + action.name);
         chooseName("##source", p.source, sources, [](const std::string& s) { return s; }, "Set by the game");
-        ImGui::SetItemTooltip("Where the value comes from: how fast the object moves, or an action of the input mapping");
+        ImGui::SetItemTooltip("Where the value comes from: how fast the object moves, whether it stands on something or crouches, or an action of the input mapping");
         removable();
     });
     if (ImGui::Button("Add parameter", wide)) a->parameters.push_back({freeName("parameter", a->parameters)});

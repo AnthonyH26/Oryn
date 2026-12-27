@@ -15,6 +15,7 @@ namespace {
 
 const wchar_t kSceneFilter[] = L"Scenes (*.scene)\0*.scene\0All files\0*.*\0";
 const wchar_t kModelFilter[] = L"Models (*.glb, *.gltf, *.obj)\0*.glb;*.gltf;*.obj\0";
+const wchar_t kSoundFilter[] = L"Sounds (*.wav, *.ogg, *.mp3, *.flac)\0*.wav;*.ogg;*.mp3;*.flac\0";
 const wchar_t kTextureFilter[] = L"Images (*.png, *.jpg, *.tga, *.bmp, *.ktx2)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.ktx2\0";
 
 std::wstring widen(const std::string& s) {
@@ -48,7 +49,7 @@ std::string run(GLFWwindow* owner, const wchar_t* filter, const std::string& ini
 }  // namespace
 
 std::string FileDialog::open(GLFWwindow* owner, Type type) {
-    return run(owner, type == Type::Scene ? kSceneFilter : type == Type::Model ? kModelFilter : kTextureFilter, "", false);
+    return run(owner, type == Type::Scene ? kSceneFilter : type == Type::Model ? kModelFilter : type == Type::Sound ? kSoundFilter : kTextureFilter, "", false);
 }
 
 std::string FileDialog::saveScene(GLFWwindow* owner, const std::string& currentPath) {

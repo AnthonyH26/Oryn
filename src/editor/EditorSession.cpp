@@ -1,6 +1,7 @@
 // The parts of the editor that deal with scene files, undo history and play mode.
 #include "editor/Editor.h"
 
+#include "audio/SoundLibrary.h"
 #include "core/FileDialog.h"
 #include "core/Window.h"
 #include "editor/Theme.h"
@@ -33,7 +34,10 @@ void Editor::perform(FileAction action) {
         case FileAction::Open:
             if (const std::string path = FileDialog::open(window_.handle(), FileDialog::Type::Scene); !path.empty()) openScene(path);
             break;
-        case FileAction::Exit: closeConfirmed_ = true; break;
+        case FileAction::Exit:
+            closeConfirmed_ = true;
+            glfwSetWindowShouldClose(window_.handle(), GLFW_TRUE);  // allowClose() took it back to ask
+            break;
         case FileAction::None: break;
     }
 }
@@ -58,7 +62,12 @@ void Editor::sceneReplaced(const std::string& path) {
     for (const auto [e, surface] : scene_.registry().view<const Surface>().each()) {
         for (const auto* map : {&surface.colorMap, &surface.normalMap, &surface.metallicRoughnessMap}) textures.insert(map->id);
     }
-    MeshLibrary::releaseUnused(models, std::move(textures));
+    std::set<std::string> clips;
+    for (const auto [e, animator] : scene_.registry().view<const Animator>().each()) clips.insert(animator.clipFiles.begin(), animator.clipFiles.end());
+    MeshLibrary::releaseUnused(models, std::move(textures), clips);
+    std::set<int> sounds;
+    for (const auto [e, source] : scene_.registry().view<const AudioSource>().each()) sounds.insert(source.soundId);
+    SoundLibrary::releaseUnused(sounds);
 }
 
 void Editor::openScene(const std::string& path) {
@@ -146,7 +155,8 @@ void Editor::startPlaying() {
     paused_       = false;
     listening_    = -1;
     previewed_    = 0;
-    runtime_      = std::make_unique<Runtime>(scene_, camera_);
+    runtime_      = std::make_unique<Runtime>(scene_, camera_, &output_);
+    listen("");
 }
 
 // Puts the scene back exactly as it was before playing.
@@ -179,7 +189,7 @@ void Editor::updateView() {
         if (e == entt::null || !scene_.has<GameCamera>(e)) viewCamera(entt::null, 0.0f);  // it was deleted
         else CameraDirector::preview(scene_, e).applyTo(camera_);
     } else if (playing() && paused_) {
-        runtime_->cameras().update(scene_, 0.0f, camera_);  // the direction may have been changed
+        runtime_->updateView();  // the direction may have been changed
     }
 
     // The picture of a scene's camera fills the visible part of the viewport. The user's own view fills the window,
@@ -191,7 +201,7 @@ void Editor::updateView() {
         camera_.frame = {viewportPos_.x / window.x, viewportPos_.y / window.y, viewportSize_.x / window.x, viewportSize_.y / window.y};
     }
     renderer_.settings.gameView = viewed != entt::null;
-    renderer_.settings.hidden   = viewed == entt::null ? viewed : CameraDirector::hidden(scene_, scene_.id(viewed));
+    renderer_.settings.hidden   = playing() ? runtime_->cameras().hiddenNow(scene_) : viewed == entt::null ? viewed : CameraDirector::hidden(scene_, scene_.id(viewed));
 }
 
 void Editor::captureMouse(bool captured) {

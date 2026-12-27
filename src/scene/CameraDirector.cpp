@@ -7,6 +7,8 @@
 
 namespace {
 
+constexpr float kBall = 0.15f;  // kept free around the view, so that it doesn't look into a wall beside it
+
 glm::quat lookAlong(const glm::vec3& direction, const glm::quat& fallback) {
     const float length = glm::length(direction);
     if (length < 1e-4f) return fallback;
@@ -70,6 +72,9 @@ CameraPose poseOf(const Scene& scene, entt::entity e, const glm::vec3& pivot, fl
     return p;
 }
 
+// Comes closer at once, as nothing may be in between, but goes away again slowly.
+void follow(float& arm, float room, float dt) { arm = room < arm ? room : glm::mix(arm, room, 1.0f - std::exp(-6.0f * dt)); }
+
 CameraPose poseOf(const Camera& c) {
     return {c.position(), c.rotation ? *c.rotation : lookAlong(c.target - c.position(), {1, 0, 0, 0}), glm::degrees(c.fovY), c.nearPlane, c.farPlane};
 }
@@ -116,7 +121,7 @@ EntityId CameraDirector::scheduled(const Scene& scene) const {
     return bestId;
 }
 
-void CameraDirector::update(const Scene& scene, float dt, Camera& camera) {
+void CameraDirector::update(const Scene& scene, float dt, Camera& camera, const CameraSurroundings& around) {
     const bool first = time_ == 0.0f && active_ == 0;
     time_ += dt;
     auto isCamera = [&](EntityId id) { const entt::entity e = id ? scene.findById(id) : entt::entity{entt::null}; return e != entt::null && scene.has<GameCamera>(e); };
@@ -132,31 +137,53 @@ void CameraDirector::update(const Scene& scene, float dt, Camera& camera) {
             active_      = 0;
         }
         if (const entt::entity player = firstPlayer(scene); player != entt::null) {
-            camera.target = glm::mix(camera.target, scene.world(player).position, 1.0f - std::exp(-10.0f * dt));
+            const glm::vec3 center = scene.world(player).position;
+            camera.target          = glm::mix(camera.target, center, 1.0f - std::exp(-10.0f * dt));
+            if (around.clearance) {
+                // The target trails behind the player, and must not cut corners.
+                camera.target = glm::mix(center, camera.target, around.clearance(center, camera.target, kBall));
+                camera.arm    = std::min(camera.arm, camera.distance);
+                follow(camera.arm, camera.distance * around.clearance(camera.target, camera.target + backwards(camera.yaw, camera.pitch) * camera.distance, kBall), dt);
+            }
         }
         return;
     }
 
     const entt::entity e = scene.findById(want);
     const GameCamera&  c = *scene.find<GameCamera>(e);
-    if (want != active_) {
+    const bool         cut    = want != active_;
+    const entt::entity target = targetOf(scene, e);
+    glm::vec3          pivot  = pivotOf(scene, e);
+    if (mouseLook(scene, want) && around.lowered && target != entt::null) pivot.y -= around.lowered(target);
+    if (cut) {
         if (!active_ && !first) orbit_ = camera;
         from_    = active_ ? last_ : poseOf(camera);
         blend_   = first ? 0.0f : chosen_ && chosenBlend_ >= 0.0f ? chosenBlend_ : c.blend;
         blended_ = 0.0f;
         active_  = want;
-        pivot_   = pivotOf(scene, e);
+        pivot_   = pivot;
         if (std::find(entered_.begin(), entered_.end(), want) == entered_.end()) {
             entered_.push_back(want);
             if (mouseLook(scene, want)) lookFrom(scene.world(e), camera.yaw, camera.pitch);
         }
     }
     // Eyes are fixed to the head; other cameras trail a little, which hides small bumps.
-    const glm::vec3 pivot = pivotOf(scene, e);
-    const bool      trail = c.mode == GameCamera::Mode::ThirdPerson || c.mode == GameCamera::Mode::Follow;
-    pivot_                = trail ? glm::mix(pivot_, pivot, 1.0f - std::exp(-12.0f * dt)) : pivot;
+    const bool trail = c.mode == GameCamera::Mode::ThirdPerson || c.mode == GameCamera::Mode::Follow;
+    pivot_           = trail ? glm::mix(pivot_, pivot, 1.0f - std::exp(-12.0f * dt)) : pivot;
 
     CameraPose pose = poseOf(scene, e, pivot_, camera.yaw, camera.pitch);
+    if (c.mode == GameCamera::Mode::ThirdPerson) {
+        float room = c.distance;
+        if (c.avoidWalls && around.clearance) {
+            // First from the target to the point that it circles, which can be beside or above it.
+            const glm::vec3 center = glm::mix(pivot, pivot_ + c.offset, around.clearance(pivot, pivot_ + c.offset, kBall));
+            const glm::vec3 back   = backwards(camera.yaw, camera.pitch);
+            room *= around.clearance(center, center + back * c.distance, kBall);
+            arm_ = cut ? room : std::min(arm_, c.distance);
+            follow(arm_, room, dt);
+            pose.position = center + back * arm_;
+        } else arm_ = room;
+    }
     if (blended_ < blend_) {
         blended_      = std::min(blended_ + dt, blend_);
         const float x = blended_ / blend_, t = x * x * (3.0f - 2.0f * x);
@@ -178,6 +205,13 @@ entt::entity CameraDirector::hidden(const Scene& scene, EntityId camera) {
     const entt::entity e = camera ? scene.findById(camera) : entt::entity{entt::null};
     const GameCamera*  c = e == entt::null ? nullptr : scene.find<GameCamera>(e);
     return c && c->mode == GameCamera::Mode::FirstPerson ? targetOf(scene, e) : entt::entity{entt::null};
+}
+
+entt::entity CameraDirector::hiddenNow(const Scene& scene) const {
+    const entt::entity e = active_ ? scene.findById(active_) : entt::entity{entt::null};
+    const GameCamera*  c = e == entt::null ? nullptr : scene.find<GameCamera>(e);
+    if (c && c->mode == GameCamera::Mode::ThirdPerson && arm_ < std::min(0.5f, c->distance)) return targetOf(scene, e);
+    return hidden(scene, active_);
 }
 
 CameraPose CameraDirector::preview(const Scene& scene, entt::entity camera) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent/EngineHost.h"
+#include "audio/AudioOutput.h"
 #include "assets/AssetDatabase.h"
 #include "core/InputDevices.h"
 #include "render/VkCommon.h"
@@ -27,7 +28,7 @@ class VulkanContext;
 class Window;
 
 // Real-time scene editor UI: menus, hierarchy, inspector, gizmos, picking, camera controls,
-// scene files, undo and play mode (the last three are in EditorSession.cpp), input mapping and events of games (EditorGame.cpp),
+// scene files, undo and play mode (the last three are in EditorSession.cpp), input mapping and events of games (EditorGame.cpp), sound (EditorSound.cpp),
 // and assets (EditorAssets.cpp).
 // It is also the EngineHost through which plugins, and so AI agents, work with the engine (EditorHost.cpp).
 class Editor final : private EngineHost {
@@ -72,6 +73,11 @@ private:
     void drawAnimationWindow();  // everything about the animation of the selected entity
     void updateAnimation(float deltaSeconds);  // while not playing
     void drawCamera(entt::entity e);
+    void drawSound(entt::entity e);
+    void drawSoundRange(const AudioSource& source, const glm::vec3& at);
+    void drawMixer();  // volumes, and what is playing
+    void updateSound();
+    void listen(const std::string& path, float volume = 1.0f, float pitch = 1.0f);  // or stop, if it is playing already
     void drawAddLightMenu();
     void drawAddCameraMenu();
     void drawCameraBar();
@@ -93,6 +99,9 @@ private:
     void      initAssets();
     void      updateAssets();
     bool      addModelFile(const std::string& path, const glm::vec3* position);
+    bool      addSoundFile(const std::string& path, const glm::vec3* position);  // "" for one without a file yet
+    bool      useSound(entt::entity entity, const std::string& path);
+    bool      addClipFile(entt::entity entity, const std::string& path);  // its animations, for the model of the entity
     bool      applyTexture(entt::entity entity, TextureSlot slot, const std::string& path);
     void      importModel();
     glm::vec3 dropPoint(const glm::vec2& mouse) const;
@@ -124,6 +133,8 @@ private:
     void        step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) override;
     Runtime*    runtime() override { return runtime_.get(); }
     glm::vec3   freeSpot(float radius) const override;
+    std::string playerModel() const override;
+    std::string soundOutput() const override;
     entt::entity viewedCamera() const override;
     void         viewCamera(entt::entity camera, float blendSeconds) override;
     void        capture(bool fullWindow, CaptureCallback done) override;
@@ -197,6 +208,13 @@ private:
     bool        noticeIsError_ = false;
     float       noticeSeconds_ = 0.0f;
 
+    AudioOutput                   output_;   // outlives what it plays
+    AudioMixer                    preview_;  // for listening to files
+    AudioMixer::Voice             listenVoice_ = 0;
+    AudioMixer::Control           listenControl_;
+    std::string                   listenPath_;
+    bool                          showMixer_ = false;
+    std::string                   newGroup_;
     std::unique_ptr<Runtime>      runtime_;  // exists only while playing
     bool                          paused_ = false;
     SceneSnapshot                 playBackup_;
@@ -219,7 +237,7 @@ private:
     std::unique_ptr<AssetDatabase>  assets_;
     std::unique_ptr<ThumbnailAtlas> thumbnails_;
     std::string                     assetSearch_;
-    int                             assetFilter_ = 0;  // all, models, textures
+    int                             assetFilter_ = 0;  // all, models, textures, sounds
     bool                            showAssets_  = true;
 
     // The hierarchy.

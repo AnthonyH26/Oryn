@@ -1,6 +1,7 @@
 #include "assets/Preview.h"
 
 #include "assets/ModelImporter.h"
+#include "assets/Sound.h"
 
 #include <nlohmann/json.hpp>
 
@@ -12,7 +13,7 @@
 
 namespace {
 
-constexpr int kCacheVersion = 3;  // increase when thumbnails should look different
+constexpr int kCacheVersion = 5;  // increase when thumbnails should look different
 
 // The image centred in a transparent square.
 Image squareThumbnail(const Image& source) {
@@ -125,8 +126,36 @@ Image renderThumbnail(const ImportedModel& model) {
     return shrinkImage(big, kThumbnailSize);
 }
 
+// The loudness over time, from left to right.
+static Image waveform(const std::vector<float>& peaks) {
+    Image     out{kThumbnailSize, kThumbnailSize, std::vector<uint8_t>(size_t(kThumbnailSize) * kThumbnailSize * 4, 0)};
+    const int middle = kThumbnailSize / 2;
+    for (size_t i = 0; i < peaks.size(); ++i) {
+        const int half = std::max(1, static_cast<int>(peaks[i] * float(middle - 8)));
+        for (int x = static_cast<int>(i) * 4 + 1; x < static_cast<int>(i) * 4 + 4; ++x) {
+            for (int y = middle - half; y < middle + half; ++y) {
+                static constexpr uint8_t kColor[] = {120, 200, 190, 255};
+                std::copy(kColor, kColor + 4, &out.rgba[(size_t(y) * kThumbnailSize + size_t(x)) * 4]);
+            }
+        }
+    }
+    return out;
+}
+
 AssetPreview makePreview(const std::string& path) {
     AssetPreview p;
+    if (isSoundFile(path)) {
+        p.sources          = {files::stamp(path)};
+        const auto   sound = std::make_shared<const SoundData>(loadSound(path));
+        SoundSummary s     = summarize(sound, kThumbnailSize / 4);
+        p.seconds          = sound->seconds();
+        p.peakDb           = s.peakDb;
+        p.averageDb        = s.averageDb;
+        p.channels         = sound->fileChannels;
+        p.sampleRate       = sound->fileRate;
+        p.thumbnail        = waveform(s.peaks);
+        return p;
+    }
     if (isTextureFile(path)) {
         p.sources         = {files::stamp(path)};
         const Image image = loadImage(path);
@@ -135,7 +164,22 @@ AssetPreview makePreview(const std::string& path) {
         p.thumbnail       = squareThumbnail(image);
         return p;
     }
-    const ImportedModel model = importModel(path);
+    ImportedModel model;
+    try {
+        model = importModel(path);
+    } catch (const std::exception&) {
+        // It may only have animations, for other models.
+        try {
+            model = importClips(path);
+        } catch (const std::exception&) {
+        }
+        if (model.rig.clips.empty()) throw;
+        for (const AnimationClip& c : model.rig.clips) p.clips.push_back(c.name);
+        p.notes     = model.notes;
+        p.sources   = model.sources;
+        p.thumbnail = {kThumbnailSize, kThumbnailSize, std::vector<uint8_t>(size_t(kThumbnailSize) * kThumbnailSize * 4, 0)};
+        return p;
+    }
     p.triangles               = static_cast<uint32_t>(model.data.indices.size() / 3);
     p.materials               = static_cast<int>(model.materials.size());
     p.textures                = static_cast<int>(model.textures.size());
@@ -169,6 +213,11 @@ bool PreviewCache::load(const std::string& path, AssetPreview& preview) const {
             if (!(files::stamp(stored.path) == stored)) return false;
             p.sources.push_back(stored);
         }
+        p.seconds    = j.at("seconds");
+        p.peakDb     = j.at("peakDb");
+        p.averageDb  = j.at("averageDb");
+        p.channels   = j.at("channels");
+        p.sampleRate = j.at("sampleRate");
         p.width     = j.at("width");
         p.height    = j.at("height");
         p.triangles = j.at("triangles");
@@ -203,6 +252,11 @@ void PreviewCache::save(const std::string& path, const AssetPreview& p) const {
         };
         nlohmann::json j = {{"version", kCacheVersion}, {"path", path},           {"width", p.width},       {"height", p.height},
                             {"triangles", p.triangles}, {"materials", p.materials}, {"textures", p.textures}, {"notes", p.notes}, {"clips", p.clips}};
+        j["seconds"]    = p.seconds;
+        j["peakDb"]     = p.peakDb;
+        j["averageDb"]  = p.averageDb;
+        j["channels"]   = p.channels;
+        j["sampleRate"] = p.sampleRate;
         j["size"]    = {p.size.x, p.size.y, p.size.z};
         j["sources"] = nlohmann::json::array();
         for (const files::Stamp& s : p.sources) j["sources"].push_back({s.path, s.size, s.modified});

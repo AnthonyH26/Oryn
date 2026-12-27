@@ -200,7 +200,7 @@ void testRuntime() {
     {
         Runtime runtime(p.scene, p.camera);
         for (int i = 0; i < 60; ++i) runtime.update(1.0f / 60.0f, with({{S::W, 1.0f}}));
-        CHECK(std::abs(p.scene.transform(hero).position.z + 5.0f) < 0.3f);  // away from the camera
+        CHECK(std::abs(p.scene.transform(hero).position.z + 4.7f) < 0.1f);  // away from the camera, after a moment to get to its speed
         const float yaw = p.camera.yaw;
         runtime.update(1.0f / 60.0f, with({{S::MouseX, 50.0f}}));
         CHECK(p.camera.yaw < yaw);

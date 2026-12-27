@@ -1,9 +1,11 @@
 #include "runtime/Runtime.h"
 
+#include "audio/SoundLibrary.h"
 #include "scene/Scene.h"
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 namespace {
 
@@ -27,11 +29,11 @@ bool oryn::onGameStart(std::function<void(Game&)> f) {
 }
 
 const char* oryn::eventTypeName(Event::Type type) {
-    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "log"};
+    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "log"};
     return kNames[static_cast<int>(type)];
 }
 
-Runtime::Runtime(Scene& scene, Camera& camera) : scene_(scene), camera_(camera), physics_(scene), game_(*this) {
+Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output) : scene_(scene), camera_(camera), physics_(scene), audio_(output), game_(*this) {
     animation::start(scene_);
     animate(0.0f);
     director_.start(scene_, camera_);
@@ -39,7 +41,14 @@ Runtime::Runtime(Scene& scene, Camera& camera) : scene_(scene), camera_(camera),
     deliver();
 }
 
-Runtime::~Runtime() = default;
+Runtime::~Runtime() { camera_.arm = Camera{}.arm; }
+
+void Runtime::updateView(float deltaSeconds) {
+    CameraSurroundings around;
+    around.clearance = [this](const glm::vec3& from, const glm::vec3& to, float radius) { return physics_.clearance(from, to, radius); };
+    around.lowered   = [this](entt::entity e) { return physics_.lowered(scene_, e); };
+    director_.update(scene_, deltaSeconds, camera_, around);
+}
 
 void Runtime::update(float deltaSeconds, const RawInput& input) {
     input_.update(scene_.environment.input, input);
@@ -49,10 +58,12 @@ void Runtime::update(float deltaSeconds, const RawInput& input) {
 void Runtime::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
     constexpr float kStep = 1.0f / 60.0f;
     const int       steps = std::max(1, static_cast<int>(seconds / kStep + 0.5f));
+    audio_.setSimulated(true);
     for (int i = 0; i < steps; ++i) {
         input_.update(scene_.environment.input, {}, actions);
         advance(kStep, worldMove);
     }
+    audio_.setSimulated(false);
     input_.update(scene_.environment.input, {});  // let go
 }
 
@@ -62,7 +73,11 @@ void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldM
 
     // Cameras that the user turns, and the view that circles the player without a camera.
     if (mouseLook() || director_.active() == 0) {
-        const glm::vec2 look = input_.motion("Look") * 0.4f + input_.value("Look") * deltaSeconds * 400.0f;
+        glm::vec2 look = input_.motion("Look") * 0.4f + input_.value("Look") * deltaSeconds * 400.0f;
+        if (const entt::entity e = scene_.findById(director_.active()); director_.active() && e != entt::null) {
+            const GameCamera& c = *scene_.find<GameCamera>(e);
+            look *= c.sensitivity * glm::vec2(c.invertX ? -1.0f : 1.0f, c.invertY ? -1.0f : 1.0f);
+        }
         if (look != glm::vec2(0.0f)) camera_.orbit(look.x, look.y);
     }
     runTimers();
@@ -76,7 +91,10 @@ void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldM
         player.move             = forward * move.y + glm::vec3(-forward.z, 0.0f, forward.x) * move.x;
     }
     if (glm::length(player.move) > 1.0f) player.move = glm::normalize(player.move);
-    player.jump = input_.pressed("Jump");
+    player.jump   = input_.pressed("Jump");
+    player.sprint = input_.held("Sprint");
+    player.crouch = input_.held("Crouch");
+    player.walk   = input_.held("Walk");
     physics_.update(scene_, deltaSeconds, player);
 
     auto nameOf = [&](EntityId id) {
@@ -98,7 +116,21 @@ void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldM
     }
     animate(deltaSeconds);
     deliver();
-    director_.update(scene_, deltaSeconds, camera_);
+    updateView(deltaSeconds);
+    updateAudio(deltaSeconds);
+}
+
+void Runtime::updateAudio(float deltaSeconds) {
+    audio_.update(scene_, camera_, deltaSeconds, [this](bool started, EntityId entity, const std::string& file) {
+        oryn::Event e;
+        e.type               = started ? oryn::Event::Type::SoundStart : oryn::Event::Type::SoundEnd;
+        e.entity             = entity;
+        e.text               = file;
+        const entt::entity x = entity ? scene_.findById(entity) : entt::entity{entt::null};
+        if (x != entt::null) e.name = scene_.name(x);
+        emit(std::move(e));
+    });
+    deliver();
 }
 
 void Runtime::animate(float deltaSeconds) {
@@ -109,8 +141,24 @@ void Runtime::animate(float deltaSeconds) {
         const auto hit = physics_.raycast(scene_, from, {0.0f, -1.0f, 0.0f}, distance, ignored);
         return hit ? std::optional<float>(hit->point.y) : std::nullopt;
     };
+    context.grounded = [this](entt::entity e) { return physics_.grounded(scene_, e); };
+    context.crouching = [this](entt::entity e) { return physics_.crouching(scene_, e); };
+    context.carried  = [this](entt::entity e) { return physics_.carried(e); };
+    context.push     = [this](entt::entity e, const glm::vec3& by, float turn) { physics_.push(e, by, turn); };
     std::vector<animation::Fired> fired;
-    animation::update(scene_, deltaSeconds, context, fired);
+    std::vector<entt::entity>     moved;
+    animation::update(scene_, deltaSeconds, context, fired, &moved);
+    // Root motion without a moving body takes along what only stands there: static bodies and triggers.
+    if (!moved.empty()) {
+        const std::unordered_set<entt::entity> movers(moved.begin(), moved.end());
+        std::vector<entt::entity>              dragging;
+        for (const entt::entity body : scene_.registry().view<RigidBody>()) {
+            for (entt::entity e = body; e != entt::null; e = scene_.parent(e)) if (movers.count(e)) dragging.push_back(e);
+        }
+        std::sort(dragging.begin(), dragging.end());
+        dragging.erase(std::unique(dragging.begin(), dragging.end()), dragging.end());
+        for (const entt::entity e : dragging) physics_.moved(scene_, e);
+    }
     for (animation::Fired& f : fired) {
         oryn::Event e;
         e.type   = oryn::Event::Type::Animation;
@@ -148,6 +196,14 @@ void Runtime::deliver() {
         std::vector<oryn::Event> now;
         now.swap(pending_);
         for (const oryn::Event& e : now) {
+            using T = oryn::Event::Type;
+            if (e.type == T::CollisionBegin && e.speed > 0.4f) {  // not what only trembles; harder hits are louder
+                const float volume = std::clamp(e.speed / 6.0f, 0.1f, 1.0f);
+                audio_.happened(scene_, e.entity, AudioSource::Start::Collision, "", volume);
+                audio_.happened(scene_, e.other, AudioSource::Start::Collision, "", volume);
+            }
+            if (e.type == T::TriggerEnter) audio_.happened(scene_, e.entity, AudioSource::Start::Enter, "", 1.0f);
+            if (e.type == T::Animation) audio_.happened(scene_, e.entity, AudioSource::Start::Animation, e.text, 1.0f);
             for (size_t i = 0; i < listeners_.size(); ++i) {
                 const Listener& l = listeners_[i];
                 if (l.type == e.type && (l.entity == 0 || l.entity == e.entity || l.entity == e.other)) l.f(e);
@@ -316,13 +372,24 @@ template <typename C>
 void Entity::set(const C& component) {
     ORYN_ENTITY();
     const C* old = scene.find<C>(e);
-    if (old && *old == component) return;
-    [[maybe_unused]] const bool added = !old;
-    scene.registry().emplace_or_replace<C>(e, component);
-    // Speed and jump height are read in each step, so only a new player needs another body.
-    if constexpr (std::is_same_v<C, PlayerController>) {
-        if (added) runtime_->physics_.refresh(scene, e);
-    } else if constexpr (kPhysical<C>) runtime_->physics_.refresh(scene, e);
+    if constexpr (std::is_same_v<C, AudioSource>) {
+        std::string error;
+        AudioSource source = component;
+        if (!source.path.empty() && (!old || old->path != source.path)) {
+            source.soundId = SoundLibrary::load(source.path, error);
+            if (source.soundId < 0) runtime_->game_.log("Sound " + source.path + " cannot be played: " + error);
+            else source.path = SoundLibrary::get(source.soundId).path;
+        }
+        scene.registry().emplace_or_replace<C>(e, source);
+    } else {
+        if (old && *old == component) return;
+        [[maybe_unused]] const bool added = !old;
+        scene.registry().emplace_or_replace<C>(e, component);
+        // Speed and jump height are read in each step, so only a new player needs another body.
+        if constexpr (std::is_same_v<C, PlayerController>) {
+            if (added) runtime_->physics_.refresh(scene, e);
+        } else if constexpr (kPhysical<C>) runtime_->physics_.refresh(scene, e);
+    }
 }
 template <typename C>
 void Entity::remove() {
@@ -342,6 +409,8 @@ ORYN_COMPONENT(PlayerController);
 ORYN_COMPONENT(GameCamera);
 ORYN_COMPONENT(Animator);
 ORYN_COMPONENT(BoneAttachment);
+ORYN_COMPONENT(AudioSource);
+ORYN_COMPONENT(AudioListener);
 #undef ORYN_COMPONENT
 
 glm::vec3 Entity::velocity() const {
@@ -385,6 +454,22 @@ float Entity::parameter(const std::string& name) const {
     ORYN_ENTITY(0.0f);
     return ::animation::parameter(scene, e, name);
 }
+bool Entity::grounded() const {
+    ORYN_ENTITY(true);
+    return runtime_->physics_.grounded(scene, e);
+}
+bool Entity::crouching() const {
+    ORYN_ENTITY(false);
+    return runtime_->physics_.crouching(scene, e);
+}
+bool Entity::playSound() {
+    ORYN_ENTITY(false);
+    return runtime_->audio_.play(scene, e);
+}
+void Entity::stopSound(float fadeSeconds) {
+    if (runtime_) runtime_->audio_.stop(id_, fadeSeconds);
+}
+bool Entity::soundPlaying() const { return runtime_ && runtime_->audio_.playing(id_); }
 glm::vec3 Entity::bonePosition(const std::string& bone) const {
     ORYN_ENTITY(glm::vec3(0.0f));
     const auto at = ::animation::bone(scene, e, bone);
@@ -461,6 +546,27 @@ std::optional<Hit> Game::raycast(const glm::vec3& origin, const glm::vec3& direc
 }
 
 void Game::viewCamera(const Entity& camera, float blendSeconds) { runtime_.director_.use(camera.id_, blendSeconds); }
+
+SoundId Game::playSound(const std::string& file, const SoundOptions& options) {
+    AudioSource s;
+    s.path           = file;
+    s.volume         = options.volume;
+    s.pitch          = options.pitch;
+    s.loop           = options.loop;
+    s.group          = options.group;
+    s.fullDistance   = options.fullDistance;
+    s.range          = options.range;
+    const SoundId id = runtime_.audio_.play(s, options.position);
+    if (!id) log("Sound " + file + " cannot be played");
+    return id;
+}
+void Game::stopSound(SoundId sound, float fadeSeconds) { runtime_.audio_.stopSound(sound, fadeSeconds); }
+bool Game::setVolume(const std::string& group, float volume, float fadeSeconds) { return runtime_.audio_.setVolume(runtime_.scene_, group, volume, fadeSeconds); }
+float Game::volume(const std::string& group) const {
+    const AudioSettings& audio = runtime_.scene_.environment.audio;
+    for (const AudioGroup& g : audio.groups) if (g.name == group) return g.volume;
+    return group == "Master" ? audio.volume : 0.0f;
+}
 
 void Game::onUpdate(std::function<void()> f) { runtime_.updates_.push_back(std::move(f)); }
 void Game::on(Event::Type type, std::function<void(const Event&)> f) { runtime_.listeners_.push_back({type, 0, std::move(f)}); }

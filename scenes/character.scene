@@ -1,0 +1,1546 @@
+{
+  "version": 6,
+  "camera": {
+    "target": [
+      0.0,
+      0.5,
+      0.0
+    ],
+    "yaw": 0.6108652353286743,
+    "pitch": 0.4363323152065277,
+    "distance": 7.0
+  },
+  "environment": {
+    "ambient": 1.0,
+    "background": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "gravity": 9.8100004196167,
+    "groundCollision": true,
+    "exposure": 1.0,
+    "fog": 0.0,
+    "fogColor": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "audio": {
+      "volume": 1.0,
+      "groups": {
+        "Music": 1.0,
+        "Effects": 1.0,
+        "Speech": 1.0
+      }
+    }
+  },
+  "entities": [
+    {
+      "id": 4,
+      "name": "Sun",
+      "position": [
+        0.0,
+        6.0,
+        0.0
+      ],
+      "rotation": [
+        -60.0,
+        52.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "light": {
+        "type": "directional",
+        "color": [
+          1.0,
+          0.9850000143051147,
+          0.9649999737739563
+        ],
+        "intensity": 1.0,
+        "shadows": true
+      }
+    },
+    {
+      "id": 5,
+      "name": "Floor",
+      "position": [
+        0.0,
+        0.0010000000474974513,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        40.0,
+        1.0,
+        40.0
+      ],
+      "mesh": {
+        "shape": "Plane"
+      },
+      "material": {
+        "color": [
+          0.30000001192092896,
+          0.33000001311302185,
+          0.36000001430511475
+        ],
+        "gradient": false,
+        "roughness": 0.949999988079071,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 6,
+      "name": "Hero",
+      "position": [
+        0.0,
+        0.9150000214576721,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        180.0,
+        0.0
+      ],
+      "scale": [
+        1.9444539546966553,
+        1.9444539546966553,
+        1.9444539546966553
+      ],
+      "mesh": {
+        "model": "../assets/characters/mannequin.glb"
+      },
+      "material": {
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "gradient": false,
+        "roughness": 0.44999998807907104,
+        "metallic": 0.0,
+        "emissive": 0.0,
+        "imported": true
+      },
+      "rigidBody": {
+        "type": "dynamic",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "player": {
+        "moveSpeed": 5.900000095367432,
+        "sprintSpeed": 8.800000190734863,
+        "walkSpeed": 1.100000023841858,
+        "crouchSpeed": 1.5,
+        "acceleration": 40.0,
+        "airControl": 0.30000001192092896,
+        "jumpHeight": 1.2000000476837158,
+        "jumpBuffer": 0.11999999731779099,
+        "coyoteTime": 0.10000000149011612,
+        "crouchHeight": 0.6499999761581421,
+        "stepHeight": 0.3499999940395355,
+        "maxSlope": 50.0,
+        "pushForce": 300.0,
+        "turnSpeed": 720.0
+      },
+      "animation": {
+        "parameters": [
+          {
+            "name": "speed",
+            "kind": "number",
+            "value": 0.0,
+            "source": "speed"
+          },
+          {
+            "name": "grounded",
+            "kind": "bool",
+            "value": 1.0,
+            "source": "grounded"
+          },
+          {
+            "name": "crouching",
+            "kind": "bool",
+            "value": 0.0,
+            "source": "crouching"
+          }
+        ],
+        "layers": [
+          {
+            "states": [
+              {
+                "name": "Move",
+                "blend": {
+                  "x": "speed",
+                  "points": [
+                    {
+                      "clip": "Idle_Loop",
+                      "at": [
+                        0.0
+                      ]
+                    },
+                    {
+                      "clip": "Walk_Loop",
+                      "at": [
+                        1.100000023841858
+                      ]
+                    },
+                    {
+                      "clip": "Jog_Fwd_Loop",
+                      "at": [
+                        5.900000095367432
+                      ]
+                    },
+                    {
+                      "clip": "Sprint_Loop",
+                      "at": [
+                        8.800000190734863
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "Air",
+                "clip": "Jump_Loop"
+              },
+              {
+                "name": "Crouch",
+                "clip": "Crouch_Idle_Loop"
+              },
+              {
+                "name": "Sneak",
+                "clip": "Crouch_Fwd_Loop",
+                "speed": 2.0
+              }
+            ],
+            "transitions": [
+              {
+                "from": "Air",
+                "to": "Crouch",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  },
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Air",
+                "to": "Move",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Sneak",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "above": 0.30000001192092896
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "below": 0.20000000298023224
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "events": [
+          {
+            "clip": "Walk_Loop",
+            "time": 0.13300000131130219,
+            "name": "step"
+          },
+          {
+            "clip": "Walk_Loop",
+            "time": 0.800000011920929,
+            "name": "step"
+          },
+          {
+            "clip": "Jog_Fwd_Loop",
+            "time": 0.023000000044703484,
+            "name": "step"
+          },
+          {
+            "clip": "Jog_Fwd_Loop",
+            "time": 0.49000000953674316,
+            "name": "step"
+          },
+          {
+            "clip": "Sprint_Loop",
+            "time": 0.032999999821186066,
+            "name": "step"
+          },
+          {
+            "clip": "Sprint_Loop",
+            "time": 0.4000000059604645,
+            "name": "step"
+          },
+          {
+            "clip": "Crouch_Fwd_Loop",
+            "time": 0.0,
+            "name": "step"
+          },
+          {
+            "clip": "Crouch_Fwd_Loop",
+            "time": 1.100000023841858,
+            "name": "step"
+          }
+        ],
+        "ik": [
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.L"
+          },
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.R"
+          }
+        ]
+      }
+    },
+    {
+      "id": 27,
+      "name": "Footsteps",
+      "parent": 6,
+      "position": [
+        0.0,
+        -0.44999998807907104,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "sound": {
+        "file": "../assets/sounds/footstep.wav",
+        "start": "animation",
+        "event": "step",
+        "volume": 0.699999988079071,
+        "pitch": 1.0,
+        "loop": false,
+        "group": "Effects",
+        "spatial": true,
+        "fullDistance": 2.0,
+        "range": 30.0
+      }
+    },
+    {
+      "id": 7,
+      "name": "Camera",
+      "position": [
+        0.0,
+        2.0,
+        5.0
+      ],
+      "rotation": [
+        -12.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "camera": {
+        "mode": "thirdPerson",
+        "target": 6,
+        "offset": [
+          0.0,
+          0.6000000238418579,
+          0.0
+        ],
+        "distance": 4.5,
+        "avoidWalls": true,
+        "sensitivity": 1.0,
+        "invertX": false,
+        "invertY": false,
+        "fov": 60.0,
+        "near": 0.05000000074505806,
+        "far": 500.0,
+        "automatic": true,
+        "startTime": 0.0,
+        "duration": 0.0,
+        "blend": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "name": "Step 1",
+      "position": [
+        3.0,
+        0.07500000298023224,
+        -3.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.15000000596046448,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 9,
+      "name": "Step 2",
+      "position": [
+        3.0,
+        0.15000000596046448,
+        -3.5999999046325684
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.30000001192092896,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 10,
+      "name": "Step 3",
+      "position": [
+        3.0,
+        0.22499999403953552,
+        -4.199999809265137
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.44999998807907104,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 11,
+      "name": "Step 4",
+      "position": [
+        3.0,
+        0.30000001192092896,
+        -4.800000190734863
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.6000000238418579,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 12,
+      "name": "Step 5",
+      "position": [
+        3.0,
+        0.375,
+        -5.400000095367432
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.75,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 13,
+      "name": "Step 6",
+      "position": [
+        3.0,
+        0.44999998807907104,
+        -6.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.8999999761581421,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 14,
+      "name": "Crate 1",
+      "position": [
+        -3.0,
+        0.30000001192092896,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6000000238418579,
+        0.6000000238418579,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.8500000238418579,
+          0.44999998807907104,
+          0.20000000298023224
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "dynamic",
+        "mass": 0.30000001192092896,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "sound": {
+        "file": "../assets/sounds/knock.wav",
+        "start": "collision",
+        "volume": 0.800000011920929,
+        "pitch": 1.0,
+        "loop": false,
+        "group": "Effects",
+        "spatial": true,
+        "fullDistance": 2.0,
+        "range": 30.0
+      }
+    },
+    {
+      "id": 15,
+      "name": "Crate 2",
+      "position": [
+        -3.700000047683716,
+        0.30000001192092896,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6000000238418579,
+        0.6000000238418579,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.8500000238418579,
+          0.44999998807907104,
+          0.20000000298023224
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "dynamic",
+        "mass": 0.30000001192092896,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "sound": {
+        "file": "../assets/sounds/knock.wav",
+        "start": "collision",
+        "volume": 0.800000011920929,
+        "pitch": 1.0,
+        "loop": false,
+        "group": "Effects",
+        "spatial": true,
+        "fullDistance": 2.0,
+        "range": 30.0
+      }
+    },
+    {
+      "id": 16,
+      "name": "Crate 3",
+      "position": [
+        -3.3499999046325684,
+        0.8999999761581421,
+        -4.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.6000000238418579,
+        0.6000000238418579,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.8500000238418579,
+          0.44999998807907104,
+          0.20000000298023224
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "dynamic",
+        "mass": 0.30000001192092896,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "sound": {
+        "file": "../assets/sounds/knock.wav",
+        "start": "collision",
+        "volume": 0.800000011920929,
+        "pitch": 1.0,
+        "loop": false,
+        "group": "Effects",
+        "spatial": true,
+        "fullDistance": 2.0,
+        "range": 30.0
+      }
+    },
+    {
+      "id": 17,
+      "name": "Block low",
+      "position": [
+        -2.75,
+        0.05000000074505806,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.5,
+        0.10000000149011612,
+        0.800000011920929
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 18,
+      "name": "Block high",
+      "position": [
+        -3.25,
+        0.15000000596046448,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.5,
+        0.30000001192092896,
+        0.800000011920929
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 19,
+      "name": "Bystander",
+      "position": [
+        -3.0,
+        1.0149999856948853,
+        2.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.9444539546966553,
+        1.9444539546966553,
+        1.9444539546966553
+      ],
+      "mesh": {
+        "model": "../assets/characters/mannequin.glb"
+      },
+      "material": {
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "gradient": false,
+        "roughness": 0.44999998807907104,
+        "metallic": 0.0,
+        "emissive": 0.0,
+        "imported": true
+      },
+      "animation": {
+        "parameters": [
+          {
+            "name": "speed",
+            "kind": "number",
+            "value": 0.0,
+            "source": "speed"
+          },
+          {
+            "name": "grounded",
+            "kind": "bool",
+            "value": 1.0,
+            "source": "grounded"
+          },
+          {
+            "name": "crouching",
+            "kind": "bool",
+            "value": 0.0,
+            "source": "crouching"
+          }
+        ],
+        "layers": [
+          {
+            "states": [
+              {
+                "name": "Move",
+                "blend": {
+                  "x": "speed",
+                  "points": [
+                    {
+                      "clip": "Idle_Loop",
+                      "at": [
+                        0.0
+                      ]
+                    },
+                    {
+                      "clip": "Walk_Loop",
+                      "at": [
+                        1.100000023841858
+                      ]
+                    },
+                    {
+                      "clip": "Jog_Fwd_Loop",
+                      "at": [
+                        5.900000095367432
+                      ]
+                    },
+                    {
+                      "clip": "Sprint_Loop",
+                      "at": [
+                        8.800000190734863
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "Air",
+                "clip": "Jump_Loop"
+              },
+              {
+                "name": "Crouch",
+                "clip": "Crouch_Idle_Loop"
+              },
+              {
+                "name": "Sneak",
+                "clip": "Crouch_Fwd_Loop",
+                "speed": 2.0
+              }
+            ],
+            "transitions": [
+              {
+                "from": "Air",
+                "to": "Crouch",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  },
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Air",
+                "to": "Move",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Sneak",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "above": 0.30000001192092896
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "below": 0.20000000298023224
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "events": [
+          {
+            "clip": "Walk_Loop",
+            "time": 0.13300000131130219,
+            "name": "step"
+          },
+          {
+            "clip": "Walk_Loop",
+            "time": 0.800000011920929,
+            "name": "step"
+          },
+          {
+            "clip": "Jog_Fwd_Loop",
+            "time": 0.023000000044703484,
+            "name": "step"
+          },
+          {
+            "clip": "Jog_Fwd_Loop",
+            "time": 0.49000000953674316,
+            "name": "step"
+          },
+          {
+            "clip": "Sprint_Loop",
+            "time": 0.032999999821186066,
+            "name": "step"
+          },
+          {
+            "clip": "Sprint_Loop",
+            "time": 0.4000000059604645,
+            "name": "step"
+          },
+          {
+            "clip": "Crouch_Fwd_Loop",
+            "time": 0.0,
+            "name": "step"
+          },
+          {
+            "clip": "Crouch_Fwd_Loop",
+            "time": 1.100000023841858,
+            "name": "step"
+          }
+        ],
+        "ik": [
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.L"
+          },
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.R"
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "name": "Acrobat",
+      "position": [
+        -6.0,
+        0.9150000214576721,
+        -8.0
+      ],
+      "rotation": [
+        0.0,
+        90.0,
+        0.0
+      ],
+      "scale": [
+        1.9444539546966553,
+        1.9444539546966553,
+        1.9444539546966553
+      ],
+      "mesh": {
+        "model": "../assets/characters/mannequin.glb"
+      },
+      "material": {
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "gradient": false,
+        "roughness": 0.44999998807907104,
+        "metallic": 0.0,
+        "emissive": 0.0,
+        "imported": true
+      },
+      "animation": {
+        "layers": [
+          {
+            "states": [
+              {
+                "name": "Rest",
+                "clip": "Idle_Loop"
+              },
+              {
+                "name": "Roll",
+                "clip": "Roll_RM",
+                "loop": false
+              },
+              {
+                "name": "Turn",
+                "clip": "Idle_Loop"
+              }
+            ],
+            "transitions": [
+              {
+                "from": "Rest",
+                "to": "Roll",
+                "fade": 0.20000000298023224,
+                "exit": 0.6000000238418579
+              },
+              {
+                "from": "Roll",
+                "to": "Rest",
+                "fade": 0.25,
+                "exit": 0.949999988079071
+              }
+            ]
+          }
+        ],
+        "rootMotion": true
+      }
+    },
+    {
+      "id": 21,
+      "name": "Landing",
+      "position": [
+        3.0,
+        0.44999998807907104,
+        -7.300000190734863
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.8999999761581421,
+        2.0
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 22,
+      "name": "Ramp",
+      "position": [
+        3.0,
+        0.4050000011920929,
+        -9.244000434875488
+      ],
+      "rotation": [
+        -25.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.10000000149011612,
+        2.130000114440918
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 23,
+      "name": "Passage roof",
+      "position": [
+        7.0,
+        1.5,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        2.4000000953674316,
+        0.4000000059604645,
+        3.0
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 24,
+      "name": "Passage left",
+      "position": [
+        5.900000095367432,
+        0.6499999761581421,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.20000000298023224,
+        1.2999999523162842,
+        3.0
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 25,
+      "name": "Passage right",
+      "position": [
+        8.100000381469727,
+        0.6499999761581421,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        0.20000000298023224,
+        1.2999999523162842,
+        3.0
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 26,
+      "name": "Wall",
+      "position": [
+        0.0,
+        1.5,
+        7.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        8.0,
+        3.0,
+        0.30000001192092896
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.44999998807907104,
+          0.5
+        ],
+        "gradient": false,
+        "roughness": 0.800000011920929,
+        "metallic": 0.0,
+        "emissive": 0.0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 28,
+      "name": "Music",
+      "position": [
+        0.0,
+        3.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "sound": {
+        "file": "../assets/sounds/calm.ogg",
+        "start": "game",
+        "volume": 0.5,
+        "pitch": 1.0,
+        "loop": true,
+        "group": "Music",
+        "spatial": false
+      }
+    }
+  ]
+}

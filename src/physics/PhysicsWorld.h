@@ -15,6 +15,7 @@ class Scene;
 struct PlayerInput {
     glm::vec3 move{0.0f};    // desired horizontal direction, length <= 1
     bool      jump = false;  // pressed this frame
+    bool      sprint = false, crouch = false, walk = false;  // held
 };
 
 // Two bodies began or stopped touching. Entities are given by id, because they may be gone by now; 0 is the floor.
@@ -61,8 +62,20 @@ public:
     void      setAngularVelocity(const Scene& scene, entt::entity e, const glm::vec3& v);
     void      applyImpulse(const Scene& scene, entt::entity e, const glm::vec3& impulse, const std::optional<glm::vec3>& point);
 
+    // Whether the entity's body stands on something; for players, that is not too steep. True without a moving body.
+    bool grounded(const Scene& scene, entt::entity e) const;
+    // Of players. They stay down for as long as there is no room to stand up.
+    bool  crouching(const Scene& scene, entt::entity e) const;
+    float lowered(const Scene& scene, entt::entity e) const;  // by how many metres the head is lower than usual; changes smoothly
+    // Whether the entity has a moving body of its own, and makes that move by itself in the next steps: over the ground by
+    // `by` metres, and around y. It still collides on the way. Safe to call for different entities at once.
+    bool carried(entt::entity e) const;
+    void push(entt::entity e, const glm::vec3& by, float turn);
+
     // The first body on the way, except trigger areas and the body of `ignored`.
     std::optional<RayHit> raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored) const;
+    // How far a ball gets on the way from one point to another before it touches something that doesn't move, from 0 to 1.
+    float clearance(const glm::vec3& from, const glm::vec3& to, float radius) const;
 
 private:
     struct Impl;

@@ -5,6 +5,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include <functional>
 #include <vector>
 
 struct CameraPose {
@@ -16,6 +17,12 @@ struct CameraPose {
     void applyTo(Camera& camera) const;
 };
 
+// What cameras have to know about a running game. Without it, nothing is in their way.
+struct CameraSurroundings {
+    std::function<float(const glm::vec3& from, const glm::vec3& to, float radius)> clearance;  // how far a ball gets, from 0 to 1
+    std::function<float(entt::entity)>                                             lowered;    // by how much a player's head is lower than usual
+};
+
 // Decides through which GameCamera the game is seen while playing, and moves the view.
 // A camera with a start time takes over at that time, and hands back when its duration is over: with a few fixed cameras
 // this makes a cutscene. Without any camera in the scene, the view orbits the player.
@@ -23,7 +30,7 @@ struct CameraPose {
 class CameraDirector {
 public:
     void start(const Scene& scene, Camera& camera);
-    void update(const Scene& scene, float deltaSeconds, Camera& camera);
+    void update(const Scene& scene, float deltaSeconds, Camera& camera, const CameraSurroundings& around = {});
 
     // Switches to a camera until told otherwise; 0 goes back to the schedule. A negative blend uses the camera's own.
     void use(EntityId camera, float blendSeconds = -1.0f);
@@ -34,6 +41,9 @@ public:
 
     // First and third person: the mouse turns the view.
     static bool mouseLook(const Scene& scene, EntityId camera);
+    // The entity that must not be drawn now, or null: like hidden(), and what a third-person view got too close to.
+    entt::entity hiddenNow(const Scene& scene) const;
+
     // The entity that must not block a first-person view, or null.
     static entt::entity hidden(const Scene& scene, EntityId camera);
     // What a camera sees when it is not in use.
@@ -49,5 +59,6 @@ private:
     CameraPose            from_, last_;
     float                 blend_   = 0.0f, blended_ = 0.0f;
     glm::vec3             pivot_{0.0f};
+    float                 arm_ = 0.0f;  // third person: distance that there is room for
     std::vector<EntityId> entered_;  // cameras that were active before keep the direction the user looks in
 };

@@ -1,5 +1,6 @@
 #include "scene/SceneIO.h"
 
+#include "audio/SoundLibrary.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 #include "scene/Camera.h"
@@ -16,7 +17,7 @@ using SceneJson::json;
 
 namespace {
 
-constexpr int kVersion = 5;
+constexpr int kVersion = 6;
 
 const char* const kBodies[] = {"static", "dynamic", "trigger"};
 const char* const kLights[] = {"point", "spot", "directional"};
@@ -102,6 +103,8 @@ template <> constexpr const char* kKey<PlayerController> = "player";
 template <> constexpr const char* kKey<GameCamera>       = "camera";
 template <> constexpr const char* kKey<Animator>         = "animation";
 template <> constexpr const char* kKey<BoneAttachment>   = "attachment";
+template <> constexpr const char* kKey<AudioSource>      = "sound";
+template <> constexpr const char* kKey<AudioListener>    = "listener";
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
     if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
@@ -189,11 +192,28 @@ void read(const json& j, RigidBody& c, Context&) {
     SceneJson::read(j, "bounciness", c.bounciness, 0.0f, 1.0f);
 }
 
-json toJson(const PlayerController& c, const std::filesystem::path&) { return {{"moveSpeed", c.moveSpeed}, {"jumpHeight", c.jumpHeight}}; }
+json toJson(const PlayerController& c, const std::filesystem::path&) {
+    return {{"moveSpeed", c.moveSpeed},     {"sprintSpeed", c.sprintSpeed},   {"walkSpeed", c.walkSpeed},   {"crouchSpeed", c.crouchSpeed},
+            {"acceleration", c.acceleration}, {"airControl", c.airControl},     {"jumpHeight", c.jumpHeight}, {"jumpBuffer", c.jumpBuffer},
+            {"coyoteTime", c.coyoteTime},   {"crouchHeight", c.crouchHeight}, {"stepHeight", c.stepHeight}, {"maxSlope", c.maxSlope},
+            {"pushForce", c.pushForce},     {"turnSpeed", c.turnSpeed}};
+}
 
 void read(const json& j, PlayerController& c, Context&) {
     SceneJson::read(j, "moveSpeed", c.moveSpeed, 0.0f, 100.0f);
+    SceneJson::read(j, "sprintSpeed", c.sprintSpeed, 0.0f, 100.0f);
+    SceneJson::read(j, "walkSpeed", c.walkSpeed, 0.0f, 100.0f);
+    SceneJson::read(j, "crouchSpeed", c.crouchSpeed, 0.0f, 100.0f);
+    SceneJson::read(j, "acceleration", c.acceleration, 0.1f, 10000.0f);
+    SceneJson::read(j, "airControl", c.airControl, 0.0f, 1.0f);
     SceneJson::read(j, "jumpHeight", c.jumpHeight, 0.0f, 100.0f);
+    SceneJson::read(j, "jumpBuffer", c.jumpBuffer, 0.0f, 1.0f);
+    SceneJson::read(j, "coyoteTime", c.coyoteTime, 0.0f, 1.0f);
+    SceneJson::read(j, "crouchHeight", c.crouchHeight, 0.2f, 1.0f);
+    SceneJson::read(j, "stepHeight", c.stepHeight, 0.0f, 10.0f);
+    SceneJson::read(j, "maxSlope", c.maxSlope, 0.0f, 89.0f);
+    SceneJson::read(j, "pushForce", c.pushForce, 0.0f, 1000000.0f);
+    SceneJson::read(j, "turnSpeed", c.turnSpeed, 0.0f, 100000.0f);
 }
 
 json toJson(const GameCamera& c, const std::filesystem::path&) {
@@ -201,7 +221,12 @@ json toJson(const GameCamera& c, const std::filesystem::path&) {
     json j     = {{"mode", modeName(static_cast<int>(c.mode))}};
     if (c.target) j["target"] = c.target;
     if (c.mode != Mode::Fixed) j["offset"] = SceneJson::toJson(c.offset);
-    if (c.mode == Mode::ThirdPerson) j["distance"] = c.distance;
+    if (c.mode == Mode::ThirdPerson) j["distance"] = c.distance, j["avoidWalls"] = c.avoidWalls;
+    if (c.mode == Mode::ThirdPerson || c.mode == Mode::FirstPerson) {
+        j["sensitivity"] = c.sensitivity;
+        j["invertX"]     = c.invertX;
+        j["invertY"]     = c.invertY;
+    }
     j["fov"]  = c.fov;
     j["near"] = c.nearPlane;
     j["far"]  = c.farPlane;
@@ -222,6 +247,10 @@ void read(const json& j, GameCamera& c, Context&) {
     SceneJson::read(j, "fov", c.fov, 1.0f, 170.0f);
     SceneJson::read(j, "near", c.nearPlane, 0.001f, 100.0f);
     SceneJson::read(j, "far", c.farPlane, 0.1f, 100000.0f);
+    SceneJson::read(j, "sensitivity", c.sensitivity, 0.01f, 100.0f);
+    read(j, "invertX", c.invertX);
+    read(j, "invertY", c.invertY);
+    read(j, "avoidWalls", c.avoidWalls);
     read(j, "automatic", c.automatic);
     SceneJson::read(j, "startTime", c.startTime, 0.0f, 100000.0f);
     SceneJson::read(j, "duration", c.duration, 0.0f, 100000.0f);
@@ -233,10 +262,47 @@ const char* const kIk[]         = {"reach", "look", "ground"};
 const char*       parameterName(int i) { return kParameters[i]; }
 const char*       ikName(int i) { return kIk[i]; }
 
+const char* const kSoundStarts[] = {"game", "collision", "enter", "animation", "code"};
+const char*       soundStartName(int i) { return kSoundStarts[i]; }
+
+json toJson(const AudioSource& c, const std::filesystem::path& dir) {
+    json j = {{"file", c.path.empty() ? std::string() : relativePath(c.path, dir)}, {"start", soundStartName(static_cast<int>(c.start))}};
+    if (!c.event.empty()) j["event"] = c.event;
+    j["volume"]  = c.volume;
+    j["pitch"]   = c.pitch;
+    j["loop"]    = c.loop;
+    j["group"]   = c.group;
+    j["spatial"] = c.spatial;
+    if (c.spatial) j["fullDistance"] = c.fullDistance, j["range"] = c.range;
+    return j;
+}
+
+void read(const json& j, AudioSource& c, Context& ctx) {
+    if (const auto it = j.find("file"); it != j.end()) {
+        const std::string file = it->is_null() ? std::string() : it->get<std::string>();
+        std::string       error;
+        c.path    = file.empty() ? file : absolutePath(file, ctx.dir);
+        c.soundId = file.empty() ? -1 : SoundLibrary::load(c.path, error);
+        if (!error.empty()) ctx.warning = "Sound \"" + file + "\" is missing or unreadable: " + error;
+    }
+    readEnum(j, "start", c.start, soundStartName);
+    read(j, "event", c.event);
+    read(j, "loop", c.loop);
+    read(j, "group", c.group);
+    read(j, "spatial", c.spatial);
+    SceneJson::read(j, "volume", c.volume, 0.0f, 10.0f);
+    SceneJson::read(j, "pitch", c.pitch, 0.05f, 10.0f);
+    SceneJson::read(j, "fullDistance", c.fullDistance, 0.01f, 10000.0f);
+    SceneJson::read(j, "range", c.range, 0.1f, 100000.0f);
+}
+
+json toJson(const AudioListener&, const std::filesystem::path&) { return json::object(); }
+void read(const json&, AudioListener&, Context&) {}
+
 json toJson(const BoneAttachment& c, const std::filesystem::path&) { return {{"bone", c.bone}}; }
 void read(const json& j, BoneAttachment& c, Context&) { read(j, "bone", c.bone); }
 
-json toJson(const Animator& c, const std::filesystem::path&) {
+json toJson(const Animator& c, const std::filesystem::path& dir) {
     json j = json::object();
     if (c.simple()) {  // the short form
         const AnimationState& s = c.layers[0].states[0];
@@ -293,6 +359,8 @@ json toJson(const Animator& c, const std::filesystem::path&) {
         if (ik.weight != 1.0f) out["weight"] = ik.weight;
     }
     for (const MorphWeight& m : c.morphs) j["morphs"][m.name] = m.weight;
+    for (const std::string& f : c.clipFiles) j["clipFiles"].push_back(relativePath(f, dir));
+    if (c.rootMotion) j["rootMotion"] = true;
     return j;
 }
 
@@ -310,7 +378,19 @@ bool readList(const json& j, const char* key, F&& f) {
 }
 
 // Lists that are given replace the old ones.
-void read(const json& j, Animator& c, Context&) {
+void read(const json& j, Animator& c, Context& ctx) {
+    read(j, "rootMotion", c.rootMotion);
+    if (const auto files = j.find("clipFiles"); files != j.end()) {
+        if (!files->is_array() || files->size() > 100) throw std::runtime_error("\"clipFiles\" must be a list of at most 100 files");
+        c.clipFiles.clear();
+        for (const json& f : *files) {
+            const std::string path = absolutePath(f.get<std::string>(), ctx.dir);
+            std::string       error;
+            if (std::find(c.clipFiles.begin(), c.clipFiles.end(), path) != c.clipFiles.end()) continue;
+            if (!MeshLibrary::loadClips(path, error)) ctx.warning = "The animations of \"" + f.get<std::string>() + "\" are missing or unreadable: " + error;
+            c.clipFiles.push_back(path);
+        }
+    }
     if (j.contains("parameters")) c.parameters.clear();
     readList(j, "parameters", [&](const json& in) {
         AnimationParameter p;
@@ -413,6 +493,20 @@ json upgradeV2(json j) {
     return j;
 }
 
+// Before version 6, the sun was a part of the environment.
+EntityData upgradeSun(const json& environment) {
+    float      azimuth = 52.0f, height = 60.0f;
+    EntityData sun   = sunData();
+    Light&     light = *sun.get<Light>();
+    SceneJson::read(environment, "sunAzimuth", azimuth, -360.0f, 360.0f);
+    SceneJson::read(environment, "sunElevation", height, 1.0f, 90.0f);
+    SceneJson::read(environment, "sunColor", light.color);
+    SceneJson::read(environment, "sunIntensity", light.intensity, 0.0f, 100.0f);
+    read(environment, "shadows", light.shadows);
+    sun.transform.rotation = Light::sunRotation(azimuth, height);
+    return sun;
+}
+
 // Version 1 files had one flat list of properties, and an entity was either a mesh or a light.
 json upgradeV1(const json& old) {
     json j;
@@ -492,28 +586,45 @@ void SceneJson::read(const json& j, EntityData& e, const std::filesystem::path& 
     });
 }
 
+json SceneJson::toJson(const AudioSettings& audio) {
+    json groups = json::object();
+    for (const AudioGroup& g : audio.groups) groups[g.name] = g.volume;
+    return {{"volume", audio.volume}, {"groups", std::move(groups)}};
+}
+
+void SceneJson::read(const json& j, AudioSettings& audio) {
+    read(j, "volume", audio.volume, 0.0f, 10.0f);
+    const auto groups = j.find("groups");
+    if (groups == j.end()) return;
+    if (!groups->is_object()) throw std::runtime_error("\"groups\" must be an object with a volume for each name");
+    for (const auto& [name, value] : groups->items()) {
+        if (name.empty() || name == "Master") throw std::runtime_error("a sound group needs another name");
+        const auto it = std::find_if(audio.groups.begin(), audio.groups.end(), [&](const AudioGroup& g) { return g.name == name; });
+        if (value.is_null()) {
+            if (it != audio.groups.end()) audio.groups.erase(it);
+            continue;
+        }
+        AudioGroup& g = it != audio.groups.end() ? *it : audio.groups.emplace_back(AudioGroup{name});
+        read(*groups, name.c_str(), g.volume, 0.0f, 10.0f);
+    }
+}
+
 json SceneJson::toJson(const Environment& env) {
-    return {{"sunAzimuth", env.sunAzimuth},     {"sunElevation", env.sunElevation},
-            {"sunColor", toJson(env.sunColor)}, {"sunIntensity", env.sunIntensity},
-            {"ambient", env.ambient},           {"shadows", env.shadows},
+    return {{"ambient", env.ambient},
             {"background", toJson(env.background)}, {"gravity", env.gravity},
             {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"fog", env.fog},
-            {"fogColor", toJson(env.fogColor)}};
+            {"fogColor", toJson(env.fogColor)}, {"audio", toJson(env.audio)}};
 }
 
 void SceneJson::read(const json& j, Environment& env) {
-    read(j, "sunAzimuth", env.sunAzimuth, -360.0f, 360.0f);
-    read(j, "sunElevation", env.sunElevation, 1.0f, 90.0f);
-    read(j, "sunColor", env.sunColor);
-    read(j, "sunIntensity", env.sunIntensity, 0.0f, 100.0f);
     read(j, "ambient", env.ambient, 0.0f, 100.0f);
-    ::read(j, "shadows", env.shadows);
     read(j, "background", env.background);
     read(j, "gravity", env.gravity, -1000.0f, 1000.0f);
     ::read(j, "groundCollision", env.groundCollision);
     read(j, "exposure", env.exposure, 0.0f, 100.0f);
     read(j, "fog", env.fog, 0.0f, 10.0f);
     read(j, "fogColor", env.fogColor);
+    if (const auto audio = j.find("audio"); audio != j.end()) read(*audio, env.audio);
 }
 
 json SceneJson::toJson(const InputAction& a) {
@@ -615,7 +726,7 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
 
         // Read all models and textures at once on all cores. Reading the entities below then finds them.
         {
-            std::set<std::string>                  models;
+            std::set<std::string>                  models, clips, sounds;
             std::set<std::pair<std::string, bool>> textures;
             for (const json& item : j.at("entities")) {
                 if (!item.is_object()) continue;
@@ -624,6 +735,12 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
                 const json& m = mesh != item.end() ? *mesh : item;
                 const json& s = material != item.end() ? *material : item;
                 if (m.is_object() && m.contains("model") && m["model"].is_string()) models.insert(m["model"].get<std::string>());
+                if (const auto a = item.find("animation"); a != item.end() && a->is_object() && a->contains("clipFiles") && (*a)["clipFiles"].is_array()) {
+                    for (const json& f : (*a)["clipFiles"]) if (f.is_string()) clips.insert(absolutePath(f.get<std::string>(), file.parent_path()));
+                }
+                if (const auto a = item.find("sound"); a != item.end() && a->is_object() && a->contains("file") && (*a)["file"].is_string()) {
+                    if (const std::string f = (*a)["file"]; !f.empty()) sounds.insert(absolutePath(f, file.parent_path()));
+                }
                 for (const MapKey& k : kMaps) {
                     if (s.is_object() && s.contains(k.key) && s[k.key].is_string()) textures.insert({s[k.key].get<std::string>(), k.slot == TextureSlot::Color});
                 }
@@ -633,12 +750,16 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
             for (const std::string& m : models) if (!m.empty()) paths.push_back(absolutePath(m, file.parent_path()));
             for (const auto& [t, srgb] : textures) if (!t.empty()) requests.push_back({absolutePath(t, file.parent_path()), srgb});
             MeshLibrary::preload(paths);
+            MeshLibrary::preloadClips({clips.begin(), clips.end()});
             TextureLibrary::preload(requests);
+            SoundLibrary::preload({sounds.begin(), sounds.end()});
         }
 
         SceneState  loaded;
         std::string warning;
-        loaded.entities.reserve(j.at("entities").size());
+        const json  environment = j.value("environment", json::object());
+        loaded.entities.reserve(j.at("entities").size() + 1);
+        if (version < 6) loaded.entities.push_back(upgradeSun(environment));  // the first, so that it is Scene::sun()
         for (const json& item : j.at("entities")) {
             EntityData e;
             ::read(item, "id", e.id);
@@ -649,7 +770,9 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
             loaded.entities.push_back(std::move(e));
         }
 
-        SceneJson::read(j.value("environment", json::object()), loaded.environment);
+        // Those of the file are all there are.
+        if (const auto audio = environment.find("audio"); audio != environment.end() && audio->contains("groups")) loaded.environment.audio.groups.clear();
+        SceneJson::read(environment, loaded.environment);
         if (const auto it = j.find("input"); it != j.end()) SceneJson::read(*it, loaded.environment.input);
 
         Camera     cam = camera;

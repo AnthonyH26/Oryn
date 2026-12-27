@@ -32,6 +32,11 @@ struct Context {
     std::function<glm::vec3(entt::entity)>                                                            velocity;
     std::function<glm::vec2(const std::string&)>                                                      input;   // value of an action
     std::function<std::optional<float>(const glm::vec3& from, float distance, entt::entity ignored)>  ground;  // height of what is below
+    std::function<bool(entt::entity)>                                                                 grounded;
+    std::function<bool(entt::entity)>                                                                 crouching;
+    // Root motion: whether a body moves the entity, and what it should move by in this frame (in the world; radians around y).
+    std::function<bool(entt::entity)>                                                                 carried;
+    std::function<void(entt::entity, const glm::vec3& by, float turn)>                                push;
 };
 struct Fired {
     entt::entity entity;
@@ -39,7 +44,8 @@ struct Fired {
 };
 
 void start(Scene& scene);  // everything from the beginning
-void update(Scene& scene, float deltaSeconds, const Context& context, std::vector<Fired>& fired);
+void update(Scene& scene, float deltaSeconds, const Context& context, std::vector<Fired>& fired,
+            std::vector<entt::entity>* moved = nullptr);  // those whose transforms were changed by root motion
 // Without a game: shows the pose with which each one starts, unless it is previewed.
 void refresh(Scene& scene);
 
@@ -60,6 +66,14 @@ std::optional<WorldTransform> bone(const Scene& scene, entt::entity e, const std
 std::vector<glm::vec3> positions(const MeshRenderer& mesh, const AnimationPose& pose);
 
 const Rig* rigOf(const MeshRenderer* mesh);  // null if the model cannot move
+const Rig* rigOf(const MeshRenderer* mesh, const Animator* animator);  // with the clips of the files that it uses
+// Standing, walking, running and jumping by how the entity moves, with feet on the ground, for a model whose clips are
+// named like that. `scale` is the size of the entity in metres per unit of the file. Nothing if there are no such clips.
+std::optional<Animator> locomotion(const Rig& rig, float scale);
+// Gives the entity that animator, keeping its clip files. False, without changing anything, if the model has no such clips.
+bool setUpWalking(Scene& scene, entt::entity e);
+// The same, and makes it a player that turns to where it walks, at a speed that suits the clips.
+bool setUpPlayer(Scene& scene, entt::entity e);
 float      duration(const Rig& rig, const Animator& animator, const std::string& name);  // of a state or clip, in seconds
 // What does not fit to the model or to itself, such as a clip that doesn't exist; "" if all is well.
 std::string problem(const Animator& animator, const Rig* rig);

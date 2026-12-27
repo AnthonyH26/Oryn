@@ -33,9 +33,11 @@ bool isTextureFile(const std::string& path);  // .png, .jpg, .jpeg, .tga, .bmp, 
 
 // Throws std::exception with a readable message. Uses no shared state, so it can run on any thread.
 ImportedModel importModel(const std::string& path);
+// Only the skeleton and the animations of a glTF file, which needs no mesh. Of the result, `rig`, `sources` and `notes` are set.
+ImportedModel importClips(const std::string& path);
 
 namespace importers {
-ImportedModel gltf(const std::string& path);
+ImportedModel gltf(const std::string& path, bool onlyClips = false);
 ImportedModel obj(const std::string& path);
 void          note(ImportedModel& model, const std::string& text);  // once per text
 }  // namespace importers

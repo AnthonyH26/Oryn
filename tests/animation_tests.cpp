@@ -9,6 +9,8 @@
 #include "scene/WorldTransforms.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 
 using oryn::Event;
@@ -333,6 +335,248 @@ void testFiles() {
     CHECK(p.scene.findById(p.scene.find<Animator>(first)->ik[0].target) == p.scene.entities()[1]);
 }
 
+int mannequin() {
+    std::string error;
+    const int   id = MeshLibrary::load(files::toUtf8(files::toPath(TEST_DATA_DIR) / "../../assets/characters/mannequin.glb"), error);
+    CHECK(id >= 0 && error.empty());
+    return id;
+}
+
+// A file without a mesh, with one clip that moves one bone by `by` within a second.
+std::string clipOnly(const std::filesystem::path& path, const char* bone, const glm::vec3& rest, const glm::vec3& by) {
+    Builder         b;
+    const glm::vec3 to = rest + by;
+    const float     times[] = {0, 1}, move[] = {rest.x, rest.y, rest.z, to.x, to.y, to.z};
+    const int       t = b.accessor(times, sizeof(times), 2, 5126, "SCALAR"), m = b.accessor(move, sizeof(move), 2, 5126, "VEC3");
+    b.doc.erase("meshes");
+    b.doc["nodes"]      = json::array({json{{"name", bone}, {"translation", {rest.x, rest.y, rest.z}}}});
+    b.doc["animations"] = json::array({json{{"name", "Take 001"}, {"samplers", json::array({json{{"input", t}, {"output", m}}})},
+                                            {"channels", json::array({json{{"sampler", 0}, {"target", {{"node", 0}, {"path", "translation"}}}}})}}});
+    return b.save(path);
+}
+
+void testClipFiles() {
+    const auto  dir   = tempDir("animation");
+    Builder     model;
+    model.doc["nodes"] = json::array({json{{"name", "Left_Arm"}, {"mesh", 0}, {"translation", {0, 1, 0}}}});
+    const float times[] = {0, 1}, none[] = {0, 1, 0, 0, 2, 0};
+    const int   t = model.accessor(times, sizeof(times), 2, 5126, "SCALAR"), m = model.accessor(none, sizeof(none), 2, 5126, "VEC3");
+    model.doc["animations"] = json::array({json{{"name", "Own"}, {"samplers", json::array({json{{"input", t}, {"output", m}}})},
+                                                {"channels", json::array({json{{"sampler", 0}, {"target", {{"node", 0}, {"path", "translation"}}}}})}}});
+    // Twice as large, and its bones are called a little differently.
+    const std::string slide = clipOnly(dir / "Slide.glb", "mixamorig:LeftArm", {0, 2, 0}, {4, 0, 0}), other = clipOnly(dir / "Other.glb", "Tail", {0, 2, 0}, {4, 0, 0});
+    CHECK(failure(slide).find("no triangles") != std::string::npos);
+    std::string        error;
+    Scene              scene;
+    const entt::entity e = scene.addModel(MeshLibrary::load(model.save(dir / "arm.glb"), error), {0, 0, 0});
+    Animator&          a = *scene.find<Animator>(e);
+    CHECK(MeshLibrary::loadClips(slide, error) && MeshLibrary::loadClips(other, error) && !MeshLibrary::loadClips(files::toUtf8(dir / "none.glb"), error) && !error.empty());
+    a.clipFiles = {slide, other};
+    const auto* set = MeshLibrary::withClips(scene.find<MeshRenderer>(e)->modelId, a.clipFiles);
+    CHECK(set && set->rig.clips.size() == 2 && set->rig.findClip("Slide") == 1 && set->notes.size() == 1 && set->notes[0].starts_with("Other.glb"));
+    const glm::mat4 toFile = glm::inverse(set->rig.toModel);
+    auto            node   = [&] { return glm::vec3(toFile * scene.find<AnimationPose>(e)->nodes[0][3]); };
+    CHECK(animation::preview(scene, e, "Slide", 0.5f) && near(node(), {1, 1, 0}, 2e-3f));
+    // A changed file is read again.
+    clipOnly(slide, "mixamorig:LeftArm", {0, 2, 0}, {8, 0, 0.5f});
+    std::filesystem::last_write_time(files::toPath(slide), std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
+    CHECK(MeshLibrary::reload({slide}, error) == std::vector<std::string>{"Slide.glb"});
+    CHECK(animation::preview(scene, e, "Slide", 0.5f) && near(node(), {2, 1, 0.125f}, 2e-3f));
+    a.clipFiles.clear();
+    CHECK(!animation::preview(scene, e, "Slide", 0.5f) && animation::preview(scene, e, "Own", 0.5f));
+
+    // The clips of the same skeleton look the same as its own.
+    Scene              people;
+    const entt::entity p = people.addModel(mannequin(), {0, 0, 0});
+    people.find<Animator>(p)->clipFiles = {people.find<MeshRenderer>(p)->modelPath};
+    for (const char* clip : {"Walk_Loop", "Roll_RM"}) {
+        CHECK(animation::preview(people, p, clip, 0.3f));
+        const auto own = people.find<AnimationPose>(p)->nodes;
+        CHECK(animation::preview(people, p, std::string("mannequin/") + clip, 0.3f));
+        const auto& shared = people.find<AnimationPose>(p)->nodes;
+        bool        same   = own.size() == shared.size();
+        for (size_t i = 0; i < own.size() && same; ++i) for (int c = 0; c < 4; ++c) same &= glm::distance(own[i][c], shared[i][c]) < 1e-3f;
+        CHECK(same);
+    }
+    CHECK(MeshLibrary::withClips(robot(), {people.find<MeshRenderer>(p)->modelPath})->notes.size() == 1);
+
+    // Saved with the scene, relative to it.
+    Camera      camera;
+    SceneState  loaded;
+    std::string message;
+    people.find<Animator>(p)->rootMotion = true;
+    people.registry().emplace<PlayerController>(p).turnSpeed = 300.0f;
+    const std::string file = files::toUtf8(dir / "clips.scene");
+    CHECK(saveScene(file, people.state(), camera, message) && loadScene(file, loaded, camera, message) && message.empty() && loaded == people.state());
+    people.find<Animator>(p)->clipFiles = {files::toUtf8(dir / "gone.glb")};
+    CHECK(saveScene(file, people.state(), camera, message) && loadScene(file, loaded, camera, message) && message.find("gone.glb") != std::string::npos);
+}
+
+struct Walker {
+    Scene        scene;
+    Camera       camera;
+    entt::entity entity;
+    explicit Walker(const char* clip, bool loop, bool rootMotion, bool body) {
+        scene.environment.groundCollision = true;
+        entity = scene.addModel(mannequin(), {0, 0, 0});
+        if (!body) scene.registry().remove<RigidBody>(entity);
+        Animator& a = *scene.find<Animator>(entity);
+        a.layers[0].states[0].clip = clip;
+        a.layers[0].states[0].loop = loop;
+        a.rootMotion               = rootMotion;
+        scene.transform(entity).rotation.y = 90.0f;  // +Z of the model is +X
+    }
+    glm::vec3 hips() { return animation::bone(scene, entity, "DEF-hips")->position; }
+};
+
+void testRootMotion() {
+    const Rig& rig = MeshLibrary::get(mannequin()).rig;
+    for (const AnimationClip& c : rig.clips) CHECK((c.mover >= 0) == c.name.ends_with("_RM"));
+    const AnimationClip& roll = rig.clips[static_cast<size_t>(rig.findClip("Roll_RM"))];
+
+    // It looks the same whether the clip or the entity moves, turned as it is.
+    Walker  own("Roll_RM", false, false, false), moved("Roll_RM", false, true, false);
+    Runtime ownGame(own.scene, own.camera), movedGame(moved.scene, moved.camera);
+    float   most = 0.0f;
+    for (float t = 0.0f; t < roll.duration + 0.2f; t += 0.05f) {
+        ownGame.step(0.05f, {}, std::nullopt);
+        movedGame.step(0.05f, {}, std::nullopt);
+        most = std::max(most, glm::distance(own.hips(), moved.hips()));
+    }
+    CHECK(most < 0.02f);
+    const glm::vec3 end = moved.scene.transform(moved.entity).position;
+    CHECK(std::abs(end.x - 4.99f) < 0.05f && std::abs(end.z) < 0.05f && near(own.scene.transform(own.entity).position, {0, end.y, 0}));
+
+    // Repeating adds up, and backwards it leads back.
+    Walker  twice("Roll_RM", true, true, false);
+    Runtime twiceGame(twice.scene, twice.camera);
+    twiceGame.step(roll.duration * 2.0f, {}, std::nullopt);
+    CHECK(std::abs(twice.scene.transform(twice.entity).position.x - 9.98f) < 0.25f);
+    twice.scene.find<Animator>(twice.entity)->layers[0].states[0].speed = -1.0f;
+    twiceGame.step(roll.duration * 2.0f, {}, std::nullopt);
+    CHECK(std::abs(twice.scene.transform(twice.entity).position.x) < 0.5f);
+
+    // Played once backwards, it begins at its end, and can be left.
+    Walker         there("Roll_RM", false, true, false);
+    Animator&      both  = *there.scene.find<Animator>(there.entity);
+    AnimationState again = state("Back", "Roll_RM");
+    both.layers[0].states[0].name = "Roll";
+    again.loop                    = false;
+    again.speed                   = -1.0f;
+    both.layers[0].states.push_back(again);
+    both.layers[0].states.push_back(state("Rest", "Idle_Loop"));
+    both.layers[0].transitions = {{"Roll", "Back", 0.0f, 1.0f}, {"Back", "Rest", 0.0f, 1.0f}};
+    both.marks = {{"Roll_RM", roll.duration * 0.5f, "half"}, {"Roll_RM", roll.duration, "end"}};
+    Runtime thereGame(there.scene, there.camera);
+    const auto fired = [&](const char* name) { return std::count_if(thereGame.events().begin(), thereGame.events().end(), [&](const Event& e) { return e.type == Event::Type::Animation && e.text == name; }); };
+    thereGame.step(roll.duration + 0.05f, {}, std::nullopt);
+    CHECK(animation::current(there.scene, there.entity) == "Back" && there.scene.transform(there.entity).position.x > 4.8f && fired("half") == 1);
+    thereGame.step(roll.duration + 0.1f, {}, std::nullopt);
+    CHECK(animation::current(there.scene, there.entity) == "Rest" && std::abs(there.scene.transform(there.entity).position.x) < 0.05f);
+    CHECK(fired("half") == 2 && fired("end") == 2);  // once in each direction
+
+    // A player goes as far, but not through walls.
+    for (const bool wall : {false, true}) {
+        Walker w("Roll_RM", false, true, true);
+        w.scene.registry().emplace<PlayerController>(w.entity);
+        if (wall) {
+            const entt::entity x = w.scene.add(PrimitiveType::Cube, {3, 1, 0});
+            w.scene.transform(x).scale        = {0.5f, 4, 6};
+            w.scene.find<RigidBody>(x)->type = RigidBody::Type::Static;
+        }
+        Runtime game(w.scene, w.camera);
+        game.step(roll.duration + 0.3f, {}, std::nullopt);
+        const float x = w.scene.transform(w.entity).position.x;
+        if (wall) CHECK(x > 2.0f && x < 2.75f);
+        else CHECK(std::abs(x - 4.99f) < 0.1f);
+        // Afterwards it follows the controls again.
+        game.step(0.5f, {}, glm::vec2(0.0f, 1.0f));
+        CHECK(w.scene.transform(w.entity).position.z > 1.5f);
+    }
+}
+
+void testMannequin() {
+    // Set up by the names of the clips, and the speeds of the feet.
+    Scene scene;
+    scene.environment.groundCollision = true;
+    const entt::entity e = scene.addModel(mannequin(), {0, 0, 0});
+    CHECK(animation::setUpPlayer(scene, e));
+    const Animator&         a      = *scene.find<Animator>(e);
+    const PlayerController& player = *scene.find<PlayerController>(e);
+    const auto&             points = a.layers[0].states[0].points;
+    CHECK(animation::problem(a, animation::rigOf(scene.find<MeshRenderer>(e))).empty() && points.size() == 4 && a.ik.size() == 2 && a.layers[0].states.size() == 4);
+    if (points.size() != 4) return;
+    CHECK(points[0].clip == "Idle_Loop" && points[1].clip == "Walk_Loop" && points[2].clip == "Jog_Fwd_Loop" && points[3].clip == "Sprint_Loop" && a.layers[0].states[1].clip == "Jump_Loop");
+    CHECK(points[1].at.x > 0.7f && points[1].at.x < 2.5f && points[2].at.x > 2.5f && points[3].at.x > points[2].at.x && points[3].at.x < 12.0f && player.moveSpeed == points[2].at.x);
+    CHECK(player.walkSpeed == points[1].at.x && player.sprintSpeed == points[3].at.x && player.crouchSpeed > 1.0f && player.crouchSpeed < 2.0f);
+    CHECK(a.layers[0].states[2].clip == "Crouch_Idle_Loop" && a.layers[0].states[3].clip == "Crouch_Fwd_Loop");
+
+    Camera          camera;
+    Runtime         game(scene, camera);
+    const glm::vec3 start = scene.transform(e).position;
+    game.step(1.0f, {}, glm::vec2(1.0f, 0.0f));
+    const glm::vec3 ahead = scene.transform(e).orientation() * glm::vec3(0, 0, 1);
+    CHECK(std::abs(scene.transform(e).position.x - start.x - player.moveSpeed + 0.44f) < 0.1f && ahead.x > 0.99f && std::abs(scene.transform(e).position.y - start.y) < 0.05f);
+    CHECK(animation::current(scene, e) == "Move" && std::abs(animation::parameter(scene, e, "speed") - player.moveSpeed) < 0.1f);
+    game.step(0.3f, {{"Jump", {1, 0}}}, std::nullopt);
+    CHECK(animation::current(scene, e) == "Air");
+    game.step(1.5f, {}, std::nullopt);
+    CHECK(animation::current(scene, e) == "Move" && animation::parameter(scene, e, "speed") < 0.05f);
+
+    // Crouching has its own states, also while it walks and when it lands.
+    game.step(0.5f, {{"Crouch", {1, 0}}}, std::nullopt);
+    CHECK(animation::current(scene, e) == "Crouch");
+    game.step(0.5f, {{"Crouch", {1, 0}}}, glm::vec2(0.0f, 1.0f));
+    CHECK(animation::current(scene, e) == "Sneak" && std::abs(animation::parameter(scene, e, "speed") - player.crouchSpeed) < 0.1f);
+    game.step(0.3f, {{"Crouch", {1, 0}}, {"Jump", {1, 0}}}, std::nullopt);
+    CHECK(animation::current(scene, e) == "Air");
+    game.step(1.2f, {{"Crouch", {1, 0}}}, std::nullopt);
+    CHECK(animation::current(scene, e) == "Crouch");
+    game.step(0.5f, {}, std::nullopt);
+    CHECK(animation::current(scene, e) == "Move");
+
+    // Its stretched arms do not collide, but it cannot walk through a wall.
+    const glm::vec3 now = scene.transform(e).position;
+    CHECK(MeshLibrary::get(mannequin()).halfExtents.x * scene.transform(e).scale.x > 0.6f);
+    Scene  narrow;
+    Camera view;
+    narrow.environment.groundCollision = true;
+    const entt::entity n = narrow.addModel(mannequin(), {0, 0, 0});
+    CHECK(animation::setUpPlayer(narrow, n) && now.y > 0.8f);
+    for (const float side : {-0.8f, 0.8f}) {
+        const entt::entity post = narrow.add(PrimitiveType::Cube, {side, 1, 2});
+        narrow.transform(post).scale        = {0.8f, 2, 0.8f};
+        narrow.find<RigidBody>(post)->type = RigidBody::Type::Static;
+    }
+    Runtime through(narrow, view);
+    through.step(1.5f, {}, glm::vec2(0.0f, 1.0f));
+    CHECK(narrow.transform(n).position.z > 3.0f);
+
+    // Each foot on a step of its own: the hips go down so that the lower one gets there.
+    Scene steps;
+    Camera other;
+    const entt::entity s = steps.addModel(mannequin(), {0, 0, 0});
+    steps.registry().remove<RigidBody>(s);
+    CHECK(animation::setUpWalking(steps, s));
+    steps.find<Animator>(s)->layers[0].states[0].points.resize(1);
+    const auto ankles = [&](Runtime& g) {
+        g.step(1.0f, {}, std::nullopt);
+        return std::array<float, 3>{animation::bone(steps, s, "DEF-foot.L")->position.y, animation::bone(steps, s, "DEF-foot.R")->position.y, animation::bone(steps, s, "DEF-hips")->position.y};
+    };
+    std::array<float, 3> flat, uneven;
+    const entt::entity   left = steps.add(PrimitiveType::Cube, {0.5f, -0.5f, 0}), right = steps.add(PrimitiveType::Cube, {-0.5f, -0.5f, 0});
+    for (const entt::entity x : {left, right}) steps.find<RigidBody>(x)->type = RigidBody::Type::Static;
+    steps.environment.groundCollision = false;
+    { Runtime g(steps, other); flat = ankles(g); }
+    steps.transform(left).position.y -= 0.25f;
+    { Runtime g(steps, other); uneven = ankles(g); }
+    CHECK(std::abs(uneven[0] - flat[0] + 0.25f) < 0.02f && std::abs(uneven[1] - flat[1]) < 0.02f && uneven[2] < flat[2] - 0.1f && uneven[2] > flat[2] - 0.3f);
+    // In the air, legs hang as in the clip.
+    steps.transform(left).position.y = steps.transform(right).position.y = -10.0f;
+    { Runtime g(steps, other); uneven = ankles(g); }
+    CHECK(std::abs(uneven[2] - flat[2]) < 0.01f && std::abs(uneven[0] - flat[0]) < 0.03f);
+}
+
 }  // namespace
 
 void testAnimation() {
@@ -342,4 +586,7 @@ void testAnimation() {
     testLayersAndSources();
     testIkAndBones();
     testFiles();
+    testClipFiles();
+    testRootMotion();
+    testMannequin();
 }

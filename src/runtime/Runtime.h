@@ -1,6 +1,7 @@
 #pragma once
 
 #include "animation/Animation.h"
+#include "audio/GameAudio.h"
 #include "game/Game.h"
 #include "physics/PhysicsWorld.h"
 #include "scene/CameraDirector.h"
@@ -12,7 +13,8 @@
 // nor a window. Restoring the scene afterwards is up to the caller.
 class Runtime {
 public:
-    Runtime(Scene& scene, Camera& camera);
+    // Without an output, nothing is heard, but the sounds take the same course.
+    Runtime(Scene& scene, Camera& camera, AudioOutput* output = nullptr);
     ~Runtime();
 
     Runtime(const Runtime&) = delete;
@@ -23,8 +25,12 @@ public:
     void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove = {});
 
     oryn::Game&           game() { return game_; }
+    GameAudio&            audio() { return audio_; }
+    const GameAudio&      audio() const { return audio_; }
     CameraDirector&       cameras() { return director_; }
     const CameraDirector& cameras() const { return director_; }
+    // Moves the view without advancing the game, after the user turned it.
+    void                  updateView(float deltaSeconds = 0.0f);
     // Whether the mouse turns the view.
     bool                  mouseLook() const { return CameraDirector::mouseLook(scene_, director_.active()); }
 
@@ -59,12 +65,14 @@ private:
     void emit(oryn::Event event);
     void deliver();
     void animate(float deltaSeconds);
+    void updateAudio(float deltaSeconds);
 
     Scene&                             scene_;
     Camera&                            camera_;
     PhysicsWorld                       physics_;
     CameraDirector                     director_;
     Input                              input_;
+    GameAudio                          audio_;
     oryn::Game                         game_;
     double                             time_  = 0.0;
     float                              delta_ = 0.0f;

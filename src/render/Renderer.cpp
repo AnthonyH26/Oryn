@@ -762,22 +762,29 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const glm::mat4 toCamera = camera.view();
     const glm::mat4 axes     = glm::transpose(toCamera);
 
+    // The sun has a shadow map of its own, with more detail than those of the other lights.
+    const entt::entity sun      = scene.sun();
+    const Light*       sunLight = sun != entt::null ? scene.find<Light>(sun) : nullptr;
+    if (sunLight && sunLight->intensity <= 0.0f) sunLight = nullptr;
+    world_.update(scene);
+    const glm::vec3 toSun      = sunLight ? -world_[sun].forward() : glm::vec3(0.0f, 1.0f, 0.0f);
+    const bool      sunShadows = sunLight && sunLight->shadows;
+
     float    sunTexel = 0.0f;
     FrameUBO ubo{};
     ubo.viewProj      = proj * toCamera;
-    ubo.lightViewProj = sunViewProj(env.directionToSun(), camera, kShadowMapSize, sunTexel);
+    ubo.lightViewProj = sunViewProj(toSun, camera, kShadowMapSize, sunTexel);
     ubo.cameraPos     = glm::vec4(eye, 1.0f);
     ubo.cameraRight   = glm::vec4(glm::vec3(axes[0]), 0.0f);
     ubo.cameraUp      = glm::vec4(glm::vec3(axes[1]), 0.0f);
     ubo.cameraForward = glm::vec4(-glm::vec3(axes[2]), 0.0f);
-    ubo.toSun         = glm::vec4(env.directionToSun(), env.shadows ? 1.0f : 0.0f);
-    ubo.sunColor      = glm::vec4(toLinear(env.sunColor) * env.sunIntensity, 0.0f);
+    ubo.toSun         = glm::vec4(toSun, sunShadows ? 1.0f : 0.0f);
+    ubo.sunColor      = sunLight ? glm::vec4(toLinear(sunLight->color) * sunLight->intensity, 0.0f) : glm::vec4(0.0f);
     ubo.fog           = glm::vec4(toLinear(env.fogColor), env.fog);
     ubo.lens          = {proj[0][0], proj[1][1], proj[2][0], proj[2][1]};
     const float lastSlice = std::max(camera.farPlane, 1.0f);
     ubo.clusters          = {float(ext.width), float(ext.height), std::min(std::max(camera.nearPlane, 0.5f), lastSlice * 0.5f), lastSlice};
     const Frustum view(ubo.viewProj);
-    world_.update(scene);
 
     // ---- Lights that reach into the picture; the most important ones if there are too many ----
     struct LightJob {
@@ -791,7 +798,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     std::vector<LightJob> lights;
     for (const auto [e, light] : scene.registry().view<const Light>().each()) {
         const WorldTransform& transform = world_[e];
-        if (light.intensity <= 0.0f) continue;
+        if (light.intensity <= 0.0f || e == sun) continue;
         const bool  directional = light.type == Light::Type::Directional;
         const float range       = std::max(light.range, 0.01f);
         glm::vec4   bounds(transform.position, range);
@@ -867,7 +874,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         std::vector<int>     layers;  // -1: the sun
     };
     std::vector<Reach> reaches;
-    if (env.shadows) reaches.push_back({false, {}, Frustum(ubo.lightViewProj), kNobody, {-1}});
+    if (sunShadows) reaches.push_back({false, {}, Frustum(ubo.lightViewProj), entt::to_integral(sun), {-1}});
 
     reserve(frame, frame.lights, 5, std::max<size_t>(lights.size(), 1) * sizeof(GpuLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     for (size_t n = 0; n < lights.size(); ++n) {
@@ -906,7 +913,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         }
         std::memcpy(frame.lights.mapped + n * sizeof(GpuLight), &out, sizeof(out));
     }
-    ubo.params = glm::vec4(env.ambient, static_cast<float>(lights.size()), sunTexel, env.exposure);
+    ubo.params = glm::vec4(scene.skyLight(), static_cast<float>(lights.size()), sunTexel, env.exposure);
     ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), 0, 0, 0);
     std::memcpy(frame.uniforms.mapped, &ubo, sizeof(ubo));
 
@@ -1133,7 +1140,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
 
     frame.stats.objects     = p.culled + static_cast<uint32_t>(blendedMax);
-    frame.stats.lights      = static_cast<uint32_t>(lights.size());
+    frame.stats.lights      = static_cast<uint32_t>(lights.size()) + (sunLight ? 1 : 0);
     frame.stats.shadowMaps  = static_cast<uint32_t>(p.shadows.size());
     frame.stats.drawn       = static_cast<uint32_t>(p.blended.size());
     frame.stats.drawCalls   = static_cast<uint32_t>(p.blended.size() + p.grid.size() + p.outline.size());

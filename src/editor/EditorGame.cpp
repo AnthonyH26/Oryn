@@ -24,7 +24,7 @@ void Editor::drawInput() {
     }
     std::vector<InputAction>& actions = scene_.environment.input.actions;
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("Belongs to the scene. Move, Look and Jump control players and cameras; other actions are for the game's own code.");
+    ImGui::TextDisabled("Belongs to the scene. Move, Look, Jump, Sprint, Crouch and Walk control players and cameras; other actions are for the game's own code.");
     ImGui::PopTextWrapPos();
     ImGui::BeginDisabled(playing());
 
@@ -110,6 +110,18 @@ void Editor::drawInput() {
         newAction_.clear();
     }
     ImGui::EndDisabled();
+    // Scenes that were made before these actions existed.
+    std::vector<InputAction> missing;
+    std::string              names;
+    for (const InputAction& a : InputMap::defaults()) {
+        if (scene_.environment.input.find(a.name)) continue;
+        names += (names.empty() ? "" : ", ") + a.name;
+        missing.push_back(a);
+    }
+    if (!missing.empty()) {
+        if (ImGui::Button(("Add " + names).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0))) actions.insert(actions.end(), missing.begin(), missing.end());
+        ImGui::SetItemTooltip("Actions for players and cameras that this scene does not have, with their usual keys");
+    }
     if (ui::iconButton("##defaults", ui::Icon::Reset, "Back to the defaults", ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
         scene_.environment.input = {};
         listening_               = -1;
@@ -146,6 +158,8 @@ void Editor::drawEvents() {
                     case T::TriggerExit: text = b + " leaves the area of " + a; break;
                     case T::Created: text = a + " was created"; break;
                     case T::Animation: text = a + ": " + e.text; break;
+                    case T::SoundStart: text = (e.entity ? a + " plays " : "Plays ") + e.text; break;
+                    case T::SoundEnd: text = e.text + " has ended"; break;
                     case T::Destroyed: text = a + " was destroyed"; break;
                     default: text = e.text;
                 }

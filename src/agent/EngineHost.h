@@ -57,6 +57,8 @@ public:
     virtual entt::entity viewedCamera() const = 0;
     virtual void         viewCamera(entt::entity camera, float blendSeconds) = 0;
 
+    virtual std::string playerModel() const { return ""; }  // file of the character for new players; empty if there is none
+    virtual std::string soundOutput() const { return "none"; }  // what the user hears the game with
     virtual glm::vec3 freeSpot(float radius) const = 0;  // unoccupied ground near the camera's focus
     virtual void      capture(bool fullWindow, CaptureCallback done) = 0;  // calls back within a few frames
     virtual PerformanceStats performance() const = 0;

@@ -13,13 +13,22 @@
 #include <unordered_map>
 #include <vector>
 
+// Volumes of the scene. Each AudioSource belongs to a group.
+struct AudioGroup {
+    std::string name;
+    float       volume = 1.0f;
+
+    bool operator==(const AudioGroup&) const = default;
+};
+struct AudioSettings {
+    float                   volume = 1.0f;  // of everything
+    std::vector<AudioGroup> groups{{"Music"}, {"Effects"}, {"Speech"}};
+
+    bool operator==(const AudioSettings&) const = default;
+};
+
 struct Environment {
-    float     sunAzimuth   = 52.0f;  // degrees
-    float     sunElevation = 60.0f;
-    glm::vec3 sunColor{1.0f, 0.985f, 0.965f};
-    float     sunIntensity = 1.0f;
-    float     ambient      = 1.0f;
-    bool      shadows      = true;
+    float     ambient = 1.0f;  // light of the sky; only while the scene has a sun, see Scene::sun()
     glm::vec3 background{0.105f, 0.11f, 0.125f};
 
     float gravity         = 9.81f;
@@ -29,12 +38,13 @@ struct Environment {
     float     fog      = 0.0f;  // density per metre; 0 = none
     glm::vec3 fogColor{0.105f, 0.11f, 0.125f};  // sRGB
 
-    InputMap input;
+    InputMap      input;
+    AudioSettings audio;
 
     bool operator==(const Environment&) const = default;
-
-    glm::vec3 directionToSun() const;
 };
+
+EntityData sunData();  // what Scene::addSun() adds
 
 // Everything that is saved, undone and restored after play mode, as a plain value.
 struct SceneState {
@@ -93,14 +103,21 @@ public:
     entt::entity add(EntityData data) { return append(std::move(data)); }  // the parent, if any, must be the last branch
     entt::entity add(PrimitiveType type, const glm::vec3& position);
     entt::entity addLight(const glm::vec3& position, Light::Type type = Light::Type::Point);  // pointing down
+    entt::entity addSun();  // a directional light like the midday sun
     entt::entity addCamera(GameCamera::Mode mode, const Transform& transform);
+    entt::entity addSound(const std::string& path, int soundId, const glm::vec3& position);  // named after the file, if any
     entt::entity addPlayer(const glm::vec3& position);
-    entt::entity addModel(int modelId, const glm::vec3& position);
+    entt::entity addModel(int modelId, const glm::vec3& position, const std::string& name = "");  // called like the file by default
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
     // Both include everything beneath the entity, and do nothing for null.
     entt::entity duplicate(entt::entity e);
     void         remove(entt::entity e);
     void         clear();
+    void         startNew();  // clear() and a sun, as nothing can be seen without light
+
+    // The oldest directional light, or null. It has the sharpest shadows, and the sky only shines together with it.
+    entt::entity sun() const;
+    float        skyLight() const { return sun() == entt::null ? 0.0f : environment.ambient; }
 
     EntityData data(entt::entity e) const;
     void       setData(entt::entity e, const EntityData& data);  // keeps the id and the parent

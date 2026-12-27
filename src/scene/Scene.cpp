@@ -1,5 +1,6 @@
 #include "scene/Scene.h"
 
+#include "assets/Files.h"
 #include "render/MeshLibrary.h"
 
 #include <algorithm>
@@ -17,11 +18,6 @@ const glm::vec3 kPalette[] = {
 };
 
 }  // namespace
-
-glm::vec3 Environment::directionToSun() const {
-    const float a = glm::radians(sunAzimuth), e = glm::radians(sunElevation);
-    return {std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a)};
-}
 
 entt::entity Scene::findById(EntityId id) const {
     const auto it = byId_.find(id);
@@ -176,7 +172,34 @@ entt::entity Scene::add(PrimitiveType type, const glm::vec3& position) {
     return append(std::move(d));
 }
 
+EntityData sunData() {
+    EntityData d;
+    d.name               = "Sun";
+    d.transform.position = {0.0f, 6.0f, 0.0f};  // makes no difference to the light
+    d.transform.rotation = Light::sunRotation(52.0f, 60.0f);
+    Light& light         = d.get<Light>().emplace();
+    light.type           = Light::Type::Directional;
+    light.color          = {1.0f, 0.985f, 0.965f};
+    light.intensity      = 1.0f;
+    return d;
+}
+
+entt::entity Scene::addSun() {
+    EntityData d = sunData();
+    if (std::any_of(order_.begin(), order_.end(), [&](entt::entity e) { return name(e) == d.name; })) d.name = uniqueName(d.name);
+    return append(std::move(d));
+}
+
+entt::entity Scene::sun() const {
+    entt::entity found = entt::null;
+    for (const auto [e, light] : registry_.view<const Light>().each()) {
+        if (light.type == Light::Type::Directional && (found == entt::null || id(e) < id(found))) found = e;
+    }
+    return found;
+}
+
 entt::entity Scene::addLight(const glm::vec3& position, Light::Type type) {
+    if (type == Light::Type::Directional && sun() == entt::null) return addSun();
     static const char* const kNames[] = {"Light", "Spot Light", "Directional Light"};
     EntityData               d;
     d.name               = uniqueName(kNames[static_cast<int>(type)]);
@@ -188,6 +211,18 @@ entt::entity Scene::addLight(const glm::vec3& position, Light::Type type) {
         d.transform.rotation = {-50.0f, 30.0f, 0.0f};
         light.intensity      = 0.5f;
     }
+    return append(std::move(d));
+}
+
+entt::entity Scene::addSound(const std::string& path, int soundId, const glm::vec3& position) {
+    EntityData  d;
+    std::string base     = files::fileName(path);
+    base                 = base.substr(0, base.rfind('.'));
+    d.name               = uniqueName(base.empty() ? "Sound" : base);
+    d.transform.position = position;
+    AudioSource& source  = d.get<AudioSource>().emplace();
+    source.path          = path;
+    source.soundId       = soundId;
     return append(std::move(d));
 }
 
@@ -211,10 +246,10 @@ entt::entity Scene::addPlayer(const glm::vec3& position) {
     return append(std::move(d));
 }
 
-entt::entity Scene::addModel(int modelId, const glm::vec3& position) {
+entt::entity Scene::addModel(int modelId, const glm::vec3& position, const std::string& name) {
     const MeshLibrary::Asset& asset = MeshLibrary::get(modelId);
     EntityData                d;
-    d.name                  = uniqueName(MeshLibrary::toUtf8(MeshLibrary::toPath(asset.path).stem()));
+    d.name                  = uniqueName(name.empty() ? MeshLibrary::toUtf8(MeshLibrary::toPath(asset.path).stem()) : name);
     d.get<MeshRenderer>()   = MeshRenderer{PrimitiveType::Cube, asset.path, modelId};
     d.get<Surface>()        = defaultSurface(&*d.get<MeshRenderer>());
     d.get<RigidBody>().emplace();
@@ -285,6 +320,12 @@ void Scene::remove(entt::entity e) {
 void Scene::clear() {
     setState({}, 0);
     colorIndex_ = 0;
+}
+
+void Scene::startNew() {
+    clear();
+    addSun();
+    selected = entt::null;
 }
 
 EntityData Scene::data(entt::entity e) const {

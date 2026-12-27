@@ -31,14 +31,28 @@ struct Asset {
 int          load(const std::string& path, std::string& error);
 // Imports several files at once on all cores, so that load() then finds them. Files that fail are left to load().
 void         preload(const std::vector<std::string>& paths);
-// Frees all models except those with these ids, and all textures except theirs and `textures`. Only when nothing, such
+// Frees all models except those with these ids, all textures except theirs and `textures`, and all other clip files. Only when nothing, such
 // as an undo step, can bring back others.
-void         releaseUnused(const std::set<int>& models, std::set<int> textures);
+void         releaseUnused(const std::set<int>& models, std::set<int> textures, const std::set<std::string>& clipFiles = {});
 const Asset& get(int id);
 int          count();
 // Imports the models again that use one of these files. Returns the names of those that were updated. If a file
 // cannot be read, the old model stays and `error` is set.
 std::vector<std::string> reload(const std::vector<std::string>& changedFiles, std::string& error);
+
+// The rig of a model together with the clips of other files, adapted to its skeleton. A clip is called like its file, or if
+// that has several, like the file and the clip: "moves/Walk".
+struct ClipSet {
+    Rig                      rig;
+    int                      version = 0;  // increases when the clips have changed
+    std::vector<std::string> notes;        // files that cannot be used, or only in part
+};
+// Files are read at the first use. The result stays where it is until releaseUnused(). Null if the model cannot move.
+const ClipSet* withClips(int modelId, const std::vector<std::string>& clipFiles);
+// Reads a file with animations if necessary. False with `error` set if it has none.
+bool           loadClips(const std::string& path, std::string& error);
+void           preloadClips(const std::vector<std::string>& paths);  // on all cores
+uint64_t       generation();  // changes when any model or clip file is read again or freed
 
 using files::toPath;
 using files::toUtf8;

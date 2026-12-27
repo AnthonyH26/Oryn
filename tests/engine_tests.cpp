@@ -30,6 +30,7 @@ int failures = 0;
 
 void testGame();  // game_tests.cpp
 void testAnimation();
+void benchAnimation();  // animation_bench.cpp
 void testTools();  // agent_tests.cpp
 void testMcp();
 void testGltf();
@@ -552,8 +553,38 @@ void testIo() {
     }
     writeText(dir / "gone.scene", "{\"entities\":[{\"name\":\"A\",\"model\":\"nope.obj\"}]}");
     CHECK(loadScene(MeshLibrary::toUtf8(dir / "gone.scene"), loaded, loadedCamera, message));
-    CHECK(!message.empty() && loaded.entities.size() == 1 && loaded.entities[0].get<MeshRenderer>()->modelId == -1);
+    CHECK(!message.empty() && loaded.entities.size() == 2 && loaded.entities[1].get<MeshRenderer>()->modelId == -1);
     CHECK(!saveScene(MeshLibrary::toUtf8(dir / "no/such/dir/x.scene"), scene.state(), camera, message));
+
+    // Before version 6, the sun was a part of the environment.
+    writeText(dir / "v5.scene", R"({"version": 5, "environment": {"sunAzimuth": 120, "sunElevation": 35, "sunColor": [1, 0.5, 0.2], "sunIntensity": 0.4, "ambient": 0.3, "shadows": false},
+        "entities": [{"id": 1, "name": "Second", "light": {"type": "directional", "intensity": 2}}]})");
+    CHECK(loadScene(MeshLibrary::toUtf8(dir / "v5.scene"), loaded, loadedCamera, message) && message.empty() && loaded.entities.size() == 2);
+    {
+        Scene old;
+        old.load(loaded);
+        const std::string  again = MeshLibrary::toUtf8(dir / "again.scene");
+        const entt::entity sun   = old.sun();
+        CHECK(sun != entt::null && old.name(sun) == "Sun" && old.skyLight() == 0.3f);
+        const Light& light = *old.find<Light>(sun);
+        CHECK(light.intensity == 0.4f && light.color == glm::vec3(1, 0.5f, 0.2f) && !light.shadows);
+        const float     a = glm::radians(120.0f), h = glm::radians(35.0f);  // the direction is that of the old formula
+        const glm::vec3 toSun(std::cos(h) * std::sin(a), std::sin(h), std::cos(h) * std::cos(a));
+        CHECK(glm::distance(-old.world(sun).forward(), toSun) < 1e-5f);
+
+        // Saving keeps it, and a scene that was saved without a light stays dark.
+        CHECK(saveScene(again, old.state(), camera, message) && loadScene(again, loaded, loadedCamera, message) && sameContent(loaded, old.state()));
+        while (old.sun() != entt::null) old.remove(old.sun());
+        CHECK(old.skyLight() == 0.0f);
+        CHECK(saveScene(again, old.state(), camera, message) && loadScene(again, loaded, loadedCamera, message) && loaded.entities.empty());
+
+        old.addLight({0, 3, 0});  // a lamp doesn't light up the sky
+        CHECK(old.sun() == entt::null && old.skyLight() == 0.0f);
+        const entt::entity first = old.addLight({0, 3, 0}, Light::Type::Directional), second = old.addLight({0, 3, 0}, Light::Type::Directional);
+        CHECK(old.sun() == first && old.name(first) == "Sun" && old.find<Light>(second)->intensity == 0.5f && old.skyLight() == 0.3f);
+        old.startNew();
+        CHECK(old.entities().size() == 1 && old.sun() == old.entities()[0] && old.selected == entt::null && old.skyLight() == 1.0f);
+    }
 
     // Files of version 1, where an entity was one flat list of properties.
     writeText(dir / "v1.scene", R"({"version": 1, "entities": [
@@ -562,8 +593,10 @@ void testIo() {
         {"name": "Lamp", "kind": "pointLight", "color": [0, 1, 0], "intensity": 7, "range": 3},
         {"name": "Hero", "shape": "Cylinder", "body": "none", "player": true, "mass": 70, "moveSpeed": 6},
         {"name": "Model", "model": "models/quad.obj", "importedMaterial": false}]})");
-    CHECK(loadScene(MeshLibrary::toUtf8(dir / "v1.scene"), loaded, loadedCamera, message) && message.empty() && loaded.entities.size() == 5);
-    if (loaded.entities.size() == 5) {
+    CHECK(loadScene(MeshLibrary::toUtf8(dir / "v1.scene"), loaded, loadedCamera, message) && message.empty() && loaded.entities.size() == 6);
+    if (loaded.entities.size() == 6) {
+        CHECK(loaded.entities[0].name == "Sun" && loaded.entities[0].get<Light>()->intensity == 1.0f);
+        loaded.entities.erase(loaded.entities.begin());
         const auto& e = loaded.entities;
         CHECK(e[0].get<MeshRenderer>()->shape == PrimitiveType::Sphere && e[0].transform.position.z == 3.0f && !e[0].get<PlayerController>());
         CHECK(e[0].get<Surface>()->color == glm::vec3(1, 0, 0) && e[0].get<Surface>()->roughness == 0.9f);
@@ -688,6 +721,11 @@ void testPhysics() {
 
 }  // namespace
 
+void testCharacter();   // character_tests.cpp
+void benchCharacters();
+void testAudio();  // audio_tests.cpp
+void benchAudio();
+
 int main(int argc, char** argv) {
     const std::string only = argc > 1 ? argv[1] : "";
 #ifdef _DEBUG
@@ -707,8 +745,13 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "obj") testObj();
         if (only.empty() || only == "io") testIo();
         if (only.empty() || only == "physics") testPhysics();
+        if (only.empty() || only == "character") testCharacter();
+        if (only == "benchCharacters") benchCharacters();
         if (only.empty() || only == "game") testGame();
         if (only.empty() || only == "animation") testAnimation();
+        if (only == "bench") benchAnimation();
+        if (only.empty() || only == "audio") testAudio();
+        if (only == "benchAudio") benchAudio();
         if (only.empty() || only == "tools") testTools();
         if (only.empty() || only == "mcp") testMcp();
         if (only.empty() || only == "gltf") testGltf();

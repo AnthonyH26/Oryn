@@ -48,7 +48,7 @@ struct InputAction {
 };
 const char* inputKindName(InputAction::Kind kind);
 
-// Part of the scene. "Move", "Look" and "Jump" control players and cameras; games add their own.
+// Part of the scene. "Move", "Look", "Jump", "Sprint", "Crouch" and "Walk" control players and cameras; games add their own.
 struct InputMap {
     std::vector<InputAction> actions = defaults();
 

@@ -19,6 +19,7 @@ json toJson(const glm::vec3& v);
 // and "player". File paths are relative to baseDir.
 json toJson(const EntityData& e, const std::filesystem::path& baseDir);
 json toJson(const Environment& env);
+json toJson(const AudioSettings& audio);
 
 void read(const json& j, const char* key, glm::vec3& out);
 void read(const json& j, const char* key, float& out, float min, float max);
@@ -26,6 +27,7 @@ void read(const json& j, const char* key, float& out, float min, float max);
 // Sets `warning` if a model or texture cannot be loaded.
 void read(const json& j, EntityData& e, const std::filesystem::path& baseDir, std::string& warning);
 void read(const json& j, Environment& env);  // without the input
+void read(const json& j, AudioSettings& audio);  // adds or changes the given groups; null removes one
 
 // [{"name", "kind", "bindings": [{"source", "direction"}]}]. Reading replaces all actions.
 json toJson(const InputMap& input);

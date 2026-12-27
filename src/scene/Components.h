@@ -98,8 +98,11 @@ struct Surface {
 // What a mesh looks like without a Surface, and what a new one starts with: the materials of the model if it has any.
 Surface defaultSurface(const MeshRenderer* mesh);
 
-// Spot and directional lights shine along Transform::forward(). The sun is part of the Environment.
+// Spot and directional lights shine along Transform::forward(). The sun is one of the latter, see Scene::sun().
 struct Light {
+    // Transform::rotation of a sun in this compass direction and height above the horizon, in degrees.
+    static glm::vec3 sunRotation(float azimuth, float height) { return {-height, azimuth, 0.0f}; }
+
     enum class Type : int { Point, Spot, Directional, Count };
 
     Type      type = Type::Point;
@@ -126,10 +129,23 @@ struct RigidBody {
     bool operator==(const RigidBody&) const = default;
 };
 
-// Driven by WASD + Space while playing, as an upright dynamic body. Mass comes from the RigidBody, if any.
+// Driven by the actions Move, Jump, Sprint, Crouch and Walk while playing. Stays upright, climbs stairs and slopes, and is
+// moved by src/physics/Character.*. Its mass comes from the RigidBody, if any.
 struct PlayerController {
-    float moveSpeed  = 5.0f;
-    float jumpHeight = 1.2f;
+    float moveSpeed    = 5.0f;  // m/s, with none of the other keys
+    float sprintSpeed  = 8.0f;
+    float walkSpeed    = 1.5f;
+    float crouchSpeed  = 2.0f;
+    float acceleration = 40.0f;  // m/s², to start, stop and change direction
+    float airControl   = 0.3f;   // part of the acceleration that is left in the air
+    float jumpHeight   = 1.2f;
+    float jumpBuffer   = 0.12f;  // seconds before landing in which pressing jump still counts
+    float coyoteTime   = 0.1f;   // seconds after walking over an edge in which it can still jump
+    float crouchHeight = 0.65f;  // part of its height that is left
+    float stepHeight   = 0.35f;  // of stairs that it walks up
+    float maxSlope     = 50.0f;  // degrees; it slides down what is steeper
+    float pushForce    = 300.0f; // N, against other bodies
+    float turnSpeed    = 0.0f;   // degrees per second, to look (+Z, as in glTF) where it walks; 0 = does not turn
 
     bool operator==(const PlayerController&) const = default;
 };
@@ -145,6 +161,11 @@ struct GameCamera {
     float     fov       = 60.0f;     // vertical, in degrees
     float     nearPlane = 0.05f;
     float     farPlane  = 500.0f;
+
+    // First and third person.
+    float sensitivity = 1.0f;
+    bool  invertX = false, invertY = false;
+    bool  avoidWalls = true;  // ThirdPerson: comes closer instead of looking through something that doesn't move
 
     bool  automatic = true;  // takes over by itself at startTime
     float startTime = 0.0f;  // seconds after the start of the game
@@ -165,7 +186,7 @@ struct AnimationParameter {
     std::string name;
     Kind        kind  = Kind::Number;
     float       value = 0.0f;  // at the start
-    // Where it comes from: "" = set by the game, "speed" (horizontal), "verticalSpeed", or "input:" and the name of an action.
+    // Where it comes from: "" = set by the game, "speed" (horizontal), "verticalSpeed", "grounded", "crouching", or "input:" and the name of an action.
     std::string source;
 
     bool operator==(const AnimationParameter&) const = default;
@@ -257,6 +278,8 @@ struct Animator {
     std::vector<AnimationMark>      marks;
     std::vector<AnimationIk>        ik;
     std::vector<MorphWeight>        morphs;  // replace what the clips say
+    std::vector<std::string>        clipFiles;  // absolute, UTF-8. Their clips can be used as well; see MeshLibrary::withClips
+    bool                            rootMotion = false;  // clips that lead somewhere move the entity, instead of only its picture
 
     // A single clip and nothing else, which files and the Inspector show in a short form.
     bool simple() const { return parameters.empty() && layers.size() == 1 && layers[0].simple(); }
@@ -271,6 +294,37 @@ struct BoneAttachment {
     bool operator==(const BoneAttachment&) const = default;
 };
 
+// ---- Sound -----------------------------------------------------------------------------------------------------------
+
+// Plays a sound while the game runs; see GameAudio.
+struct AudioSource {
+    // When it starts: with the game or the entity, when something hits the entity, when something enters its trigger area, with an
+    // event of its animation, or only by game code. The entity can also be the parent. Except in code, a sound that has not
+    // ended yet goes on beside the new one, unless it loops.
+    enum class Start : int { Game, Collision, Enter, Animation, Code, Count };
+
+    std::string path;          // absolute, UTF-8
+    int         soundId = -1;  // of the SoundLibrary
+    Start       start   = Start::Game;
+    std::string event;         // Animation only: its name; "" = any
+    float       volume  = 1.0f;
+    float       pitch   = 1.0f;  // also the speed
+    bool        loop    = false;
+    std::string group   = "Effects";  // of AudioSettings
+    bool        spatial = true;   // comes from where the entity is; otherwise it is heard everywhere, such as music
+    float       fullDistance = 2.0f;   // up to here it has its full volume, in metres
+    float       range        = 30.0f;  // from here on it cannot be heard
+
+    bool operator==(const AudioSource&) const = default;
+};
+
+// Sounds are heard from here, instead of from the camera.
+struct AudioListener {
+    static constexpr size_t page_size = 1024;  // makes EnTT store it like the others, although it is empty
+
+    bool operator==(const AudioListener&) const = default;
+};
+
 template <typename... C>
 struct ComponentList {
     using Optionals = std::tuple<std::optional<C>...>;
@@ -281,7 +335,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener>;
 
 // Identifies an entity for as long as the program runs: survives undo, redo and play mode, and is never reused.
 using EntityId = uint32_t;

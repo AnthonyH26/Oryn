@@ -21,7 +21,8 @@ int main(int argc, char** argv) {
         Scene scene;
         Camera camera;
 
-        // Starter scene: the original wrap-around gradient cube, on a floor just below the grid lines.
+        // Starter scene: a sun and the original wrap-around gradient cube, on a floor just below the grid lines.
+        scene.startNew();
         const entt::entity cube = scene.add(PrimitiveType::Cube, {0.0f, 0.5f, 0.0f});
         scene.name(cube) = "Gradient Cube";
         scene.find<Surface>(cube)->gradient = true;

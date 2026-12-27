@@ -12,6 +12,7 @@ void Editor::enableMcp(int port) { plugins_->enableMcp(port); }
 void Editor::updateInBackground() {
     updateAssets();
     plugins_->update();
+    updateSound();
 }
 
 void Editor::commitEdit() {
@@ -35,7 +36,7 @@ bool Editor::redoEdit() {
 void Editor::newScene() {
     stopPlaying();
     viewCamera(entt::null, 0.0f);
-    scene_.clear();
+    scene_.startNew();
     camera_.reset();
     sceneReplaced("");
 }
@@ -67,6 +68,7 @@ void Editor::play() {
 void Editor::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
     startPlaying();
     paused_ = true;
+    runtime_->audio().setRunning(false);
     runtime_->step(seconds, actions, worldMove);
 }
 

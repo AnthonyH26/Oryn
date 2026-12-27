@@ -1,6 +1,7 @@
 #include "physics/PhysicsWorld.h"
 
 #include "core/Jobs.h"
+#include "physics/Character.h"
 #include "render/MeshLibrary.h"
 #include "scene/Scene.h"
 
@@ -17,7 +18,10 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
@@ -27,6 +31,7 @@
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -135,6 +140,21 @@ JPH::Ref<JPH::Shape> makeShape(const MeshRenderer* mesh, const glm::vec3& scale,
     return box(half);  // degenerate geometry
 }
 
+// Whether a model is a character that is taller than deep. Its arms may be stretched out in the default pose.
+bool isFigure(const MeshRenderer* mesh, const glm::vec3& scale) {
+    if (!mesh || mesh->modelId < 0) return false;
+    const MeshLibrary::Asset& asset = MeshLibrary::get(mesh->modelId);
+    const glm::vec3           half  = asset.halfExtents * scale;
+    return !asset.rig.joints.empty() && half.y > 1.5f * std::min(half.x, half.z);
+}
+
+// Upright, and as high as the model.
+JPH::Ref<JPH::Shape> capsule(const MeshRenderer& mesh, const glm::vec3& scale) {
+    const glm::vec3 half   = MeshLibrary::get(mesh.modelId).halfExtents * glm::max(scale, glm::vec3(0.01f));
+    const float     radius = std::clamp(std::min(half.x, half.z), 0.15f * half.y, 0.4f * half.y);
+    return new JPH::CapsuleShape(half.y - radius, radius);
+}
+
 struct Pose {
     glm::vec3 position{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
@@ -179,6 +199,10 @@ public:
         s.removed.push_back({pair.GetBody1ID().GetIndexAndSequenceNumber(), pair.GetBody2ID().GetIndexAndSequenceNumber()});
     }
 
+    // By characters, which find out themselves what they touch.
+    void add(const Added& a) { shards_[0].added.push_back(a); }
+    void remove(const Removed& r) { shards_[0].removed.push_back(r); }
+
     void take(std::vector<Added>& added, std::vector<Removed>& removed) {
         added.clear();
         removed.clear();
@@ -215,10 +239,11 @@ private:
     JPH::BodyID ignored_;
 };
 
-using ShapeKey = std::tuple<int, int, bool, float, float, float>;  // model, primitive, moving, scale
+enum class ShapeKind { Surface, Solid, Figure };
+using ShapeKey = std::tuple<int, int, ShapeKind, float, float, float>;  // model, primitive, scale
 
-ShapeKey keyOf(const MeshRenderer* mesh, const glm::vec3& scale, bool moving) {
-    return {mesh ? mesh->modelId : -1, mesh ? static_cast<int>(mesh->shape) : -1, moving, scale.x, scale.y, scale.z};
+ShapeKey keyOf(const MeshRenderer* mesh, const glm::vec3& scale, ShapeKind kind) {
+    return {mesh ? mesh->modelId : -1, mesh ? static_cast<int>(mesh->shape) : -1, kind, scale.x, scale.y, scale.z};
 }
 
 glm::vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
@@ -243,8 +268,15 @@ struct PhysicsWorld::Impl {
         entt::entity entity = entt::null;  // null: removed, to be cleared away before the next step
         JPH::BodyID  id;
         Pose         previous, current;
-        bool         player = false;
-        bool         moved  = false;  // since the transform was last written
+        bool         moved = false;  // since the transform was last written
+        glm::vec3    written{0.0f};  // position in the world, then
+
+        std::unique_ptr<Character> character;  // of players; the body only follows it
+
+        // Root motion that is still to be done.
+        glm::vec3 by{0.0f};
+        float     turn   = 0.0f;
+        bool      pushed = false, wasPushed = false;
 
         bool           child = false, carried = false;  // has a parent; which moves
         WorldTransform parent;                          // unless carried
@@ -257,6 +289,7 @@ struct PhysicsWorld::Impl {
         Pose      previous, current;
         JPH::Vec3 velocity, angular;
         bool      pose = false;  // still valid
+        std::optional<Character::State> character;
     };
     // Everything that has to be replaced when the scene outgrows it.
     struct System {
@@ -330,14 +363,49 @@ struct PhysicsWorld::Impl {
         owners[interface().CreateAndAddBody(ground, JPH::EActivation::DontActivate).GetIndexAndSequenceNumber()] = 0;
     }
 
-    void drivePlayer(const PlayerController& p, const Body& b, const glm::vec3& move) {
-        const JPH::Vec3 velocity = interface().GetLinearVelocity(b.id);
-        JPH::Vec3       wanted(move.x * p.moveSpeed, velocity.GetY(), move.z * p.moveSpeed);
-        if (jumpQueued && gravity > 0.0f && onGround(b)) wanted.SetY(std::sqrt(2.0f * gravity * p.jumpHeight));
-        interface().SetLinearVelocity(b.id, wanted);
+    // One after the other, as they get in each other's way; the result must not depend on which one is faster.
+    void drivePlayer(const PlayerController& p, Body& b, const CharacterInput& input, int steps) {
+        std::optional<glm::vec3> by;
+        float                    turn = 0.0f;
+        if (b.pushed) std::tie(by, turn) = share(b, steps);
+        Character& c = *b.character;
+        c.step(p, input, by, turn, gravity, kStep, *system->tempAllocator);
+        const uint32_t id = b.id.GetIndexAndSequenceNumber();
+        for (const Character::Touch& t : c.began()) recorder.add({id, t.body.GetIndexAndSequenceNumber(), t.point, t.normal, t.speed});
+        for (const JPH::BodyID other : c.ended()) recorder.remove({id, other.GetIndexAndSequenceNumber()});
     }
 
-    bool onGround(const Body& b) {
+    // The root motion of one step, if `steps` are left in this frame.
+    static std::pair<glm::vec3, float> share(Body& b, int steps) {
+        const float     part = 1.0f / static_cast<float>(std::max(steps, 1)), turn = b.turn * part;
+        const glm::vec3 by   = b.by * part;
+        b.by -= by;
+        b.turn -= turn;
+        if (steps <= 1) b.by = glm::vec3(0.0f), b.turn = 0.0f, b.pushed = false;
+        return {by, turn};
+    }
+
+    void rotate(const Body& b, float angle) {
+        if (std::abs(angle) > 1e-6f) interface().SetRotation(b.id, (JPH::Quat::sRotation(JPH::Vec3::sAxisY(), angle) * interface().GetRotation(b.id)).Normalized(), JPH::EActivation::Activate);
+    }
+
+    // Part of the root motion, if `steps` are left in this frame. False if there is none.
+    bool drivePushed(Body& b, int steps) {
+        if (!b.pushed) {
+            // Clips end at their own speed; without this, the body would slide on.
+            if (b.wasPushed) interface().SetLinearVelocity(b.id, JPH::Vec3(0, interface().GetLinearVelocity(b.id).GetY(), 0));
+            b.wasPushed = false;
+            return false;
+        }
+        const auto [by, turn] = share(b, steps);
+        interface().SetLinearAndAngularVelocity(b.id, JPH::Vec3(by.x / kStep, interface().GetLinearVelocity(b.id).GetY(), by.z / kStep), JPH::Vec3::sZero());
+        rotate(b, turn);
+        b.wasPushed = true;
+        return true;
+    }
+
+    bool onGround(const Body& b) const {
+        if (b.character) return b.character->state().grounded;
         JPH::RVec3 center;
         float      halfHeight = 0.0f;
         {
@@ -352,6 +420,16 @@ struct PhysicsWorld::Impl {
         return system->physics.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, SolidFilter(b.id));
     }
 
+    // Of a player, or null.
+    Character* characterOf(const Scene& scene, entt::entity e) const {
+        const auto it = bodies.find(moverOf(scene, e));
+        return it == bodies.end() || it->second.moving == SIZE_MAX ? nullptr : moving[it->second.moving].character.get();
+    }
+
+    Pose poseOf(const Body& b) {
+        if (b.character) return {b.character->shownPosition(), b.character->rotation()};
+        return poseOf(b.id);
+    }
     Pose poseOf(JPH::BodyID id) {
         JPH::RVec3 p;
         JPH::Quat  q;
@@ -384,7 +462,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
     struct ShapeJob {
         const MeshRenderer*   mesh;
         glm::vec3             scale;
-        bool                  moving;
+        ShapeKind             kind;
         JPH::Ref<JPH::Shape>* out;
     };
     if (shapes.size() > 8192) std::erase_if(shapes, [](const auto& s) { return s.second->GetRefCount() == 1; });  // no longer used
@@ -398,18 +476,23 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const entt::entity   mover   = trigger ? entt::entity{entt::null} : moverOf(scene, e);
         const bool           solid   = trigger || mover != entt::null;  // not just a surface
         const WorldTransform world   = scene.world(e);
-        const auto [it, isNew]       = shapes.try_emplace(keyOf(mesh, world.scale, solid));
-        if (isNew) missing.push_back({mesh, world.scale, solid, &it->second});
+        const ShapeKind      kind    = !solid ? ShapeKind::Surface : scene.has<PlayerController>(e) && isFigure(mesh, world.scale) ? ShapeKind::Figure : ShapeKind::Solid;
+        const auto [it, isNew]       = shapes.try_emplace(keyOf(mesh, world.scale, kind));
+        if (isNew) missing.push_back({mesh, world.scale, kind, &it->second});
         if (mover != entt::null && mover != e) parts[mover].push_back(items.size());
         items.push_back({e, mover, trigger, world, &it->second});
     }
     // Collision shapes take a while to make, so each different one is made once, on all cores.
     ::jobs::parallelFor(missing.size(), 1, [&](size_t begin, size_t end) {
-        for (size_t i = begin; i < end; ++i) *missing[i].out = makeShape(missing[i].mesh, missing[i].scale, missing[i].moving);
+        for (size_t i = begin; i < end; ++i) {
+            const ShapeJob& job = missing[i];
+            *job.out            = job.kind == ShapeKind::Figure ? capsule(*job.mesh, job.scale) : makeShape(job.mesh, job.scale, job.kind == ShapeKind::Solid);
+        }
     });
 
     JPH::BodyInterface&      interface = this->interface();
     std::vector<JPH::BodyID> made[2];  // static, moving
+    std::vector<size_t>      characters;
     for (const Item& item : items) {
         const entt::entity e = item.entity;
         if (item.mover != entt::null && item.mover != e) continue;  // part of another body
@@ -424,26 +507,58 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
             previous = before->second.previous;
         }
 
-        JPH::Ref<JPH::Shape> shape = *item.shape;
-        float                mass  = body.mass;
+        JPH::Ref<JPH::Shape>         shape = *item.shape;
+        float                        mass  = body.mass;
+        std::vector<Character::Part> worn;
         if (const auto attached = parts.find(e); attached != parts.end()) {
             const WorldTransform             frame(item.world.position, item.world.rotation, glm::vec3(1.0f));
             JPH::StaticCompoundShapeSettings compound;
             compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), shape);
             for (const size_t i : attached->second) {
                 const WorldTransform at = frame.toLocal(items[i].world);
+                if (player) worn.push_back({toJolt(at.position), toJolt(at.rotation), *items[i].shape});
                 compound.AddShape(toJolt(at.position), toJolt(at.rotation), *items[i].shape);
                 const RigidBody* part = scene.find<RigidBody>(items[i].entity);
                 if (part->type == RigidBody::Type::Dynamic) mass += part->mass;
             }
-            if (auto result = compound.Create(); result.IsValid()) shape = result.Get();
+            if (player) {}  // puts them together itself
+            else if (auto result = compound.Create(); result.IsValid()) shape = result.Get();
+        }
+
+        const entt::entity parent  = scene.parent(e);
+        const bool         follows = parent != entt::null && moverOf(scene, parent) != entt::null;
+        auto               add     = [&](JPH::BodyID id) -> Body& {
+            bodies[e]    = {id, moving.size()};
+            Body& b      = moving.emplace_back();
+            b.entity     = e;
+            b.id         = id;
+            b.previous   = previous;
+            b.current    = pose;
+            b.written    = item.world.position;
+            b.moved      = before != kept.end();
+            b.child      = parent != entt::null;
+            b.carried    = follows;
+            if (b.child) b.parent = scene.frame(e);
+            carriedChanged |= follows;
+            return b;
+        };
+        if (player) {
+            const Character::State state = before != kept.end() && before->second.character ? *before->second.character : Character::State{};
+            auto character = std::make_unique<Character>(system->physics, kMovingLayer, kTriggerLayer, Character::Shape{shape, std::move(worn)}, mass,
+                                                         pose.position - glm::vec3(0.0f, state.step, 0.0f), pose.rotation, state);
+            const JPH::BodyID id = character->id();
+            if (id.IsInvalid()) continue;
+            owners[id.GetIndexAndSequenceNumber()] = scene.id(e);
+            characters.push_back(moving.size());
+            add(id).character = std::move(character);
+            continue;
         }
 
         JPH::BodyCreationSettings s(shape, toJoltPosition(pose.position), toJolt(pose.rotation),
                                     dynamic ? JPH::EMotionType::Dynamic : item.trigger ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
                                     dynamic ? kMovingLayer : item.trigger ? kTriggerLayer : kStaticLayer);
-        s.mFriction    = player ? 0.0f : body.friction;  // a player must not stick to walls
-        s.mRestitution = player ? 0.0f : body.bounciness;
+        s.mFriction    = body.friction;
+        s.mRestitution = body.bounciness;
         s.mIsSensor    = item.trigger;
         if (dynamic) {
             s.mOverrideMassProperties       = JPH::EOverrideMassProperties::CalculateInertia;
@@ -454,27 +569,14 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
                 s.mAngularVelocity = before->second.angular;
             }
         }
-        if (player) {
-            s.mAllowedDOFs   = JPH::EAllowedDOFs::TranslationX | JPH::EAllowedDOFs::TranslationY | JPH::EAllowedDOFs::TranslationZ;
-            s.mAllowSleeping = false;
-        }
         const JPH::Body* created = interface.CreateBody(s);
         if (!created) continue;
         const JPH::BodyID id = created->GetID();
         made[dynamic || item.trigger].push_back(id);
         owners[id.GetIndexAndSequenceNumber()] = scene.id(e);
-        Entry& entry = bodies[e];
-        entry        = {id, SIZE_MAX};
-        const entt::entity parent  = scene.parent(e);
-        const bool         follows = parent != entt::null && moverOf(scene, parent) != entt::null;
+        bodies[e] = {id, SIZE_MAX};
         if (item.trigger && (follows || onBone(scene, e))) triggers.push_back(e);
-        if (!dynamic) continue;
-        entry.moving = moving.size();
-        Body& b      = moving.emplace_back(Body{e, id, previous, pose, player, before != kept.end()});
-        b.child      = parent != entt::null;
-        b.carried    = follows;
-        if (b.child) b.parent = scene.frame(e);
-        carriedChanged |= follows;
+        if (dynamic) add(id);
     }
     for (const bool active : {false, true}) {  // together, which is much faster than one by one
         std::vector<JPH::BodyID> ids = made[active];  // gets reordered
@@ -482,6 +584,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const auto prepared = interface.AddBodiesPrepare(ids.data(), static_cast<int>(ids.size()));
         interface.AddBodiesFinalize(ids.data(), static_cast<int>(ids.size()), prepared, active ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
     }
+    for (const size_t i : characters) moving[i].character->settle(*system->tempAllocator);
 }
 
 void PhysicsWorld::Impl::removeBody(entt::entity e, std::unordered_map<entt::entity, Kept>* kept) {
@@ -489,12 +592,15 @@ void PhysicsWorld::Impl::removeBody(entt::entity e, std::unordered_map<entt::ent
     if (it == bodies.end()) return;
     const Entry entry = it->second;
     bodies.erase(it);
+    std::unique_ptr<Character> character;
     if (entry.moving != SIZE_MAX) {
-        Body& b = moving[entry.moving];
+        Body& b   = moving[entry.moving];
+        character = std::move(b.character);
         if (kept) {
             Kept& k = (*kept)[e];
             k       = {b.previous, b.current, JPH::Vec3::sZero(), JPH::Vec3::sZero(), true};
-            interface().GetLinearAndAngularVelocity(entry.id, k.velocity, k.angular);
+            if (character) k.character = character->state();
+            else interface().GetLinearAndAngularVelocity(entry.id, k.velocity, k.angular);
         }
         b.entity       = entt::null;
         gaps           = true;
@@ -507,8 +613,13 @@ void PhysicsWorld::Impl::removeBody(entt::entity e, std::unordered_map<entt::ent
         JPH::BodyLockRead lock(system->physics.GetBodyLockInterface(), entry.id);
         if (lock.Succeeded()) around = lock.GetBody().GetWorldSpaceBounds();
     }
-    interface().RemoveBody(entry.id);
-    interface().DestroyBody(entry.id);
+    if (character) {
+        for (const JPH::BodyID other : character->touching()) recorder.remove({entry.id.GetIndexAndSequenceNumber(), other.GetIndexAndSequenceNumber()});
+        character.reset();  // removes the body
+    } else {
+        interface().RemoveBody(entry.id);
+        interface().DestroyBody(entry.id);
+    }
     expired.push_back(entry.id.GetIndexAndSequenceNumber());
     if (around.IsValid()) {
         around.ExpandBy(JPH::Vec3::sReplicate(0.05f));
@@ -661,6 +772,16 @@ void PhysicsWorld::moved(const Scene& scene, entt::entity e) {
         const auto it = w.bodies.find(x);
         if (it == w.bodies.end()) continue;
         const WorldTransform now = scene.world(x);
+        if (it->second.moving != SIZE_MAX && w.moving[it->second.moving].character) {
+            Impl::Body& b = w.moving[it->second.moving];
+            // What is shown is a fraction of a step behind, which must not hold up a player that is only turned.
+            const bool stays = glm::distance(now.position, b.written) < 1e-4f;
+            b.character->place(stays ? b.character->shownPosition() : now.position, now.rotation);
+            b.current.rotation = b.previous.rotation = now.rotation;
+            if (!stays) b.previous.position = b.current.position = b.written = now.position;
+            if (b.child) b.parent = scene.frame(x);
+            continue;
+        }
         w.interface().SetPositionAndRotation(it->second.id, toJoltPosition(now.position), toJolt(now.rotation), JPH::EActivation::Activate);
         if (it->second.moving == SIZE_MAX) continue;
         Impl::Body& b = w.moving[it->second.moving];
@@ -676,28 +797,67 @@ entt::entity PhysicsWorld::remove(const Scene& scene, entt::entity e) {
 }
 
 glm::vec3 PhysicsWorld::velocity(const Scene& scene, entt::entity e) const {
+    if (const Character* c = impl_->characterOf(scene, e)) return c->state().velocity;
     const JPH::BodyID id = impl_->bodyOf(scene, e);
     return id.IsInvalid() ? glm::vec3(0.0f) : fromJolt(impl_->interface().GetLinearVelocity(id));
 }
 
 glm::vec3 PhysicsWorld::angularVelocity(const Scene& scene, entt::entity e) const {
+    if (impl_->characterOf(scene, e)) return glm::vec3(0.0f);  // players stay upright
     const JPH::BodyID id = impl_->bodyOf(scene, e);
     return id.IsInvalid() ? glm::vec3(0.0f) : fromJolt(impl_->interface().GetAngularVelocity(id));
 }
 
 void PhysicsWorld::setVelocity(const Scene& scene, entt::entity e, const glm::vec3& v) {
+    if (Character* c = impl_->characterOf(scene, e)) {
+        c->state().velocity = v;
+        return;
+    }
     if (const JPH::BodyID id = impl_->bodyOf(scene, e); !id.IsInvalid()) impl_->interface().SetLinearVelocity(id, toJolt(v));
 }
 
 void PhysicsWorld::setAngularVelocity(const Scene& scene, entt::entity e, const glm::vec3& v) {
+    if (impl_->characterOf(scene, e)) return;
     if (const JPH::BodyID id = impl_->bodyOf(scene, e); !id.IsInvalid()) impl_->interface().SetAngularVelocity(id, toJolt(v));
 }
 
 void PhysicsWorld::applyImpulse(const Scene& scene, entt::entity e, const glm::vec3& impulse, const std::optional<glm::vec3>& point) {
+    if (Character* c = impl_->characterOf(scene, e)) {
+        c->state().velocity += impulse / c->mass();
+        return;
+    }
     const JPH::BodyID id = impl_->bodyOf(scene, e);
     if (id.IsInvalid()) return;
     if (point) impl_->interface().AddImpulse(id, toJolt(impulse), toJoltPosition(*point));
     else impl_->interface().AddImpulse(id, toJolt(impulse));
+}
+
+bool PhysicsWorld::grounded(const Scene& scene, entt::entity e) const {
+    const auto it = impl_->bodies.find(moverOf(scene, e));
+    return it == impl_->bodies.end() || it->second.moving == SIZE_MAX || impl_->onGround(impl_->moving[it->second.moving]);
+}
+
+bool PhysicsWorld::crouching(const Scene& scene, entt::entity e) const {
+    const Character* c = impl_->characterOf(scene, e);
+    return c && c->state().crouching;
+}
+
+float PhysicsWorld::lowered(const Scene& scene, entt::entity e) const {
+    const Character* c = impl_->characterOf(scene, e);
+    return c ? c->state().lowered : 0.0f;
+}
+
+bool PhysicsWorld::carried(entt::entity e) const {
+    const auto it = impl_->bodies.find(e);
+    return it != impl_->bodies.end() && it->second.moving != SIZE_MAX;
+}
+
+void PhysicsWorld::push(entt::entity e, const glm::vec3& by, float turn) {
+    if (!carried(e)) return;
+    Impl::Body& b = impl_->moving[impl_->bodies.find(e)->second.moving];
+    b.by += by;
+    b.turn += turn;
+    b.pushed = true;
 }
 
 std::optional<RayHit> PhysicsWorld::raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored) const {
@@ -720,6 +880,18 @@ std::optional<RayHit> PhysicsWorld::raycast(const Scene& scene, const glm::vec3&
     return result;
 }
 
+float PhysicsWorld::clearance(const glm::vec3& from, const glm::vec3& to, float radius) const {
+    class StaticOnly final : public JPH::ObjectLayerFilter {
+        bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == kStaticLayer; }
+    };
+    const JPH::SphereShape shape(radius);
+    shape.SetEmbedded();
+    const JPH::RShapeCast cast(&shape, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(toJoltPosition(from)), toJolt(to - from));
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+    impl_->system->physics.GetNarrowPhaseQuery().CastShape(cast, {}, cast.mCenterOfMassStart.GetTranslation(), hit, JPH::SpecifiedBroadPhaseLayerFilter(kStaticBroad), StaticOnly());
+    return hit.HadHit() ? std::clamp(hit.mHit.mFraction, 0.0f, 1.0f) : 1.0f;
+}
+
 void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input) {
     Impl& w = *impl_;
     w.contacts.clear();
@@ -737,8 +909,11 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
             break;
         }
         w.accumulator -= kStep;
-        for (const Impl::Body& b : w.moving) {
-            if (b.player) w.drivePlayer(*scene.find<PlayerController>(b.entity), b, input.move);
+        const int left = static_cast<int>(w.accumulator / kStep) + 1;  // steps in this frame, with this one
+        const CharacterInput wanted{input.move, w.jumpQueued, input.sprint, input.crouch, input.walk};
+        for (Impl::Body& b : w.moving) {
+            if (b.character) w.drivePlayer(*scene.find<PlayerController>(b.entity), b, wanted, left);
+            else w.drivePushed(b, left);
         }
         w.follow(scene);
         w.jumpQueued = false;
@@ -748,7 +923,7 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
             for (size_t i = begin; i < end; ++i) {
                 Impl::Body& b = w.moving[i];
                 b.previous    = b.current;
-                b.current     = w.poseOf(b.id);
+                b.current     = w.poseOf(b);
                 b.moved |= b.previous.position != b.current.position || b.previous.rotation != b.current.rotation;
             }
         });
@@ -762,6 +937,7 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         const glm::vec3 scale     = transform.scale;
         glm::vec3       position  = glm::mix(b.previous.position, b.current.position, t);
         glm::quat       rotation  = glm::slerp(b.previous.rotation, b.current.rotation, t);
+        b.written = position;
         if (b.child) {
             const WorldTransform parent = b.carried ? scene.frame(b.entity) : b.parent;
             const WorldTransform local  = parent.toLocal({position, rotation, glm::vec3(1.0f)});

@@ -17,12 +17,16 @@ constexpr int kThumbnailSize = 160;
 struct AssetPreview {
     Image                     thumbnail;  // kThumbnailSize square, transparent background
     int                       width = 0, height = 0;               // textures
+    float                     seconds = 0.0f, peakDb = 0.0f, averageDb = 0.0f;  // sounds; the picture shows their loudness over time
+    int                       channels = 0, sampleRate = 0;
     uint32_t                  triangles = 0;                        // models, from here on
     int                       materials = 0, textures = 0;
     glm::vec3                 size{0.0f};  // in the file's units, normally metres
     std::vector<std::string>  notes;
     std::vector<std::string>  clips;  // animations
     std::vector<files::Stamp> sources;
+
+    bool onlyClips() const { return triangles == 0 && !clips.empty(); }  // a file with animations for other models
 };
 
 // These throw std::exception, use no shared state and can run on any thread.

@@ -1,4 +1,5 @@
 // Plays a scene without the editor: OrynPlayer.exe my.scene
+#include "audio/AudioOutput.h"
 #include "core/InputDevices.h"
 #include "core/Window.h"
 #include "render/MeshLibrary.h"
@@ -32,7 +33,8 @@ int main(int argc, char** argv) {
         VulkanContext context(window);
         Renderer      renderer(context, window);
         InputDevices  devices(window);
-        Runtime       runtime(scene, camera);
+        AudioOutput   output;
+        Runtime       runtime(scene, camera, &output);
         renderer.settings.gameView = true;
 
         bool escape = false, clicked = true;
@@ -42,6 +44,7 @@ int main(int argc, char** argv) {
             window.pollEvents();
             if (window.isMinimized()) {
                 devices.captureMouse(false);
+                runtime.audio().setRunning(false);
                 window.waitEvents();
                 last = std::chrono::steady_clock::now();  // nothing happens in the meantime
                 continue;
@@ -57,10 +60,10 @@ int main(int argc, char** argv) {
             const auto  now = std::chrono::steady_clock::now();
             const float dt  = std::chrono::duration<float>(now - last).count();
             last            = now;
+            runtime.audio().setRunning(true);
             runtime.update(dt, devices.read());
 
-            const EntityId active      = runtime.cameras().active();
-            renderer.settings.hidden   = active ? CameraDirector::hidden(scene, active) : entt::entity{entt::null};
+            renderer.settings.hidden = runtime.cameras().hiddenNow(scene);
             renderer.drawFrame(scene, camera, nullptr);
         }
         vkDeviceWaitIdle(context.device);

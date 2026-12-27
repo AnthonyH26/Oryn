@@ -12,7 +12,7 @@ constexpr glm::vec3 kWorldUp(0.0f, 1.0f, 0.0f);
 glm::vec3 Camera::position() const {
     if (rotation) return eye;
     glm::vec3 offset(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
-    return target + offset * distance;
+    return target + offset * std::min(distance, arm);
 }
 
 glm::vec3 Camera::flatForward() const {

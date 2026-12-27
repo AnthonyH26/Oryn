@@ -1,7 +1,10 @@
 // The parts of the editor that deal with assets: the browser, importing, drag and drop, and texture slots.
 #include "editor/Editor.h"
 
+#include "animation/Animation.h"
 #include "assets/ModelImporter.h"
+#include "assets/Sound.h"
+#include "audio/SoundLibrary.h"
 #include "core/FileDialog.h"
 #include "core/Window.h"
 #include "editor/Theme.h"
@@ -36,6 +39,12 @@ std::string lower(std::string s) {
 
 std::string details(const AssetInfo& a) {
     char buffer[160];
+    if (a.type == AssetType::Sound) {
+        std::snprintf(buffer, sizeof(buffer), "%.2f s, %s, %.1f kHz\nLoudest %.0f dB, on average %.0f dB", double(a.preview.seconds),
+                      a.preview.channels == 1 ? "mono" : a.preview.channels == 2 ? "stereo" : "surround", a.preview.sampleRate / 1000.0, double(a.preview.peakDb), double(a.preview.averageDb));
+        return buffer;
+    }
+    if (a.preview.onlyClips()) return "Animations for models with the same bones";
     if (a.type == AssetType::Texture) {
         std::snprintf(buffer, sizeof(buffer), "%d x %d pixels", a.preview.width, a.preview.height);
     } else {
@@ -81,6 +90,12 @@ bool Editor::setAssetFolder(const std::string& path, std::string& message) {
     return true;
 }
 
+std::string Editor::playerModel() const {
+    const std::string path = files::normalized(std::string(ASSET_DIR) + "/characters/mannequin.glb");
+    std::error_code   ec;
+    return std::filesystem::exists(files::toPath(path), ec) ? path : "";
+}
+
 // Picks up finished previews, and imports assets again that were changed by another program.
 void Editor::updateAssets() {
     const std::vector<std::string> changed = assets_->update();
@@ -88,6 +103,10 @@ void Editor::updateAssets() {
     std::string              error;
     std::vector<std::string> updated = MeshLibrary::reload(changed, error);
     for (const std::string& path : changed) {
+        if (isSoundFile(path)) {
+            if (SoundLibrary::reload(path, error)) updated.push_back(files::fileName(path));
+            continue;
+        }
         const int before = TextureLibrary::count();
         if (!isTextureFile(path)) continue;
         for (int id = 0; id < before; ++id) {
@@ -110,6 +129,8 @@ bool Editor::addModelFile(const std::string& path, const glm::vec3* position) {
     std::string error;
     const int   id = MeshLibrary::load(path, error);
     if (id < 0) {
+        std::string noClips;
+        if (MeshLibrary::loadClips(path, noClips)) return addClipFile(scene_.selected, path);
         notify("Could not import " + files::fileName(path) + ": " + error, true);
         return false;
     }
@@ -118,6 +139,39 @@ bool Editor::addModelFile(const std::string& path, const glm::vec3* position) {
     if (!position) focusSelected();
     if (asset.notes.empty()) notify("Added " + files::fileName(path));
     else notify("Added " + files::fileName(path) + " - note: " + asset.notes[0] + (asset.notes.size() > 1 ? " (and more)" : ""));
+    return true;
+}
+
+bool Editor::addClipFile(entt::entity e, const std::string& requested) {
+    const std::string path = files::normalized(requested), name = files::fileName(path);
+    const Rig* const  own  = e == entt::null ? nullptr : animation::rigOf(scene_.find<MeshRenderer>(e));
+    std::string       error;
+    if (!own) {
+        notify(name + " has animations for other models. Select a model with bones first", true);
+        return false;
+    }
+    if (!MeshLibrary::loadClips(path, error)) {
+        notify("Could not use " + name + ": " + error, true);
+        return false;
+    }
+    Animator&                      a     = scene_.registry().get_or_emplace<Animator>(e);
+    const std::vector<std::string> old   = a.clipFiles;
+    const int                      model = scene_.find<MeshRenderer>(e)->modelId;
+    if (std::find(old.begin(), old.end(), path) != old.end()) {
+        notify(scene_.name(e) + " already uses " + name);
+        return true;
+    }
+    const size_t before = MeshLibrary::withClips(model, old)->rig.clips.size(), notes = MeshLibrary::withClips(model, old)->notes.size();
+    a.clipFiles.push_back(path);
+    const MeshLibrary::ClipSet& now = *MeshLibrary::withClips(model, a.clipFiles);
+    const size_t                more = now.rig.clips.size() - before;
+    const std::string           note = now.notes.size() > notes ? now.notes.back() : "";
+    if (more == 0) {
+        a.clipFiles = old;
+        notify("Could not use " + name + ": " + note, true);
+        return false;
+    }
+    notify(scene_.name(e) + " has " + std::to_string(more) + (more == 1 ? " more animation" : " more animations") + (note.empty() ? "" : " - note: " + note));
     return true;
 }
 
@@ -153,16 +207,23 @@ glm::vec3 Editor::dropPoint(const glm::vec2& mouse) const {
 
 void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
     if (playing()) return notify("Stop the game before changing the scene", true);
-    if (isModelFile(path)) {
+    if (const AssetInfo* info = assets_->find(path); info && info->preview.onlyClips()) {
+        const entt::entity entity = pickMesh(mouse, nullptr);
+        if (entity != entt::null) scene_.selected = entity;
+        addClipFile(entity, path);
+    } else if (isModelFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
         addModelFile(path, &p);
+    } else if (isSoundFile(path)) {
+        const glm::vec3 p = dropPoint(mouse);
+        addSoundFile(path, &p);
     } else if (isTextureFile(path)) {
         const entt::entity entity = pickMesh(mouse, nullptr);
         if (entity == entt::null) return notify("Drop textures onto an object", true);
         scene_.selected = entity;
         applyTexture(entity, guessTextureSlot(path), path);
     } else {
-        notify("Only models (.glb, .gltf, .obj) and textures (.png, .jpg, .tga, .bmp, .ktx2) can be dropped here", true);
+        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .tga, .bmp, .ktx2) and sounds (.wav, .ogg, .mp3, .flac) can be dropped here", true);
     }
 }
 
@@ -176,6 +237,7 @@ void Editor::handleDrops() {
     for (const std::string& path : window_.takeDroppedFiles(at)) {
         if (inside(at)) dropAsset(path, at);
         else if (!playing() && isModelFile(path)) addModelFile(path, nullptr);
+        else if (!playing() && isSoundFile(path)) addSoundFile(path, nullptr);
         else notify("Drop textures onto an object in the viewport", true);
     }
 
@@ -215,8 +277,8 @@ void Editor::drawAssets() {
 
     ImGui::SetNextItemWidth(std::min(ui::px(200), ImGui::GetContentRegionAvail().x * 0.4f));
     ImGui::InputTextWithHint("##search", "Search", &assetSearch_);
-    static const char* const kFilters[] = {"All", "Models", "Textures"};
-    for (int i = 0; i < 3; ++i) {
+    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds"};
+    for (int i = 0; i < IM_ARRAYSIZE(kFilters); ++i) {
         ImGui::SameLine(0.0f, i ? ui::px(4) : ui::px(10));
         const bool active = assetFilter_ == i;
         if (active) {
@@ -243,6 +305,7 @@ void Editor::drawAssets() {
     for (const AssetInfo& a : assets_->assets()) {
         if (assetFilter_ == 1 && a.type != AssetType::Model) continue;
         if (assetFilter_ == 2 && a.type != AssetType::Texture) continue;
+        if (assetFilter_ == 3 && a.type != AssetType::Sound) continue;
         if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
         shown.push_back(&a);
     }
@@ -250,7 +313,7 @@ void Editor::drawAssets() {
     if (ImGui::BeginChild("##tiles")) {
         if (shown.empty() && assets_->scanned()) {
             if (assets_->assets().empty()) {
-                ui::emptyState(ui::Icon::Import, "No assets yet", ("Put .glb, .gltf, .obj or image files into " + assets_->folder() + "; they appear here by themselves.").c_str());
+                ui::emptyState(ui::Icon::Import, "No assets yet", ("Put .glb, .gltf, .obj, image or sound files into " + assets_->folder() + "; they appear here by themselves.").c_str());
             } else {
                 ui::emptyState(ui::Icon::Focus, "Nothing found", "No asset matches the search and filter.");
             }
@@ -279,10 +342,12 @@ void Editor::drawAssets() {
 
 void Editor::drawAssetThumbnail(const AssetInfo& a, ImVec2 p, float size) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (const ThumbnailAtlas::Ref t = thumbnails_->get(a); t.texture) {
+    if (a.preview.onlyClips()) {
+        ui::drawIcon(dl, ui::Icon::Play, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, ui::color::kTextDim);
+    } else if (const ThumbnailAtlas::Ref t = thumbnails_->get(a); t.texture) {
         dl->AddImageRounded(t.texture, p, ImVec2(p.x + size, p.y + size), t.uv0, t.uv1, IM_COL32_WHITE, ui::px(4));
     } else {
-        ui::drawIcon(dl, a.type == AssetType::Model ? ui::Icon::Cube : ui::Icon::Plane, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f,
+        ui::drawIcon(dl, a.type == AssetType::Model ? ui::Icon::Cube : a.type == AssetType::Sound ? ui::Icon::Sound : ui::Icon::Plane, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f,
                      a.state == AssetInfo::State::Failed ? ui::color::kDanger : ui::color::kTextDim);
     }
 }
@@ -307,7 +372,10 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
-    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !playing()) {
+    const bool sound = a.type == AssetType::Sound;
+    if (sound && listenVoice_ && listenPath_ == a.path) ui::drawIcon(dl, ui::Icon::Sound, ImVec2(p.x + size.x - ui::px(14), p.y + ui::px(14)), ui::px(16), ui::color::kAccent);
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && sound) listen(a.path);
+    else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !playing()) {
         if (a.type == AssetType::Model) addModelFile(a.path, nullptr);
         else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyTexture(scene_.selected, guessTextureSlot(a.path), a.path);
         else notify("Select an object first, or drag the texture onto one", true);
@@ -326,13 +394,18 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         else if (a.state == AssetInfo::State::Ready) ImGui::TextDisabled("%s", details(a).c_str());
         if (!a.preview.clips.empty()) ImGui::TextDisabled("%s", (std::to_string(a.preview.clips.size()) + (a.preview.clips.size() == 1 ? " animation: " : " animations: ") + a.preview.clips[0] + (a.preview.clips.size() > 1 ? ", ..." : "")).c_str());
         for (const std::string& note : a.preview.notes) ImGui::TextDisabled("Note: %s", note.c_str());
-        ImGui::TextDisabled(a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
+        ImGui::TextDisabled("%s", sound ? "Double-click to listen, or drag into the scene" : a.preview.onlyClips() ? "Drag onto a model, or double-click to use them for the selected one" : a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
         ImGui::EndTooltip();
     }
     if (ImGui::BeginPopupContextItem("##assetMenu")) {
         const bool canApply = !playing() && scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected);
-        if (a.type == AssetType::Model) {
-            if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
+        if (sound) {
+            if (ImGui::MenuItem(listenVoice_ && listenPath_ == a.path ? "Stop" : "Listen")) listen(a.path);
+            if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addSoundFile(a.path, nullptr);
+            if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) useSound(scene_.selected, a.path);
+        } else if (a.type == AssetType::Model) {
+            if (!a.preview.onlyClips() && ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
+            if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) addClipFile(scene_.selected, a.path);
         } else {
             for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) {
                 const auto slot = static_cast<TextureSlot>(i);

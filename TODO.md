@@ -7,8 +7,8 @@ and be saved in scenes, covered by undo and tested.
 |---|---|---|
 | 1 | [Game runtime and gameplay API](#1-game-runtime-and-gameplay-api) | Done, except for small things |
 | 2 | [Animation](#2-animation) | Done, except for refinements |
-| 3 | [Audio](#3-audio) | Small and independent; can be moved forward at any time |
-| 4 | [Character controller](#4-character-controller) | Needs input mapping (1); looks right only with animation (2) |
+| 3 | [Audio](#3-audio) | Done, except for refinements |
+| 4 | [Character controller](#4-character-controller) | Done, except for refinements |
 | 5 | [Python scripting](#5-python-scripting) | Exposes the API of 1, which by then has been proven by 2 to 4 |
 | 6 | [Projects and standalone builds](#6-projects-and-standalone-builds) | Needs the separate runtime (1), and to know what scripts have to be shipped (5) |
 | 7 | [Building blocks for games](#7-building-blocks-for-games) | What most games need next; menus before the first game is released |
@@ -25,39 +25,35 @@ Done: runtime library and `OrynPlayer`, input mapping, gameplay API in C++ (`src
 and go during a game. Left over:
 
 - [ ] **Try a real gamepad**: only tested with simulated values so far.
-- [ ] Audio in the gameplay API, together with 3.
 
 ## 2. Animation
 
 Done: skeletal animation and morph targets of glTF files, playback, blending, state machines, layers, events, blend spaces, inverse
-kinematics, and attaching entities to bones. Left over:
+kinematics with lowered hips, attaching entities to bones, root motion, clips from separate files, and a human character as the player. Left over:
 
-- [ ] **Root motion**: moving the character by its animation instead of the other way round.
-- [ ] **Sharing clips** between models with the same skeleton, and clips from separate files.
-- [ ] **Bodies on bones**: hit boxes and ragdolls. A character collides in its default pose so far.
-- [ ] **Lowering the hips** when a foot has to reach further down than the leg is long.
+- [ ] **Bodies on bones**: hit boxes and ragdolls. Players collide as a capsule so far, other characters in their default pose.
+- [ ] **Retargeting** clips to skeletons with other proportions, bone names or default poses.
+- [ ] **Start and landing of jumps**: the mannequin has clips for both, but only the one in the air is used.
 
 ## 3. Audio
 
-[miniaudio](https://miniaud.io) is the first candidate: to be checked for its 3D sound, mixing, file formats and licence.
+Done: sound files in the Assets panel, sources and listeners, 3D sound, starting with collisions, triggers and animation events, a mixer with groups,
+the gameplay API, and a report for agents of what is playing. Left over:
 
-- [ ] **Sound effects and music**: short sounds in memory, music streamed from disk. Audio files in the Assets panel.
-- [ ] **Audio source** component: sound, volume, pitch, loop, start with the game.
-- [ ] **Audio listener** component; without one, the active camera listens.
-- [ ] **3D sound**: position and attenuation with distance, following the entity's world transform.
-- [ ] **Mixer**: groups such as music, effects and speech, with volumes.
-- [ ] Agents cannot hear: a tool should report what is playing, and how loud.
+- [ ] **Variation**: several files and a random pitch for one source, so that footsteps don't sound all the same.
+- [ ] **Walls and rooms**: sounds are not muffled by what is in the way, and there is no echo.
+- [ ] **Music**: fading from one piece to another, and turning it down while someone speaks.
+- [ ] **Very long files**: they stay compressed in memory, about 1 MB per minute, instead of being read from disk piece by piece.
 
 ## 4. Character controller
 
-The `PlayerController` is driven from within `PhysicsWorld` and pushed around as a rigid body.
+Done: a controller of its own with stairs, slopes, acceleration, air control, sprinting, walking, crouching and forgiving jumps; sensitivity and
+inversion of cameras, which stay in front of walls. Left over:
 
-- [ ] **Separate controller** on top of the physics, with its own collision (Jolt's `CharacterVirtual` is a candidate).
-- [ ] **Ground detection, slopes and stairs**.
-- [ ] **Movement settings**: acceleration, air control, sprinting, crouching.
-- [ ] **Jump buffering**, and jumping shortly after leaving an edge.
-- [ ] **Turning** towards where the character walks.
-- [ ] **Camera controls**: sensitivity, inversion, and third-person cameras that do not pass through walls.
+- [ ] **Try a real gamepad** here, too: sprinting with a press on the left stick, crouching with B.
+- [ ] **Computer-controlled characters**: all players listen to the same input. Others can only be moved by root motion or by game code.
+- [ ] **Stairs cost speed**: a running capsule loses about 10 % on them.
+- [ ] **Settings of the user** for sensitivity and inversion, apart from those of the scene, once there are menus (7).
 
 ## 5. Python scripting
 

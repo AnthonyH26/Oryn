@@ -40,7 +40,11 @@ std::vector<InputAction> InputMap::defaults() {
     using K = InputAction::Kind;
     return {{"Move", K::Stick, {{S::W, {0, 1}}, {S::S, {0, -1}}, {S::A, {-1, 0}}, {S::D, {1, 0}}, {S::PadLeftX, {1, 0}}, {S::PadLeftY, {0, 1}}}},
             {"Look", K::Stick, {{S::MouseX, {1, 0}}, {S::MouseY, {0, 1}}, {S::PadRightX, {1, 0}}, {S::PadRightY, {0, -1}}}},
-            {"Jump", K::Button, {{S::Space, {1, 0}}, {S::PadA, {1, 0}}}}};
+            {"Jump", K::Button, {{S::Space, {1, 0}}, {S::PadA, {1, 0}}}},
+            {"Sprint", K::Button, {{S::LeftShift, {1, 0}}, {S::PadLeftThumb, {1, 0}}}},
+            // Not Ctrl: together with the keys for walking, it would be a shortcut of the editor.
+            {"Crouch", K::Button, {{S::C, {1, 0}}, {S::PadB, {1, 0}}}},
+            {"Walk", K::Button, {{S::LeftAlt, {1, 0}}}}};  // a stick that is not pushed all the way does the same
 }
 
 const InputAction* InputMap::find(const std::string& name) const {

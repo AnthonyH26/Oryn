@@ -59,7 +59,8 @@ public:
     // Stays where it is in the world. False if it would end up beneath itself.
     bool setParent(const Entity& parent);  // Entity() for none
 
-    // MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator or BoneAttachment. set() adds or replaces it.
+    // MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource
+    // or AudioListener. set() adds or replaces it.
     template <typename C> std::optional<C> get() const;
     template <typename C> void             set(const C& component);
     template <typename C> void             remove();
@@ -69,6 +70,8 @@ public:
     glm::vec3 angularVelocity() const;  // radians per second
     void      setVelocity(const glm::vec3& v);
     void      setAngularVelocity(const glm::vec3& v);
+    bool      grounded() const;   // whether the body stands on something; true without a moving one
+    bool      crouching() const;  // of a player, also while there is no room to stand up
     void      applyForce(const glm::vec3& newtons);          // for the current frame; call it in each one
     void      applyImpulse(const glm::vec3& newtonSeconds);  // at once
     void      applyImpulse(const glm::vec3& newtonSeconds, const glm::vec3& point);
@@ -79,6 +82,11 @@ public:
     bool        setParameter(const std::string& name, float value);  // triggers and bools: 0 or 1
     float       parameter(const std::string& name) const;
     glm::vec3   bonePosition(const std::string& bone) const;  // in the world; that of the entity if there is no such bone
+
+    // Of its AudioSource: from the beginning, instead of what it is playing.
+    bool playSound();
+    void stopSound(float fadeSeconds = 0.05f);
+    bool soundPlaying() const;
 
     void destroy();  // with everything beneath it
 
@@ -92,7 +100,7 @@ private:
 };
 
 struct Event {
-    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, Log, Count };
+    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, Log, Count };
 
     Type        type = Type::Log;
     float       time = 0.0f;  // seconds since the start of the game
@@ -101,7 +109,7 @@ struct Event {
     std::string name, otherName;  // of both, which may be gone by now
     glm::vec3   point{0.0f}, normal{0.0f};  // of a collision: where, and the direction from `entity` to `other`
     float       speed = 0.0f;               // of a collision, in m/s
-    std::string text;                       // of a log message; name of an animation event
+    std::string text;                       // of a log message; name of an animation event; file name of a sound
 };
 const char* eventTypeName(Event::Type type);
 
@@ -112,6 +120,15 @@ struct Hit {
 };
 
 using TimerId = uint32_t;
+using SoundId = uint32_t;  // 0 = none
+
+struct SoundOptions {
+    float                    volume = 1.0f, pitch = 1.0f;
+    bool                     loop  = false;
+    std::string              group = "Effects";
+    std::optional<glm::vec3> position;  // in the world; without one, it is heard everywhere
+    float                    fullDistance = 2.0f, range = 30.0f;  // see AudioSource
+};
 
 class Game {
 public:
@@ -134,6 +151,13 @@ public:
 
     // The first body on the way. Trigger areas are ignored, as is the body of `ignored`.
     std::optional<Hit> raycast(const glm::vec3& origin, const glm::vec3& direction, float distance = 1000.0f, const Entity& ignored = {}) const;
+
+    // Sounds without an entity. The file is absolute, or relative to the working directory of the program.
+    SoundId playSound(const std::string& file, const SoundOptions& options = {});
+    void    stopSound(SoundId sound, float fadeSeconds = 0.05f);
+    // Of a group of the scene, such as "Music", or of everything with "Master". Fades for so many seconds.
+    bool    setVolume(const std::string& group, float volume, float fadeSeconds = 0.0f);
+    float   volume(const std::string& group) const;
 
     void viewCamera(const Entity& camera, float blendSeconds = -1.0f);  // Entity() to follow the cameras' start times again
 

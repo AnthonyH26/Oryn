@@ -302,6 +302,13 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 col) {
             dl->AddCircle(P(-0.5f, -0.62f), 0.24f * r, col, 0, w);
             dl->AddCircle(P(0.05f, -0.62f), 0.24f * r, col, 0, w);
             break;
+        case Icon::Sound:  // loudspeaker
+            poly({{-0.85f, -0.3f}, {-0.45f, -0.3f}, {0.0f, -0.72f}, {0.0f, 0.72f}, {-0.45f, 0.3f}, {-0.85f, 0.3f}}, true);
+            dl->PathArcTo(P(0, 0), 0.45f * r, -0.8f, 0.8f, 12);
+            dl->PathStroke(col, 0, w);
+            dl->PathArcTo(P(0, 0), 0.85f * r, -0.8f, 0.8f, 16);
+            dl->PathStroke(col, 0, w);
+            break;
         case Icon::Agent:  // robot head
             rect(-0.78f, -0.4f, 0.78f, 0.8f);
             line(0, -0.4f, 0, -0.75f);

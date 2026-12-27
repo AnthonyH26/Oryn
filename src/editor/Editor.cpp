@@ -97,6 +97,7 @@ Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& sc
     info.CheckVkResultFn     = checkVk;
     if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("Failed to initialize ImGui Vulkan backend");
 
+    output_.attach(preview_);
     sceneReplaced("");
     initAssets();
     EngineHost& host = *this;  // a private base, so it has to be converted here
@@ -105,6 +106,7 @@ Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& sc
 
 Editor::~Editor() {
     plugins_.reset();  // stops background threads first
+    output_.detach(preview_);
     assets_.reset();
     vkDeviceWaitIdle(ctx_.device);
     thumbnails_.reset();
@@ -128,6 +130,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     updateAssets();
     plugins_->update();  // before anything holds on to scene objects
     updatePlay(deltaSeconds);
+    updateSound();
     updateAnimation(deltaSeconds);
     updateView();
     drawMenuBar();
@@ -144,6 +147,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawInput();
     drawEvents();
     drawAnimationWindow();
+    drawMixer();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
     handleShortcuts();
@@ -253,6 +257,7 @@ void Editor::drawMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem("Player")) addPlayer();
+        if (ImGui::MenuItem("Sound")) addSoundFile("", nullptr);
         if (ImGui::MenuItem("Empty")) scene_.addEmpty({camera_.target.x, 0.5f, camera_.target.z});
         ImGui::SetItemTooltip("An entity without components; add them in the Inspector");
         if (ImGui::MenuItem("Import Model...")) importModel();
@@ -267,6 +272,8 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Collisions, triggers and messages of the running game");
         ImGui::MenuItem("Input Mapping", nullptr, &showInput_);
         ImGui::SetItemTooltip("Which keys and buttons do what in the game");
+        ImGui::MenuItem("Sound Mixer", nullptr, &showMixer_);
+        ImGui::SetItemTooltip("Volumes of music, effects and more, and what is playing");
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();
@@ -302,6 +309,8 @@ void Editor::drawHierarchy() {
     if (ui::iconTile(ui::Icon::Camera, "Camera", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addCamera");
     ImGui::SameLine();
     if (ui::iconTile(ui::Icon::Player, "Player", ImVec2(tileW, ui::px(56)))) addPlayer();
+    if (ui::iconTile(ui::Icon::Sound, "Sound", ImVec2(tileW, ui::px(56)))) addSoundFile("", nullptr);
+    ImGui::SameLine();
     if (ui::iconTile(ui::Icon::Import, "Model...", ImVec2(tileW, ui::px(56)))) importModel();
     ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##addLight")) {
@@ -515,6 +524,7 @@ void Editor::drawEntityRow(entt::entity e, bool hasChildren) {
                                 : mesh                            ? ui::primitiveIcon(mesh->shape)
                                 : light                           ? ui::Icon::Light
                                 : scene_.has<GameCamera>(e)       ? ui::Icon::Camera
+                                : scene_.has<AudioSource>(e) || scene_.has<AudioListener>(e) ? ui::Icon::Sound
                                                                   : ui::Icon::Move;  // only a place
     const glm::vec3     color   = surface ? surface->color : light && !mesh ? light->color : glm::vec3(0.6f);
     const ImVec2   iconCenter(p.x + ui::px(28), p.y + size.y * 0.5f);
@@ -582,6 +592,12 @@ void Editor::drawInspector() {
     if (componentSection<RigidBody>(e, "Physics")) drawPhysics(*scene_.find<RigidBody>(e), scene_.has<PlayerController>(e));
     if (componentSection<PlayerController>(e, "Player")) drawPlayer(*scene_.find<PlayerController>(e));
     if (componentSection<GameCamera>(e, "Camera")) drawCamera(e);
+    if (componentSection<AudioSource>(e, "Sound")) drawSound(e);
+    if (componentSection<AudioListener>(e, "Listener")) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("The game is heard from here instead of from the camera.");
+        ImGui::PopTextWrapPos();
+    }
     ImGui::Dummy(ImVec2(0, ui::px(6)));
     drawAddComponent(e);
 
@@ -652,6 +668,8 @@ void Editor::drawAddComponent(entt::entity e) {
         if (ImGui::MenuItem(name, nullptr, false, !scene_.has<C>(e))) {
             if constexpr (std::is_same_v<C, Surface>) registry.emplace<C>(e, defaultSurface(scene_.find<MeshRenderer>(e)));
             else registry.emplace<C>(e);
+            // A character walks at once, unless its animations have been set up already.
+            if constexpr (std::is_same_v<C, PlayerController>) if (const Animator* a = scene_.find<Animator>(e); a && a->simple()) animation::setUpPlayer(scene_, e);
         }
         ImGui::SetItemTooltip("%s", tip);
     };
@@ -661,6 +679,8 @@ void Editor::drawAddComponent(entt::entity e) {
     item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
     item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode");
     item.operator()<GameCamera>("Camera", "Shows the game in play mode: fixed, following, or in first or third person");
+    item.operator()<AudioSource>("Sound", "Plays a sound file");
+    item.operator()<AudioListener>("Listener", "Where the game is heard from; otherwise that is the camera");
     if (animation::rigOf(scene_.find<MeshRenderer>(e))) item.operator()<Animator>("Animation", "Plays the clips of the model");
     const entt::entity parent = scene_.parent(e);
     if (parent != entt::null && animation::rigOf(scene_.find<MeshRenderer>(parent))) item.operator()<BoneAttachment>("Bone", "Follows a bone of the parent, such as a sword a hand");
@@ -734,9 +754,26 @@ void Editor::drawCamera(entt::entity e) {
         ui::propertyLabel("Offset");
         ui::dragVec3("offset", &c.offset.x, 0.02f, 0.0f, 0.0f, "%.2f");
     }
+    const auto checkbox = [](const char* id, bool* value) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::Checkbox(id, value);
+        ImGui::PopStyleVar();
+    };
     if (c.mode == Mode::ThirdPerson) {
         ui::propertyLabel("Distance");
         ImGui::DragFloat("##distance", &c.distance, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Avoid walls");
+        checkbox("##avoidWalls", &c.avoidWalls);
+        ImGui::SetItemTooltip("Comes closer while a static object is in between");
+    }
+    if (c.mode == Mode::ThirdPerson || c.mode == Mode::FirstPerson) {
+        ui::propertyLabel("Sensitivity");
+        ImGui::DragFloat("##sensitivity", &c.sensitivity, 0.01f, 0.01f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How far the mouse or stick turns the view");
+        ui::propertyLabel("Invert");
+        checkbox("Left/right##invertX", &c.invertX);
+        ImGui::SameLine();
+        checkbox("Up/down##invertY", &c.invertY);
     }
     ui::propertyLabel("Zoom");
     ImGui::SliderFloat("##fov", &c.fov, 10.0f, 120.0f, "%.0f° view", ImGuiSliderFlags_AlwaysClamp);
@@ -892,10 +929,35 @@ void Editor::drawPhysics(RigidBody& body, bool player) {
 }
 
 void Editor::drawPlayer(PlayerController& player) {
-    ui::propertyLabel("Speed");
-    ImGui::DragFloat("##speed", &player.moveSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", ImGuiSliderFlags_AlwaysClamp);
-    ui::propertyLabel("Jump");
-    ImGui::DragFloat("##jump", &player.jumpHeight, 0.02f, 0.0f, 100.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+    const auto drag = [](const char* label, float* value, float step, float min, float max, const char* format, const char* tip) {
+        ui::propertyLabel(label);
+        ImGui::PushID(label);
+        ImGui::DragFloat("##value", value, step, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+        ImGui::PopID();
+        if (tip) ImGui::SetItemTooltip("%s", tip);
+    };
+    const auto percent = [](const char* label, float* value, float min, const char* tip) {
+        float shown = *value * 100.0f;
+        ui::propertyLabel(label);
+        ImGui::PushID(label);
+        if (ImGui::SliderFloat("##value", &shown, min * 100.0f, 100.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp)) *value = shown / 100.0f;
+        ImGui::PopID();
+        ImGui::SetItemTooltip("%s", tip);
+    };
+    drag("Speed", &player.moveSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", nullptr);
+    drag("Sprint", &player.sprintSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", "While the action Sprint is held: Shift, or a press on the left stick");
+    drag("Walk", &player.walkSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", "While the action Walk is held: Alt");
+    drag("Crouch", &player.crouchSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", "While the action Crouch is held: C, or B on a gamepad");
+    percent("Crouched", &player.crouchHeight, 0.2f, "Part of its height that is left while it crouches, to fit under things");
+    drag("Acceleration", &player.acceleration, 0.5f, 0.1f, 10000.0f, "%.0f m/s²", "To start, to stop and to change direction. Low values feel like ice");
+    percent("In the air", &player.airControl, 0.0f, "Part of the acceleration with which it can steer while it jumps or falls");
+    drag("Turns", &player.turnSpeed, 2.0f, 0.0f, 100000.0f, player.turnSpeed > 0.0f ? "%.0f deg/s" : "No", "How fast it turns to look where it walks. 0: it keeps its direction");
+    drag("Jump", &player.jumpHeight, 0.02f, 0.0f, 100.0f, "%.2f m", nullptr);
+    drag("Early jump", &player.jumpBuffer, 0.005f, 0.0f, 1.0f, "%.2f s", "Pressed this long before it lands, it still jumps");
+    drag("Late jump", &player.coyoteTime, 0.005f, 0.0f, 1.0f, "%.2f s", "It can still jump this long after it walked over an edge");
+    drag("Steps", &player.stepHeight, 0.01f, 0.0f, 10.0f, "%.2f m", "Walks up stairs with steps of up to this height");
+    drag("Slopes", &player.maxSlope, 0.2f, 0.0f, 89.0f, "%.0f°", "The steepest one that it can stand on. It slides down others");
+    drag("Pushes", &player.pushForce, 2.0f, 0.0f, 1000000.0f, "%.0f N", "Force against dynamic objects in its way");
 }
 
 void Editor::drawEnvironment() {
@@ -914,21 +976,39 @@ void Editor::drawEnvironment() {
         };
 
         ui::sectionHeader("Sun");
-        ui::propertyLabel("Direction");
-        ImGui::SliderFloat("##azimuth", &env.sunAzimuth, 0.0f, 360.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
-        ui::propertyLabel("Height");
-        ImGui::SliderFloat("##elevation", &env.sunElevation, 1.0f, 90.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
-        ui::propertyLabel("Color");
-        ImGui::ColorEdit3("##sunColor", &env.sunColor.x);
-        ui::propertyLabel("Intensity");
-        ImGui::SliderFloat("##sunIntensity", &env.sunIntensity, 0.0f, 3.0f, "%.2f");
-        ui::propertyLabel("Shadows");
-        checkbox("##shadows", &env.shadows);
+        const entt::entity sun = scene_.sun();
+        if (sun == entt::null) {
+            if (ImGui::Button("Add sun", ImVec2(-FLT_MIN, 0))) scene_.addSun();
+            ImGui::SetItemTooltip("Without one, only other lights and glowing materials are bright");
+        } else {
+            Light&     light    = *scene_.find<Light>(sun);
+            glm::vec3& rotation = scene_.transform(sun).rotation;
+            // Other rotations, such as from the gizmo, are converted to compass direction and height.
+            float azimuth = rotation.y, height = -rotation.x;
+            if (rotation.z != 0.0f || height < 0.0f || height > 90.0f) {
+                const glm::vec3 to = -scene_.transform(sun).forward();
+                azimuth            = glm::degrees(std::atan2(to.x, to.z));
+                height             = glm::degrees(std::asin(std::clamp(to.y, -1.0f, 1.0f)));
+            }
+            if (azimuth < 0.0f) azimuth += 360.0f;
+            ui::propertyLabel("Direction");
+            bool turned = ImGui::SliderFloat("##azimuth", &azimuth, 0.0f, 360.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
+            ui::propertyLabel("Height");
+            turned |= ImGui::SliderFloat("##elevation", &height, 1.0f, 90.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
+            if (turned) rotation = Light::sunRotation(azimuth, height);
+            ui::propertyLabel("Color");
+            ImGui::ColorEdit3("##sunColor", &light.color.x);
+            ui::propertyLabel("Intensity");
+            ImGui::SliderFloat("##sunIntensity", &light.intensity, 0.0f, 3.0f, "%.2f");
+            ui::propertyLabel("Shadows");
+            checkbox("##shadows", &light.shadows);
+        }
 
         ImGui::Dummy(ImVec2(0, ui::px(4)));
         ui::sectionHeader("Sky");
         ui::propertyLabel("Ambient");
         ImGui::SliderFloat("##ambient", &env.ambient, 0.0f, 3.0f, "%.2f");
+        ImGui::SetItemTooltip("Light from all sides. The sky only shines while the scene has a sun;\nfor a dim night, set the intensity of the sun to 0 instead of deleting it");
         ui::propertyLabel("Backdrop");
         ImGui::ColorEdit3("##background", &env.background.x);
         ui::propertyLabel("Fog");
@@ -1121,14 +1201,14 @@ void Editor::drawStatusBar(float deltaSeconds) {
         // Left side: viewport controls, in order of importance.
         static constexpr const char* kHints[][2] = {{"LMB", "Select"}, {"RMB", "Orbit"}, {"MMB", "Pan"},
                                                     {"Wheel", "Zoom"}, {"W E R", "Gizmo"}, {"F", "Focus"}};
-        static constexpr const char* kPlayHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"RMB", "Orbit"},
+        static constexpr const char* kPlayHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Shift", "Sprint"}, {"C", "Crouch"}, {"RMB", "Orbit"},
                                                         {"Wheel", "Zoom"}, {"Ctrl+P", "Stop"}};
-        static constexpr const char* kLookHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Click", "Look with the mouse"},
+        static constexpr const char* kLookHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Shift", "Sprint"}, {"C", "Crouch"}, {"Click", "Look with the mouse"},
                                                         {"Esc", "Free the mouse"}, {"Ctrl+P", "Stop"}};
         const bool play  = playing(), look = mouseLook();
         const int  count = look ? IM_ARRAYSIZE(kLookHints) : play ? IM_ARRAYSIZE(kPlayHints) : IM_ARRAYSIZE(kHints);
-        // The first two of a game are only right with the default keys.
-        const int  first = (play || look) && !(scene_.environment.input == InputMap{}) ? 2 : 0;
+        // The first four of a game are only right with the default keys.
+        const int  first = (play || look) && !(scene_.environment.input == InputMap{}) ? 4 : 0;
         for (int i = first; i < count; ++i) {
             const auto& hint = look ? kLookHints[i] : play ? kPlayHints[i] : kHints[i];
             const float w = ui::keyHint(nullptr, {}, height, hint[0], hint[1]);
@@ -1191,6 +1271,22 @@ void Editor::drawViewportOverlay() {
         auto             at      = [&](int i, float z) { const float a = glm::radians(360.0f * i / kPoints); return t.position + q * glm::vec3(radius * std::cos(a), radius * std::sin(a), -z); };
         for (int i = 0; i < kPoints; ++i) line(at(i, spot ? depth : 0.0f), at(i + 1, spot ? depth : 0.0f));
         for (int i = 0; i < kPoints; i += kPoints / 4) line(spot ? t.position : at(i, 0.0f), at(i, depth));
+    }
+    if (scene_.registry().view<const Light>().empty() && !scene_.entities().empty()) {
+        const char* const text = "No light in this scene. Add one with \"Light\" in the Hierarchy.";
+        const ImVec2      size = ImGui::CalcTextSize(text);
+        const ImVec2      at(viewportPos_.x + (viewportSize_.x - size.x) * 0.5f, viewportPos_.y + viewportSize_.y - size.y - ui::px(16));
+        dl->AddRectFilled(ImVec2(at.x - ui::px(10), at.y - ui::px(6)), ImVec2(at.x + size.x + ui::px(10), at.y + size.y + ui::px(6)), IM_COL32(20, 21, 25, 200), ui::px(6));
+        dl->AddText(at, ui::color::kText, text);
+    }
+    if (const AudioSource* sound = selected != entt::null ? scene_.find<AudioSource>(selected) : nullptr) drawSoundRange(*sound, scene_.world(selected).position);
+    for (const auto [e, sound] : scene_.registry().view<const AudioSource>().each()) {
+        glm::vec2 p;
+        if (scene_.has<MeshRenderer>(e) || scene_.has<Light>(e) || scene_.has<GameCamera>(e) || !projectToScreen(scene_.world(e).position, p)) continue;
+        const ImVec2 center(p.x, p.y);
+        dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
+        dl->AddCircle(center, ui::px(kLightIconRadius), e == selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
+        ui::drawIcon(dl, ui::Icon::Sound, center, ui::px(15), ui::color::kText);
     }
     // Bodies that cannot be seen: trigger areas, and the selected one.
     for (const auto [e, body] : scene_.registry().view<const RigidBody>().each()) {
@@ -1340,6 +1436,7 @@ entt::entity Editor::pick(const glm::vec2& mousePos) const {
             glm::vec2 p;
             if (projectToScreen(scene_.world(e).position, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
         };
+        for (const entt::entity e : scene_.registry().view<const AudioSource>()) if (!scene_.has<MeshRenderer>(e)) check(e);
         for (const entt::entity e : scene_.registry().view<const GameCamera>()) check(e);
         for (const entt::entity e : scene_.registry().view<const Light>()) check(e);
         if (found != entt::null) return found;
@@ -1463,7 +1560,18 @@ void Editor::addCamera(GameCamera::Mode mode) {
     scene_.addCamera(mode, t);
 }
 
-void Editor::addPlayer() { scene_.addPlayer(freeSpot(0.6f) + glm::vec3(0.0f, 0.5f, 0.0f)); }
+void Editor::addPlayer() {
+    const glm::vec3   spot  = freeSpot(0.6f);
+    const std::string model = playerModel();
+    std::string       error;
+    const int         id = model.empty() ? -1 : MeshLibrary::load(model, error);
+    if (id < 0) {
+        if (!error.empty()) notify("The character could not be loaded, so the player is a cylinder: " + error, true);
+        scene_.addPlayer(spot + glm::vec3(0.0f, 0.5f, 0.0f));
+        return;
+    }
+    animation::setUpPlayer(scene_, scene_.addModel(id, spot, "Player"));
+}
 
 void Editor::focusSelected() {
     if (scene_.selected == entt::null) return;

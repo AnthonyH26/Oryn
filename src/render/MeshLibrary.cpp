@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <deque>
+#include <map>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <stdexcept>
@@ -30,6 +32,45 @@ int find(const std::string& path) {
         if (assets()[i].path == path) return static_cast<int>(i);
     }
     return -1;
+}
+
+// Files with animations for other models.
+struct ClipFile {
+    ImportedModel content;
+    std::string   error;  // why it cannot be used; it is tried again when it changes
+    int           version = 1;
+};
+std::map<std::string, ClipFile>& clipFiles() {
+    static std::map<std::string, ClipFile> c;
+    return c;
+}
+
+struct Combined {
+    ClipSet  set;
+    uint64_t generation = 0;  // at which it was last checked
+    std::vector<int> versions;    // of the model and the files
+};
+std::map<std::pair<int, std::vector<std::string>>, std::unique_ptr<Combined>>& combined() {
+    static std::map<std::pair<int, std::vector<std::string>>, std::unique_ptr<Combined>> c;
+    return c;
+}
+
+uint64_t currentGeneration = 1;
+
+// Can run on any thread.
+ClipFile readClips(const std::string& path) {
+    ClipFile f;
+    try {
+        f.content = importClips(path);
+    } catch (const std::exception& e) {
+        f.error = *e.what() ? e.what() : "it could not be read";
+    }
+    return f;
+}
+
+ClipFile& clipFile(const std::string& path) {
+    const auto it = clipFiles().find(path);
+    return it != clipFiles().end() ? it->second : clipFiles().emplace(path, readClips(path)).first->second;
 }
 
 // Can run on any thread.
@@ -69,6 +110,7 @@ int add(const std::string& path, ImportedModel model) {
     }
     Asset& old    = assets()[static_cast<size_t>(id)];
     asset.version = old.version + 1;
+    ++currentGeneration;
     old           = std::move(asset);
     return id;
 }
@@ -99,7 +141,87 @@ void preload(const std::vector<std::string>& requested) {
     }
 }
 
-void releaseUnused(const std::set<int>& models, std::set<int> textures) {
+const ClipSet* withClips(int modelId, const std::vector<std::string>& files) {
+    if (modelId < 0 || get(modelId).rig.empty()) return nullptr;
+    std::unique_ptr<Combined>& entry = combined()[{modelId, files}];
+    if (!entry) entry = std::make_unique<Combined>();
+    if (entry->generation == currentGeneration) return &entry->set;
+    entry->generation = currentGeneration;
+    std::vector<int> versions{get(modelId).version};
+    for (const std::string& f : files) versions.push_back(clipFile(f).version);
+    if (versions == entry->versions) return &entry->set;
+    entry->versions = std::move(versions);
+
+    ClipSet& set = entry->set;
+    set.rig      = get(modelId).rig;
+    set.notes.clear();
+    ++set.version;
+    std::set<std::string> names;
+    for (const AnimationClip& c : set.rig.clips) names.insert(c.name);
+    const Rig& own = get(modelId).rig;
+    for (const std::string& path : files) {
+        const ClipFile&   file = clipFile(path);
+        const std::string name = files::fileName(path), stem = name.substr(0, name.rfind('.'));
+        if (!file.error.empty()) {
+            set.notes.push_back(name + " cannot be used: " + file.error);
+            continue;
+        }
+        const Rig&                 from = file.content.rig;
+        std::vector<AnimationClip> fitted(from.clips.size());
+        std::vector<int>           matched(from.clips.size()), moved(from.clips.size());
+        jobs::parallelFor(fitted.size(), 1, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) fitted[i] = clips::fit(from, from.clips[i], own, matched[i], moved[i]);
+        });
+        int most = 0, of = 0;
+        for (size_t i = 0; i < fitted.size(); ++i) {
+            most = std::max(most, matched[i]);
+            of   = std::max(of, moved[i]);
+            if (matched[i] == 0 && moved[i] > 0) continue;  // one that moves nothing is a default pose
+            const std::string base = fitted.size() == 1 ? stem : stem + "/" + fitted[i].name;
+            fitted[i].name         = base;
+            for (int n = 2; !names.insert(fitted[i].name).second; ++n) fitted[i].name = base + " " + std::to_string(n);
+            set.rig.clips.push_back(std::move(fitted[i]));
+        }
+        if (most == 0) set.notes.push_back(name + " moves bones with other names than those of the model");
+        else if (most * 2 < of) set.notes.push_back("the model has only " + std::to_string(most) + " of the " + std::to_string(of) + " bones that " + name + " moves");
+    }
+    return &set;
+}
+
+bool loadClips(const std::string& requested, std::string& error) {
+    const std::string path = files::normalized(requested);
+    ClipFile&         file = clipFile(path);
+    if (!file.error.empty()) {  // it may be there by now
+        ClipFile again = readClips(path);
+        if (again.error.empty()) {
+            again.version = file.version + 1;
+            file          = std::move(again);
+            ++currentGeneration;
+        }
+    }
+    error = file.error;
+    return error.empty();
+}
+
+void preloadClips(const std::vector<std::string>& requested) {
+    std::vector<std::string> paths;
+    for (const std::string& r : requested) {
+        const std::string path = files::normalized(r);
+        if (!clipFiles().count(path) && std::find(paths.begin(), paths.end(), path) == paths.end()) paths.push_back(path);
+    }
+    std::vector<ClipFile> read(paths.size());
+    jobs::parallelFor(paths.size(), 1, [&](size_t begin, size_t end) { for (size_t i = begin; i < end; ++i) read[i] = readClips(paths[i]); });
+    for (size_t i = 0; i < paths.size(); ++i) clipFiles().emplace(paths[i], std::move(read[i]));
+}
+
+uint64_t generation() { return currentGeneration; }
+
+void releaseUnused(const std::set<int>& models, std::set<int> textures, const std::set<std::string>& usedClips) {
+    ++currentGeneration;
+    std::erase_if(combined(), [&](const auto& c) {
+        return !models.count(c.first.first) || !std::all_of(c.first.second.begin(), c.first.second.end(), [&](const std::string& f) { return usedClips.count(f) > 0; });
+    });
+    std::erase_if(clipFiles(), [&](const auto& c) { return !usedClips.count(c.first); });
     for (int id = 0; id < count(); ++id) {
         Asset& a = assets()[static_cast<size_t>(id)];
         if (models.count(id)) {
@@ -134,6 +256,22 @@ int          count() { return static_cast<int>(assets().size()); }
 
 std::vector<std::string> reload(const std::vector<std::string>& changed, std::string& error) {
     std::vector<std::string> updated;
+    for (auto& [path, file] : clipFiles()) {
+        const auto& sources  = file.content.sources;
+        const bool  affected = file.error.empty() ? std::any_of(sources.begin(), sources.end(), [&](const files::Stamp& s) {
+            return std::find(changed.begin(), changed.end(), s.path) != changed.end() && !(files::stamp(s.path) == s);
+        }) : std::find(changed.begin(), changed.end(), path) != changed.end();
+        if (!affected) continue;
+        ClipFile fresh = readClips(path);
+        if (!fresh.error.empty()) {
+            error = files::fileName(path) + ": " + fresh.error;
+            continue;
+        }
+        fresh.version = file.version + 1;
+        file          = std::move(fresh);
+        ++currentGeneration;
+        updated.push_back(files::fileName(path));
+    }
     for (Asset& a : assets()) {
         const bool affected = std::any_of(a.sources.begin(), a.sources.end(), [&](const files::Stamp& s) {
             return std::find(changed.begin(), changed.end(), s.path) != changed.end() && !(files::stamp(s.path) == s);
@@ -143,7 +281,8 @@ std::vector<std::string> reload(const std::vector<std::string>& changed, std::st
             Asset fresh   = build(a.path, importWithLods(a.path));
             fresh.version = a.version + 1;
             a             = std::move(fresh);
-            updated.push_back(files::fileName(a.path));
+            ++currentGeneration;
+            if (std::find(updated.begin(), updated.end(), files::fileName(a.path)) == updated.end()) updated.push_back(files::fileName(a.path));
         } catch (const std::exception& e) {
             error = files::fileName(a.path) + ": " + e.what();
         }

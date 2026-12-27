@@ -77,6 +77,12 @@ void importers::note(ImportedModel& model, const std::string& text) {
     if (std::find(model.notes.begin(), model.notes.end(), text) == model.notes.end()) model.notes.push_back(text);
 }
 
+ImportedModel importClips(const std::string& path) {
+    const std::string ext = files::extension(path);
+    if (ext != ".glb" && ext != ".gltf") throw std::runtime_error("animations must be in .glb or .gltf files");
+    return importers::gltf(path, true);
+}
+
 ImportedModel importModel(const std::string& path) {
     const std::string ext = files::extension(path);
     ImportedModel     model;

@@ -63,7 +63,7 @@ std::vector<uint8_t> decodeBase64(const char* text) {
 
 class Importer {
 public:
-    explicit Importer(const std::string& path) : path_(path) {}
+    Importer(const std::string& path, bool onlyClips) : path_(path), onlyClips_(onlyClips) {}
 
     ImportedModel run() {
         model_.sources.push_back(files::stamp(path_));
@@ -77,13 +77,15 @@ public:
         loadBuffers();
         decompressViews();
         check(cgltf_validate(raw));
-        decompressDraco();
-
-        readMaterials();
-        decodeImages();
+        if (!onlyClips_) {
+            decompressDraco();
+            readMaterials();
+            decodeImages();
+        }
         readNodes();
         readAnimations();
-        if (model_.data.indices.empty()) throw std::runtime_error("the file contains no triangles");
+        if (onlyClips_ && model_.rig.clips.empty()) throw std::runtime_error("the file contains no animations");
+        if (!onlyClips_ && model_.data.indices.empty()) throw std::runtime_error("the file contains no triangles");
         return std::move(model_);
     }
 
@@ -467,7 +469,7 @@ private:
             glm::mat4 local;
             cgltf_node_transform_local(node, glm::value_ptr(local));
             world_[index] = parent * local;
-            if (node->mesh && shown) meshNodes.push_back(node);
+            if (node->mesh && shown && !onlyClips_) meshNodes.push_back(node);
             if (rigged_) addRigNode(*node, index, local);
             for (size_t i = node->children_count; i-- > 0;) stack.emplace_back(node->children[i], world_[index]);
         }
@@ -560,10 +562,12 @@ private:
 
     void readAnimations() {
         std::set<std::string> names;
+        std::map<const cgltf_accessor*, std::shared_ptr<const std::vector<float>>> times;
         for (size_t a = 0; a < data_->animations_count; ++a) {
             const cgltf_animation& source = data_->animations[a];
-            AnimationClip          clip;
-            clip.name = unique(source.name, "Animation", names);
+            const std::string             name     = unique(source.name, "Animation", names);
+            float                         duration = 0.0f;
+            std::vector<AnimationChannel> channels;
             for (size_t c = 0; c < source.channels_count; ++c) {
                 const cgltf_animation_channel& in = source.channels[c];
                 if (!in.target_node || !in.sampler || !in.sampler->input || !in.sampler->output) continue;
@@ -584,20 +588,23 @@ private:
                 out.mode = in.sampler->interpolation == cgltf_interpolation_type_step ? AnimationChannel::Mode::Step
                          : in.sampler->interpolation == cgltf_interpolation_type_cubic_spline ? AnimationChannel::Mode::Cubic : AnimationChannel::Mode::Linear;
                 const size_t perKey = components * (out.mode == AnimationChannel::Mode::Cubic ? 3 : 1);
-                out.times  = floats(*in.sampler->input, 1);
+                auto& shared = times[in.sampler->input];  // one list of times is usually used by all channels of a clip
+                if (!shared) shared = std::make_shared<const std::vector<float>>(floats(*in.sampler->input, 1));
+                out.times                      = shared;
+                const std::vector<float>& keys = *shared;
                 out.values = floats(*in.sampler->output, out.path == AnimationChannel::Path::Morphs ? 1 : components);
                 const bool fits   = out.path == AnimationChannel::Path::Morphs || cgltf_num_components(in.sampler->output->type) == components;
-                const bool usable = fits && !out.times.empty() && perKey && out.values.size() >= out.times.size() * perKey && std::is_sorted(out.times.begin(), out.times.end()) &&
-                                    std::all_of(out.times.begin(), out.times.end(), [](float x) { return std::isfinite(x); }) &&
+                const bool usable = fits && !keys.empty() && perKey && out.values.size() >= keys.size() * perKey && std::is_sorted(keys.begin(), keys.end()) &&
+                                    std::all_of(keys.begin(), keys.end(), [](float x) { return std::isfinite(x); }) &&
                                     std::all_of(out.values.begin(), out.values.end(), [](float x) { return std::isfinite(x); });
                 if (!usable) {
-                    importers::note(model_, "the animation \"" + clip.name + "\" is damaged in parts");
+                    importers::note(model_, "the animation \"" + name + "\" is damaged in parts");
                     continue;
                 }
-                clip.duration = std::max(clip.duration, out.times.back());
-                clip.channels.push_back(std::move(out));
+                duration = std::max(duration, keys.back());
+                channels.push_back(std::move(out));
             }
-            if (!clip.channels.empty()) model_.rig.clips.push_back(std::move(clip));
+            if (!channels.empty()) model_.rig.clips.push_back(clips::finish(model_.rig, name, duration, std::move(channels)));
         }
     }
 
@@ -820,6 +827,7 @@ private:
     }
 
     std::string                              path_;
+    bool                                     onlyClips_;
     std::vector<uint8_t>                     file_;
     std::vector<std::vector<uint8_t>>        buffers_;
     std::unique_ptr<cgltf_data, Free>        data_;
@@ -841,4 +849,4 @@ private:
 
 }  // namespace
 
-ImportedModel importers::gltf(const std::string& path) { return Importer(path).run(); }
+ImportedModel importers::gltf(const std::string& path, bool onlyClips) { return Importer(path, onlyClips).run(); }

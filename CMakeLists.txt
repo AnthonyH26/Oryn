@@ -122,7 +122,17 @@ set(DRACO_INSTALL OFF CACHE BOOL "" FORCE)
 declare_sparse(draco  https://github.com/google/draco.git 1.5.9 "src;cmake" EXCLUDE_FROM_ALL SYSTEM)
 declare_sparse(basisu https://github.com/BinomialLLC/basis_universal.git v2_1_0r "transcoder;zstd" SOURCE_SUBDIR _not_a_dir)
 
-FetchContent_MakeAvailable(vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu)
+# miniaudio - sound card and audio files; with stb_vorbis for .ogg
+declare_sparse(miniaudio https://github.com/mackron/miniaudio.git 0.11.26 "extras" SOURCE_SUBDIR _not_a_dir)
+
+FetchContent_MakeAvailable(vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio)
+
+add_library(miniaudio STATIC src/audio/Miniaudio.c)
+target_include_directories(miniaudio SYSTEM PUBLIC ${miniaudio_SOURCE_DIR})
+target_compile_definitions(miniaudio PUBLIC MA_NO_ENCODING MA_NO_GENERATION MA_NO_RESOURCE_MANAGER MA_NO_NODE_GRAPH MA_NO_ENGINE)
+if(MSVC)
+    target_compile_options(miniaudio PRIVATE /w)
+endif()
 
 add_library(basisu_transcoder STATIC ${basisu_SOURCE_DIR}/transcoder/basisu_transcoder.cpp ${basisu_SOURCE_DIR}/zstd/zstddeclib.c)
 target_include_directories(basisu_transcoder SYSTEM PUBLIC ${basisu_SOURCE_DIR}/transcoder)
@@ -136,9 +146,11 @@ find_package(Threads REQUIRED)
 add_library(assets STATIC
     src/core/Jobs.cpp
     src/assets/Lods.cpp
+    src/assets/Clips.cpp
     src/assets/ThirdParty.cpp
     src/assets/Files.cpp
     src/assets/Image.cpp
+    src/assets/Sound.cpp
     src/assets/Compression.cpp
     src/assets/ModelImporter.cpp
     src/assets/GltfImporter.cpp
@@ -149,7 +161,7 @@ add_library(assets STATIC
 target_include_directories(assets PUBLIC src)
 target_include_directories(assets SYSTEM PRIVATE ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR})
 target_link_libraries(assets PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json Threads::Threads
-    meshoptimizer draco::draco basisu_transcoder)
+    meshoptimizer draco::draco basisu_transcoder miniaudio)
 target_compile_definitions(assets PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
 if(MSVC)
     target_compile_options(assets PRIVATE /W4 /permissive- /utf-8)
@@ -225,6 +237,10 @@ endfunction()
 add_library(runtime STATIC
     src/game/Input.cpp
     src/animation/Animation.cpp
+    src/audio/SoundLibrary.cpp
+    src/audio/AudioMixer.cpp
+    src/audio/AudioOutput.cpp
+    src/audio/GameAudio.cpp
     src/runtime/Runtime.cpp
     src/render/MeshLibrary.cpp
     src/render/TextureLibrary.cpp
@@ -235,9 +251,10 @@ add_library(runtime STATIC
     src/scene/SceneIO.cpp
     src/scene/Camera.cpp
     src/scene/CameraDirector.cpp
+    src/physics/Character.cpp
     src/physics/PhysicsWorld.cpp)
 engine_settings(runtime)
-target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt)
+target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt miniaudio)
 
 add_library(graphics STATIC
     src/core/Window.cpp
@@ -277,6 +294,7 @@ add_executable(VulkanEngine
     src/editor/EditorAnimation.cpp
     src/editor/EditorHost.cpp
     src/editor/EditorAssets.cpp
+    src/editor/EditorSound.cpp
     src/editor/ThumbnailAtlas.cpp
     src/plugins/PluginManager.cpp
     src/plugins/McpPlugin.cpp
@@ -306,7 +324,10 @@ add_executable(engine_tests
     tests/asset_tests.cpp
     tests/compression_tests.cpp
     tests/game_tests.cpp
-    tests/animation_tests.cpp)
+    tests/character_tests.cpp
+    tests/animation_tests.cpp
+    tests/animation_bench.cpp
+    tests/audio_tests.cpp)
 target_include_directories(engine_tests PRIVATE src)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(engine_tests PRIVATE runtime agent
@@ -315,6 +336,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs hierarchy cameras obj io physics game animation tools mcp gltf assets compression)
+foreach(suite jobs memory history ecs hierarchy cameras obj io physics character game animation audio tools mcp gltf assets compression)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

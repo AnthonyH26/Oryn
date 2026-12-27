@@ -19,6 +19,7 @@ public:
     float     yaw      = 0.0f;  // radians
     float     pitch    = 0.0f;  // radians
     float     distance = 7.0f;
+    float     arm      = 1e30f;  // while something is in the way, the view is only this far from the target
 
     float fovY      = glm::radians(50.0f);
     float nearPlane = 0.05f;

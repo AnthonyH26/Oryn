@@ -1,0 +1,25 @@
+#pragma once
+
+#include "assets/Sound.h"
+
+#include <set>
+#include <string>
+#include <vector>
+
+// All sounds in use, loaded once each. Ids stay valid for the lifetime of the program; the contents are kept until
+// releaseUnused(), or for as long as they play. Main thread only.
+namespace SoundLibrary {
+
+struct Sound {
+    std::string                      path;
+    std::shared_ptr<const SoundData> data;  // null after releaseUnused()
+};
+
+int          load(const std::string& path, std::string& error);  // returns the id, or -1 with `error` set
+void         preload(const std::vector<std::string>& paths);     // on all cores, so that load() then finds them
+const Sound& get(int id);
+void         releaseUnused(const std::set<int>& used);
+// Reloads a changed file if it is in use, and returns whether it was. What already plays goes on as it was.
+bool         reload(const std::string& path, std::string& error);
+
+}  // namespace SoundLibrary

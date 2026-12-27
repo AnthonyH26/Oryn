@@ -44,7 +44,7 @@ public:
     bool        redoEdit() override { const bool can = history.canRedo(); history.redo(theScene); return can; }
     std::string sceneFile() const override { return path; }
     bool        hasUnsavedChanges() const override { return !theScene.matches(saved); }
-    void        newScene() override { theScene.clear(); saved = theScene.state(); path.clear(); history.reset(theScene); }
+    void        newScene() override { theScene.startNew(); saved = theScene.state(); path.clear(); history.reset(theScene); }
     bool        openSceneFile(const std::string& p, std::string& message) override {
         SceneState s;
         if (!loadScene(p, s, theCamera, message)) return false;
@@ -90,6 +90,8 @@ public:
         game->step(seconds, actions, worldMove);
     }
     Runtime* runtime() override { return game.get(); }
+    std::string character;
+    std::string playerModel() const override { return character; }
     glm::vec3 freeSpot(float) const override { return {float(theScene.entities().size()) * 3.0f, 0, 0}; }
     void      capture(bool, CaptureCallback done) override {
         CapturedImage image{200, 100, std::vector<uint8_t>(200 * 100 * 3, 128)};
@@ -229,6 +231,31 @@ static void testAnimationTools() {
     call("change_game", {{"change", {{{"entity", "Robo"}, {"play", "Fly"}}}}});
     CHECK(call.failed);
     call("control_play", {{"action", "stop"}});
+
+    // Characters: as the default player, from a model with such clips, by the preset, and with the clips of another file.
+    host.character = files::toUtf8(files::toPath(TEST_DATA_DIR) / "../../assets/characters/mannequin.glb");
+    r = call("create_entities", {{"entities", {{{"name", "Hero"}, {"player", {{"jumpHeight", 2}}}, {"position", {20, 0.92, 0}}}, {{"name", "Bot"}, {"mesh", {{"model", robot}}}, {"player", {{"moveSpeed", 1}}}},
+                                               {{"name", "Extra"}, {"mesh", {{"model", host.character}}}, {"position", {40, 0.92, 0}}, {"animation", {{"preset", "locomotion"}, {"rootMotion", true}, {"clipFiles", {host.character}}}}}}}});
+    CHECK(!call.failed && r["created"][0]["player"]["turnSpeed"] == 720 && r["created"][0]["player"]["jumpHeight"] == 2 && r["created"][0]["player"]["moveSpeed"] > 2.5 && r["created"][0]["animation"]["layers"][0]["states"].size() == 4);
+    CHECK(r["created"][1]["player"]["moveSpeed"] == 1 && r["created"][1]["animation"]["layers"][0]["states"].size() == 2);
+    CHECK(r["created"][2]["animation"]["rootMotion"] == true && r["created"][2]["clips"].size() == 2 * r["created"][0]["clips"].size() && !r["created"][2].contains("clipNotes"));
+    r = call("get_model", {{"entity", "Extra"}});
+    const auto clip = [&](const char* n) { return *std::find_if(r["clips"].begin(), r["clips"].end(), [&](const json& c) { return c["name"] == n; }); };
+    CHECK(!call.failed && clip("mannequin/Roll_RM")["travels"] == true && !clip("Walk_Loop").contains("travels") && clip("Walk_Loop")["groundSpeed"] > 0.7);
+    const SceneState made = scene.state();
+    for (const json& bad : {json{{"preset", "dance"}}, json{{"clipFiles", {"none.glb"}}}, json{{"clipFiles", 3}}}) {
+        call("update_entities", {{"updates", {{{"entity", "Extra"}, {"animation", bad}}}}});
+        CHECK(call.failed && scene.state() == made);
+    }
+    call("change_game", {{"change", {{{"entity", "Extra"}, {"play", "Roll_RM"}}}}});
+    CHECK(call.failed);  // not playing
+    call("step_simulation", {{"seconds", 0.1}});
+    call("change_game", {{"change", {{{"entity", "Extra"}, {"play", "mannequin/Roll_RM"}, {"fade", 0}}}}});
+    r = call("step_simulation", {{"seconds", 1}, {"move", {1, 0}}});
+    const auto moved = [&](const char* n) { return std::any_of(r["moved"].begin(), r["moved"].end(), [&](const json& m) { return m["name"] == n || (m.contains("entity") && m["entity"]["name"] == n); }); };
+    CHECK(!call.failed && moved("Hero") && moved("Extra"));
+    call("control_play", {{"action", "stop"}});
+    CHECK(scene.state() == made);
 }
 
 // Input mapping, rays, events and changes of the running game.
@@ -244,11 +271,11 @@ static void testGameTools() {
     CHECK(!call.failed);
 
     json r = call("get_input");
-    CHECK(!call.failed && r["actions"].size() == 3 && r["sources"].size() == kInputSources);
+    CHECK(!call.failed && r["actions"].size() == 6 && r["sources"].size() == kInputSources);
     r = call("set_input", {{"actions", {{{"name", "Fire"}, {"bindings", {"MouseLeft", "PadRightTrigger"}}},
                                         {{"name", "Jump"}, {"bindings", {"J"}}},
                                         {{"name", "Lean"}, {"kind", "axis"}, {"bindings", {{{"source", "Q"}, {"direction", {-1}}}, "E"}}}}}});
-    CHECK(!call.failed && scene.environment.input.actions.size() == 5 && scene.environment.input.find("Lean")->bindings[0].direction.x == -1.0f);
+    CHECK(!call.failed && scene.environment.input.actions.size() == 8 && scene.environment.input.find("Lean")->bindings[0].direction.x == -1.0f);
     CHECK(scene.environment.input.find("Jump")->bindings.size() == 1);
     for (const json& bad : {json{{"name", "X"}, {"bindings", {"Nope"}}}, json{{"name", ""}}, json{{"name", "X"}, {"kind", "wheel"}}, json{{"name", "X"}, {"keys", {"A"}}}, json(3)}) {
         const InputMap before = scene.environment.input;
@@ -282,9 +309,12 @@ static void testGameTools() {
     // Walking through the gate, by action and by direction.
     const SceneState edited = host.backup;
     host.theCamera.yaw      = 0.0f;
-    r = call("step_simulation", {{"seconds", 1}, {"actions", {{"Move", {0, 1}}, {"Fire", true}}}});
+    r = call("step_simulation", {{"seconds", 1}, {"actions", {{"Move", {0, 1}}, {"Fire", true}, {"Sprint", true}}}});
+    CHECK(!call.failed && r["players"].size() == 1 && r["players"][0]["name"] == "Hero" && r["players"][0]["grounded"] == true && r["players"][0]["crouching"] == false && std::abs(r["players"][0]["velocity"][2].get<float>() + 8.0f) < 0.01f);
     CHECK(!call.failed && std::any_of(r["events"]["list"].begin(), r["events"]["list"].end(), [](const json& e) { return e["type"] == "triggerEnter" && e["entity"]["name"] == "Gate" && e["other"]["name"] == "Hero"; }));
     const auto last = r["events"]["last"];
+    r = call("step_simulation", {{"seconds", 0.2}, {"actions", {{"Crouch", true}}}});
+    CHECK(!call.failed && r["players"][0]["crouching"] == true);
     call("step_simulation", {{"seconds", 1}, {"actions", {{"Dance", true}}}});
     CHECK(call.failed);
 
@@ -364,7 +394,47 @@ static void testAssetTools() {
     CHECK(!call.failed);
 }
 
+std::string writeTone(const char* name, float seconds, float amplitude);  // audio_tests.cpp
+
+static void testSoundTools() {
+    const std::string file = files::normalized(writeTone("agent.wav", 1.0f, 0.5f));
+    FakeHost          host;
+    AgentTools        tools(host);
+    Caller            call{tools};
+    call("get_audio");
+    CHECK(call.failed);
+    json made = call("create_entities", {{"entities", json::array({
+        {{"name", "Bell"}, {"position", {0, 1, 0}}, {"sound", {{"file", file}, {"start", "code"}, {"range", 50}}}},
+        {{"name", "Radio"}, {"position", {0, 1, 5}}, {"sound", {{"file", file}, {"loop", true}, {"spatial", false}, {"group", "Music"}}}},
+        {{"name", "Ears"}, {"position", {0, 1, 1}}, {"listener", json::object()}}})}});
+    CHECK(!call.failed && host.theScene.entities().size() == 3);
+    call("update_entities", {{"updates", {{{"entity", "Bell"}, {"sound", {{"volume", 0.5}}}}}}});
+    CHECK(!call.failed && host.theScene.find<AudioSource>(host.theScene.entities()[0])->volume == 0.5f && host.theScene.find<AudioSource>(host.theScene.entities()[0])->range == 50.0f);
+    call("update_entities", {{"updates", {{{"entity", "Bell"}, {"sound", {{"loudness", 1}}}}}}});
+    CHECK(call.failed);
+
+    const json env = call("set_environment", {{"audio", {{"groups", {{"Music", 0.5}, {"Speech", nullptr}, {"Rain", 0.1}}}}}});
+    CHECK(!call.failed && host.theScene.environment.audio.groups.size() == 3 && host.theScene.environment.audio.groups[0].volume == 0.5f);
+
+    json stepped = call("step_simulation", {{"seconds", 0.3}});
+    CHECK(!call.failed && stepped["sounds"]["count"] == 1 && stepped["sounds"]["playing"][0]["entity"]["name"] == "Radio" && stepped["sounds"]["loudness"]["peakDb"] > -14.0);
+    CHECK(std::any_of(stepped["events"]["list"].begin(), stepped["events"]["list"].end(), [](const json& e) { return e["type"] == "soundStart" && e["file"] == "agent.wav"; }));
+    call("change_game", {{"change", {{{"entity", "Bell"}, {"playSound", true}}, {{"entity", "Radio"}, {"playSound", false}}}}, {"volumes", {{"Master", 0.5}}}});
+    CHECK(!call.failed);
+    call("step_simulation", {{"seconds", 0.2}});
+    const json heard = call("get_audio");
+    CHECK(heard["count"] == 1 && heard["playing"][0]["entity"]["name"] == "Bell" && std::abs(heard["playing"][0]["volume"].get<float>() - 0.25f) < 0.01f);
+    CHECK(heard["playing"][0]["distance"] == 1.0 && heard["listener"]["entity"] == "Ears" && heard["volumes"]["volume"] == 0.5);
+    call("change_game", {{"change", {{{"entity", "Ears"}, {"playSound", true}}}}});
+    CHECK(call.failed);
+    call("change_game", {{"volumes", {{"Nothing", 1}}}});
+    CHECK(call.failed);
+    host.stop();
+    CHECK(host.theScene.environment.audio.volume == 1.0f);
+}
+
 void testTools() {
+    testSoundTools();
     testAssetTools();
     testHierarchyTools();
     testGameTools();
@@ -434,7 +504,9 @@ void testTools() {
     call("update_entities", {{"updates", {{{"entity", "Ball"}, {"material", {{"color", {0, 0.3, 1}}}}}, {{"entity", ids[1]}, {"name", "Floor"}}}}});
     CHECK(!call.failed && nth.get<Surface>(0)->color.z == 1.0f && nth.get<RigidBody>(0)->mass == 3.0f && host.theScene.name(host.theScene.entities()[3]) == "Floor");
     call("set_environment", {{"gravity", 1.6}});
-    CHECK(!call.failed && host.theScene.environment.gravity == 1.6f && host.theScene.environment.shadows);
+    CHECK(!call.failed && host.theScene.environment.gravity == 1.6f && host.theScene.environment.ambient == 1.0f);
+    call("set_environment", {{"sunIntensity", 2}});  // the sun is an entity
+    CHECK(call.failed);
     call("undo");
     CHECK(host.theScene.environment.gravity == 9.81f);
 
@@ -485,7 +557,9 @@ void testTools() {
     call("save_scene");
     CHECK(!call.failed);
     call("new_scene");
-    CHECK(!call.failed && nth.size() == 0);
+    CHECK(!call.failed && nth.size() == 1 && host.theScene.sun() == host.theScene.entities()[0] && host.theScene.selected == entt::null);
+    call("undo");  // not a step of its own
+    CHECK(call.failed && nth.size() == 1);
     call("save_scene", {{"path", file}});
     CHECK(call.failed);
     call("open_scene", {{"path", file}});
