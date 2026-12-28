@@ -10,6 +10,7 @@
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
 #include "render/MeshLibrary.h"
+#include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
 #include "script/Scripting.h"
 
@@ -136,6 +137,7 @@ void Editor::updateAssets() {
         }
         const int before = TextureLibrary::count();
         if (!isTextureFile(path)) continue;
+        if (SkyLibrary::reload(path, error)) updated.push_back(files::fileName(path));
         for (int id = 0; id < before; ++id) {
             if (TextureLibrary::get(id).path != path) continue;
             if (TextureLibrary::reload(path, error)) updated.push_back(files::fileName(path));
@@ -232,6 +234,50 @@ glm::vec3 Editor::dropPoint(const glm::vec2& mouse) const {
     return p;
 }
 
+void Editor::setSky(const std::string& path) {
+    Environment& env = scene_.environment;
+    std::string  error;
+    const int    id = path.empty() ? -1 : SkyLibrary::load(path, error);
+    if (!path.empty() && id < 0) return notify("Could not use " + files::fileName(path) + " as the sky: " + error, true);
+    env.sky   = path.empty() ? "" : files::normalized(path);
+    env.skyId = id;
+}
+
+void Editor::drawSkySlot() {
+    Environment& env = scene_.environment;
+    ui::propertyLabel("Sky picture");
+    const float  height = ImGui::GetFrameHeight(), gap = ui::px(4);
+    const bool   used   = !env.sky.empty();
+    std::string  chosen;
+    if (ImGui::Button(((used ? files::fileName(env.sky) : "None") + "##sky").c_str(), ImVec2(ImGui::GetContentRegionAvail().x - (used ? height + gap : 0.0f), height))) ImGui::OpenPopup("skies");
+    ImGui::SetItemTooltip("%s", used && env.skyId < 0 ? ("Missing: " + env.sky).c_str() : "A picture of all directions, twice as wide as high, best a .hdr file.\nIt is seen behind everything, lights the scene and is reflected. Click to choose, or drop one here");
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kPayload)) {
+            chosen = static_cast<const char*>(payload->Data);
+            if (!isTextureFile(chosen)) notify("This is not a picture", true), chosen.clear();
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::BeginPopup("skies")) {
+        if (ImGui::Selectable("Browse...")) chosen = FileDialog::open(window_.handle(), FileDialog::Type::Texture);
+        ImGui::Separator();
+        for (const AssetInfo& a : assets_->assets()) if (files::extension(a.path) == ".hdr" && ImGui::Selectable((a.name + "##" + a.path).c_str(), a.path == env.sky)) chosen = a.path;
+        ImGui::EndPopup();
+    }
+    if (used) {
+        ImGui::SameLine(0.0f, gap);
+        if (ui::iconButton("##clearSky", ui::Icon::Trash, nullptr, ImVec2(height, height))) setSky("");
+        ImGui::SetItemTooltip("Remove the sky");
+    }
+    if (!chosen.empty()) setSky(chosen);
+    if (env.sky.empty()) return;
+    ui::propertyLabel("Brightness");
+    ImGui::SliderFloat("##skyBrightness", &env.skyBrightness, 0.0f, 4.0f, "%.2f");
+    ui::propertyLabel("Turned");
+    ImGui::SliderFloat("##skyRotation", &env.skyRotation, -180.0f, 180.0f, "%.0f°");
+    ImGui::SetItemTooltip("To bring its sun to where the sun of the scene is");
+}
+
 void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
     if (playing()) return notify("Stop the game before changing the scene", true);
     if (const AssetInfo* info = assets_->find(path); info && info->preview.onlyClips()) {
@@ -251,11 +297,12 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
         addScript(entity, path);
     } else if (isTextureFile(path)) {
         const entt::entity entity = pickMesh(mouse, nullptr);
+        if (entity == entt::null && files::extension(path) == ".hdr") return setSky(path);
         if (entity == entt::null) return notify("Drop textures onto an object", true);
         scene_.selected = entity;
         applyTexture(entity, guessTextureSlot(path), path);
     } else {
-        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .tga, .bmp, .ktx2), sounds (.wav, .ogg, .mp3, .flac) and scripts (.py) can be dropped here", true);
+        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .tga, .bmp, .ktx2, .hdr), sounds (.wav, .ogg, .mp3, .flac) and scripts (.py) can be dropped here", true);
     }
 }
 

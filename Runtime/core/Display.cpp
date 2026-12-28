@@ -50,7 +50,18 @@ std::vector<std::string> displayResolutions(const Window& window) {
 Display::Display(Window& window, Renderer& renderer, int width, int height)
     : window_(window), renderer_(renderer), width_(width), height_(height), fullscreen_(window.fullscreen()), resolution_(GameSettings::kAutomatic) {}
 
+void Display::applyHdr(const GameSettings& settings) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!settings.find(GameSettings::kHdr) || (revision_ == settings.revision() && now < lookAgain_)) return;
+    lookAgain_ = now + std::chrono::seconds(1);
+    const auto screen = settings.on(GameSettings::kHdr) ? screens_.of(window_) : std::nullopt;
+    if (!screen) return renderer_.setHdr(std::nullopt);
+    const float white = std::min(screen->white * static_cast<float>(settings.number(GameSettings::kHdrBrightness, 1.0)), screen->peak);
+    renderer_.setHdr(Renderer::Hdr{white, screen->peak});
+}
+
 void Display::apply(const GameSettings& settings) {
+    applyHdr(settings);
     if (revision_ == settings.revision()) return;
     revision_ = settings.revision();
     const bool        fullscreen = settings.on(GameSettings::kFullscreen);
@@ -62,6 +73,7 @@ void Display::apply(const GameSettings& settings) {
         window_.setMode(fullscreen, w, h, exact);
         fullscreen_ = fullscreen, resolution_ = resolution;
     }
+    renderer_.setQuality(Quality::chosen(settings, renderer_.suggestedQuality()));
     renderer_.setVsync(settings.on(GameSettings::kVsync));
     const std::string limit = settings.text(GameSettings::kFpsLimit);
     limit_                  = std::max(std::atoi(limit.c_str()), 0);

@@ -110,7 +110,7 @@ void testInProject() {
     CHECK(loadProject(p.filePath()) == p);
     std::string why;
     G           s(p.allSettings(), "");
-    CHECK(s.number("volume", 0) == 0.5 && s.on("fullscreen") && !s.set("fullscreen", false, why) && s.set("difficulty", std::string("Easy"), why) && !s.set("blood", false, why) && s.find("volume:Birds") && s.all().size() == G::builtIn().size() + 4);
+    CHECK(s.number("volume", 0) == 0.5 && s.on("fullscreen") && !s.set("fullscreen", false, why) && s.set("difficulty", std::string("Easy"), why) && !s.set("blood", false, why) && s.find("volume:Birds") && s.all().size() == G::builtIn().size() + 4 - 2);  // without those for HDR
     CHECK(!p.letPlayersChooseAll());
     const auto refused = [&](const GameSetting& bad) {
         Project q = p;
@@ -120,7 +120,7 @@ void testInProject() {
     };
     CHECK(refused(volume) && refused({"", "x"}) && refused({"a/b", "x"}) && refused({"close", "x"}) && refused({"n", "n", Kind::Number, 9.0, 0, 1}) && refused({"c", "c", Kind::Choice, std::string("x")}) && refused({"vsync", "x", Kind::Number, 0.0}));
     p.settings = {*G::builtIn("volume")};
-    CHECK(p.letPlayersChooseAll() && p.settings.size() == G::builtIn().size() && p.settings[0].players);
+    CHECK(p.letPlayersChooseAll() && p.settings.size() == G::builtIn().size() - 2 && p.settings[0].players);
     CHECK(playerSettingsFile(p, "", false) != savedGamesFolder(p, "", false) && playerSettingsFile(p, "", true).ends_with("settings.json"));
 }
 

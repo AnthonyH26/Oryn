@@ -279,14 +279,16 @@ set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers, which become part of the program
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
-set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag)
+set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag
+    depth.frag resolve.comp bloom.comp ao.comp ao_blur.comp final.vert final.frag sky.frag sky.comp)
+file(GLOB SHADER_PARTS CONFIGURE_DEPENDS ${SHADER_SRC_DIR}/*.glsl)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})
     set(out ${SHADER_OUT_DIR}/${shader}.inc)
     add_custom_command(
         OUTPUT  ${out}
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.3 -O -mfmt=num -o ${out} ${SHADER_SRC_DIR}/${shader}
-        DEPENDS ${SHADER_SRC_DIR}/${shader} ${SHADER_SRC_DIR}/frame.glsl ${SHADER_SRC_DIR}/vertex.glsl ${SHADER_SRC_DIR}/particles.glsl
+        DEPENDS ${SHADER_SRC_DIR}/${shader} ${SHADER_PARTS}
         COMMENT "Compiling shader ${shader}")
     list(APPEND SPIRV_FILES ${out})
 endforeach()
@@ -316,6 +318,8 @@ add_library(runtime STATIC
     Runtime/project/Project.cpp
     Runtime/render/MeshLibrary.cpp
     Runtime/render/TextureLibrary.cpp
+    Runtime/render/Quality.cpp
+    Runtime/render/SkyLibrary.cpp
     Runtime/scene/Components.cpp
     Runtime/scene/Scene.cpp
     Runtime/scene/WorldTransforms.cpp
@@ -349,8 +353,12 @@ add_library(graphics STATIC
     Runtime/core/Window.cpp
     Runtime/core/InputDevices.cpp
     Runtime/core/Display.cpp
+    Runtime/core/HdrScreen.cpp
     Runtime/render/VulkanContext.cpp
     Runtime/render/Swapchain.cpp
+    Runtime/render/PostProcess.cpp
+    Runtime/render/SkyMap.cpp
+    Runtime/render/DxgiPresenter.cpp
     Runtime/render/GpuMemory.cpp
     Runtime/render/GpuTextures.cpp
     Runtime/render/GpuScene.cpp
@@ -360,7 +368,7 @@ target_include_directories(graphics SYSTEM PUBLIC ${vma_SOURCE_DIR}/include)
 target_link_libraries(graphics PUBLIC runtime volk glfw imgui)
 target_include_directories(graphics PRIVATE ${CMAKE_BINARY_DIR}/generated)
 if(WIN32)
-    target_link_libraries(graphics PRIVATE dwmapi)  # dark title bar
+    target_link_libraries(graphics PRIVATE dwmapi dxgi d3d11)  # dark title bar, and what the screen can show
 endif()
 add_dependencies(graphics shaders)
 
@@ -505,7 +513,7 @@ add_executable(engine_tests
     tests/script_tests.cpp
     tests/project_tests.cpp
     tests/block_tests.cpp tests/ui_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
-    tests/recovery_tests.cpp
+    tests/recovery_tests.cpp tests/picture_tests.cpp
     Editor/editor/Recovery.cpp
     Editor/core/FileTypes.cpp)
 target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # bc7decomp
@@ -519,6 +527,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

@@ -764,6 +764,7 @@ void testParticles();
 void benchParticles();
 void testGameUi();  // ui_tests.cpp
 void testGameSettings();  // settings_tests.cpp
+void testPicture();       // picture_tests.cpp
 void benchGameUi();
 void testSaves();  // save_tests.cpp
 void benchSaves();
@@ -800,6 +801,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "gameui") testGameUi();
         if (only == "benchGameUi") benchGameUi();
         if (only.empty() || only == "settings") testGameSettings();
+        if (only.empty() || only == "picture") testPicture();
         if (only.empty() || only == "saves") testSaves();
         if (only == "benchSaves") benchSaves();
         if (only.empty() || only == "character") testCharacter();

@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "post.glsl"
+
+// The glow around bright things: what is brighter than white, made smaller step by step, and larger again.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const int STEP = 0;  // 0 = first, smaller, 1 = smaller, 2 = larger
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D result;
+
+vec3 at(vec2 uv) { return textureLod(source, uv, 0.0).rgb; }
+float brightest(vec3 c) { return max(c.r, max(c.g, c.b)); }
+
+// Only what is brighter than about 1, without a hard edge.
+vec3 bright(vec3 c) {
+    c = min(c, vec3(64.0));  // a single pixel must not light up the whole picture
+    float b = brightest(c), soft = clamp(b - 0.8, 0.0, 0.6);
+    return c * max(soft * soft / 1.2, b - 1.1) / max(b, 1e-4);
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result);
+    if (any(greaterThanEqual(id, size))) return;
+    vec2 uv = (vec2(id) + 0.5) / vec2(size), t = pc.a.xy;  // size of a pixel of the source
+    vec3 c;
+    if (STEP == 2) {  // 3 x 3 with weights, and what this level has itself
+        c  = at(uv) * 4.0;
+        c += (at(uv + vec2(t.x, 0)) + at(uv - vec2(t.x, 0)) + at(uv + vec2(0, t.y)) + at(uv - vec2(0, t.y))) * 2.0;
+        c += at(uv + t) + at(uv - t) + at(uv + vec2(t.x, -t.y)) + at(uv + vec2(-t.x, t.y));
+        c  = mix(textureLod(other, uv, 0.0).rgb, c / 16.0, pc.a.z);
+    } else {  // 13 places, which doesn't flicker like 4 would (after Jorge Jimenez)
+        vec3 m[4] = vec3[](at(uv + vec2(-t.x, -t.y)), at(uv + vec2(t.x, -t.y)), at(uv + vec2(-t.x, t.y)), at(uv + t));
+        vec3 l = at(uv - vec2(2.0 * t.x, 0)), r = at(uv + vec2(2.0 * t.x, 0)), u = at(uv - vec2(0, 2.0 * t.y)), d = at(uv + vec2(0, 2.0 * t.y)), n = at(uv);
+        vec3 g[5] = vec3[]((m[0] + m[1] + m[2] + m[3]) * 0.25, (at(uv - 2.0 * t) + u + l + n) * 0.25, (at(uv + vec2(2.0, -2.0) * t) + u + r + n) * 0.25,
+                           (at(uv + vec2(-2.0, 2.0) * t) + d + l + n) * 0.25, (at(uv + 2.0 * t) + d + r + n) * 0.25);
+        float sum = 0.0;
+        c         = vec3(0.0);
+        for (int i = 0; i < 5; ++i) {
+            float w = i == 0 ? 0.5 : 0.125;
+            if (STEP == 0) g[i] = bright(g[i]), w /= 1.0 + brightest(g[i]);
+            c += g[i] * w, sum += w;
+        }
+        c /= sum;
+    }
+    imageStore(result, id, vec4(c, 1.0));
+}

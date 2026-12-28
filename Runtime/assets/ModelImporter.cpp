@@ -72,7 +72,7 @@ bool isModelFile(const std::string& path) {
 
 bool isTextureFile(const std::string& path) {
     const std::string ext = files::extension(path);
-    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".ktx2";
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".ktx2" || ext == ".hdr";
 }
 
 void importers::note(ImportedModel& model, const std::string& text) {

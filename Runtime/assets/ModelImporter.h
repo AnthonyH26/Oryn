@@ -30,7 +30,7 @@ struct ImportedModel {
 };
 
 bool isModelFile(const std::string& path);    // by extension: .glb, .gltf, .obj
-bool isTextureFile(const std::string& path);  // .png, .jpg, .jpeg, .tga, .bmp, .ktx2
+bool isTextureFile(const std::string& path);  // .png, .jpg, .jpeg, .tga, .bmp, .ktx2, .hdr
 
 // Throws std::exception with a readable message. Uses no shared state, so it can run on any thread.
 ImportedModel importModel(const std::string& path);

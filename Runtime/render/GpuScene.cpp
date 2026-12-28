@@ -99,6 +99,7 @@ void GpuScene::update(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything)
 
 void GpuScene::free(GpuGarbage& g) {
     for (GpuBuffer& b : g.buffers) ctx_.destroy(b);
+    for (VkImageView v : g.views) vkDestroyImageView(ctx_.device, v, nullptr);
     for (GpuImage& i : g.images) ctx_.destroy(i);
     freeSlots_.insert(freeSlots_.end(), g.textureSlots.begin(), g.textureSlots.end());
     for (const auto& r : g.ranges) if (r.generation == generation_) vmaVirtualFree(r.vertices ? vertexSpace_ : indexSpace_, r.allocation);
@@ -345,9 +346,21 @@ void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, bool eve
         for (const int id : fresh) {
             const TextureLibrary::Texture& source  = TextureLibrary::get(id);
             Texture&                       texture = textures_[static_cast<size_t>(id)];
-            std::memcpy(staging.mapped + at, source.image.bytes().data(), source.image.bytes().size());
-            texture.image = source.image.blocks.empty() ? uploader_.record(cmd, source.image.width, source.image.height, source.srgb, staging.buffer, at)
-                                                        : uploader_.recordBlocks(cmd, source.image.width, source.image.height, source.srgb, staging.buffer, at);
+            const int longest = std::max(source.image.width, source.image.height);
+            if (!source.image.blocks.empty()) {  // they have all smaller sizes already
+                int skip = 0;
+                while ((longest >> skip) > maxTexture) ++skip;
+                const int    w = std::max(source.image.width >> skip, 1), h = std::max(source.image.height >> skip, 1);
+                const size_t rest = Image::blockBytes(w, h);
+                std::memcpy(staging.mapped + at, source.image.blocks.data() + (source.image.blocks.size() - rest), rest);
+                texture.image = uploader_.recordBlocks(cmd, w, h, source.srgb, staging.buffer, at);
+            } else {
+                const bool   large = longest > maxTexture && !source.path.starts_with(TextureLibrary::kOwn);
+                const Image  smaller = large ? shrinkImage(source.image, maxTexture) : Image{};
+                const Image& image   = large ? smaller : source.image;
+                std::memcpy(staging.mapped + at, image.rgba.data(), image.rgba.size());
+                texture.image = uploader_.record(cmd, image.width, image.height, source.srgb, staging.buffer, at);
+            }
             texture.slot  = addTexture(texture.image, source.sampler);
             at += aligned(source.image.bytes().size());
             TextureLibrary::releasePixels(id);

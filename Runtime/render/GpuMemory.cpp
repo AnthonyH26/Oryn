@@ -57,14 +57,14 @@ GpuBuffer VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usag
     return b;
 }
 
-GpuImage VulkanContext::createImage(const VkImageCreateInfo& info, VkImageAspectFlags aspect) const {
+GpuImage VulkanContext::createImage(const VkImageCreateInfo& info, VkImageAspectFlags aspect, bool array) const {
     GpuImage                img;
     VmaAllocationCreateInfo ai{};
     ai.usage = VMA_MEMORY_USAGE_AUTO;
     VK_CHECK(vmaCreateImage(allocator, &info, &ai, &img.image, &img.memory, nullptr));
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image            = img.image;
-    vi.viewType         = info.arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    vi.viewType         = array || info.arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     vi.format           = info.format;
     vi.subresourceRange = {aspect, 0, info.mipLevels, 0, info.arrayLayers};
     VK_CHECK(vkCreateImageView(device, &vi, nullptr, &img.view));

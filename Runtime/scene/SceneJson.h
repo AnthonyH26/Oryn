@@ -24,13 +24,13 @@ json toJson(const glm::vec3& v);
 json toJson(const glm::quat& q);  // w, x, y, z
 
 // Everything that the text of a scene file refers to, by the path as written there. `owner` is the JSON object that contains it.
-enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script };
+enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script, Sky };
 void forEachFile(json& scene, const std::function<void(FileUse use, json& path, json& owner)>& f);
 
 // {"name", "parent" (an id, if any), "position", "rotation", "scale"} plus one object per component: "mesh", "material", "light", "rigidBody"
 // and "player". File paths are relative to baseDir.
 json toJson(const EntityData& e, const std::filesystem::path& baseDir);
-json toJson(const Environment& env);
+json toJson(const Environment& env, const std::filesystem::path& baseDir);
 json toJson(const AudioSettings& audio);
 json toJson(const CollisionLayers& layers);  // for each one the names of those that it passes through
 
@@ -52,7 +52,7 @@ void setComponent(oryn::Entity entity, const std::string& key, const json& j, co
 json toJson(const ScriptValue& value);  // a bool, number, text or list of 3 numbers; {"entity": id or null}
 void read(const json& j, ScriptValue& value);
 
-void read(const json& j, Environment& env);  // without the input
+void read(const json& j, Environment& env, const std::filesystem::path& baseDir, std::string& warning);  // without the input
 void read(const json& j, AudioSettings& audio);  // adds or changes the given groups; null removes one
 void read(const json& j, CollisionLayers& layers);  // likewise
 

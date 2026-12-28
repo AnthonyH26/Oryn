@@ -94,12 +94,11 @@ Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& sc
     info.DescriptorPool      = imguiPool_;
     info.MinImageCount       = 2;
     info.ImageCount          = std::max(renderer_.imageCount(), 2u);
-    info.MSAASamples         = renderer_.sampleCount();
+    info.MSAASamples         = VK_SAMPLE_COUNT_1_BIT;
     info.UseDynamicRendering = true;
     info.PipelineRenderingCreateInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     info.PipelineRenderingCreateInfo.colorAttachmentCount    = 1;
     info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &colorFormat_;
-    info.PipelineRenderingCreateInfo.depthAttachmentFormat   = renderer_.depthFormat();
     info.CheckVkResultFn     = checkVk;
     if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("Failed to initialize ImGui Vulkan backend");
 
@@ -320,6 +319,15 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Shows where characters with a Navigator can walk. The settings are in Environment");
         ImGui::MenuItem("Collision Shapes", nullptr, &showCollision_);
         ImGui::SetItemTooltip("Draws what objects really collide as, also while playing.\nGreen: static. Orange: dynamic. Yellow: triggers. Blue: players");
+        if (ImGui::BeginMenu("Picture Quality")) {
+            const std::string suits = std::string("Automatic (") + Quality::name(renderer_.suggestedQuality()) + ")";
+            for (const std::string& name : {"Automatic", "Low", "Medium", "High", "Very high"}) {
+                std::string ignored;
+                if (ImGui::MenuItem(name == "Automatic" ? suits.c_str() : name.c_str(), nullptr, quality_ == name)) setPictureQuality(name, ignored), saveRecents();
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::SetItemTooltip("Only of this editor. What players can choose is in Game Settings");
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();
@@ -1145,9 +1153,10 @@ void Editor::drawEnvironment() {
 
         ImGui::Dummy(ImVec2(0, ui::px(4)));
         ui::sectionHeader("Sky");
+        drawSkySlot();
         ui::propertyLabel("Ambient");
         ImGui::SliderFloat("##ambient", &env.ambient, 0.0f, 3.0f, "%.2f");
-        ImGui::SetItemTooltip("Light from all sides. The sky only shines while the scene has a sun;\nfor a dim night, set the intensity of the sun to 0 instead of deleting it");
+        ImGui::SetItemTooltip("Light from all sides. Without a sky picture, it only shines while the scene has a sun;\nfor a dim night, set the intensity of the sun to 0 instead of deleting it");
         ui::propertyLabel("Backdrop");
         ImGui::ColorEdit3("##background", &env.background.x);
         ui::propertyLabel("Fog");
@@ -1160,6 +1169,28 @@ void Editor::drawEnvironment() {
         ui::propertyLabel("Exposure");
         ImGui::SliderFloat("##exposure", &env.exposure, 0.0f, 4.0f, "%.2f");
         ImGui::SetItemTooltip("Brightness of the whole picture");
+
+        ImGui::Dummy(ImVec2(0, ui::px(4)));
+        ui::sectionHeader("Picture");
+        ui::propertyLabel("Bright light");
+        static constexpr const char* kTones[] = {"Neutral", "Filmic", "Cut off"};
+        int                          tone     = static_cast<int>(env.toneMapping);
+        if (ImGui::Combo("##tones", &tone, kTones, 3)) env.toneMapping = static_cast<ToneMapping>(tone);
+        ImGui::SetItemTooltip("How light that is brighter than the screen is shown.\nNeutral keeps colors as they are, Filmic has more contrast and softer highlights");
+        ui::propertyLabel("Contrast");
+        ImGui::SliderFloat("##contrast", &env.contrast, 0.5f, 1.5f, "%.2f");
+        ui::propertyLabel("Colors");
+        ImGui::SliderFloat("##saturation", &env.saturation, 0.0f, 2.0f, "%.2f");
+        ImGui::SetItemTooltip("0 is black and white");
+        ui::propertyLabel("Glow");
+        ImGui::SliderFloat("##bloom", &env.bloom, 0.0f, 2.0f, env.bloom > 0.0f ? "%.2f" : "None");
+        ImGui::SetItemTooltip("Around what is very bright, such as flames and strongly glowing materials");
+        ui::propertyLabel("Dark corners");
+        ImGui::SliderFloat("##occlusion", &env.occlusion, 0.0f, 2.0f, env.occlusion > 0.0f ? "%.2f" : "None");
+        ImGui::SetItemTooltip("Less light from the sky where little of it can be seen: in corners, and where things touch.\nNot in low quality");
+        ui::propertyLabel("Shadow range");
+        ImGui::DragFloat("##shadowDistance", &env.shadowDistance, 1.0f, 5.0f, 5000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Up to where the sun casts shadows. The farther, the less sharp they are");
 
         ImGui::Dummy(ImVec2(0, ui::px(4)));
         ui::sectionHeader("World");
@@ -1260,6 +1291,10 @@ void Editor::updatePerformance(float deltaSeconds) {
     perf_.frameMs       = statsSeconds_ * 1000.0f / static_cast<float>(statsFrames_);
     perf_.fps           = 1000.0f / std::max(perf_.frameMs, 0.001f);
     perf_.render        = renderer_.stats();
+    perf_.quality       = quality_;
+    perf_.samples       = static_cast<int>(renderer_.sampleCount());
+    perf_.width         = static_cast<int>(renderer_.sceneExtent().width);
+    perf_.height        = static_cast<int>(renderer_.sceneExtent().height);
     perf_.processMemory = processMemory();
     perf_.threads       = jobs::threads();
     statsSeconds_       = 0.0f;
@@ -1298,6 +1333,9 @@ void Editor::drawPerformance() {
             row("GPU", number("%.2f ms", static_cast<double>(r.gpuMs)), "Everything that the graphics card does");
             row("GPU culling", number("%.2f ms", static_cast<double>(r.gpuCullMs)), "Finding out what is visible, and which lights matter where");
             row("GPU shadows", number("%.2f ms", static_cast<double>(r.gpuShadowMs)), "Only shadow maps in which something has changed");
+            row("GPU scene", number("%.2f ms", static_cast<double>(r.gpuSceneMs)), "Objects, light and particles");
+            row("GPU effects", number("%.2f ms", static_cast<double>(r.gpuEffectsMs)), "Dark corners, glow and the final picture");
+            row("Resolution", std::to_string(perf_.width) + " x " + std::to_string(perf_.height), "Of the scene. It depends on View > Picture Quality");
             row("Objects drawn", grouped(r.drawn) + " / " + grouped(r.objects), "In the picture / in the scene. Each material of a model counts");
             row("Triangles", grouped(r.triangles), "In the picture, without shadows");
             row("Draw calls", grouped(r.drawCalls), "Objects with the same mesh are drawn together");

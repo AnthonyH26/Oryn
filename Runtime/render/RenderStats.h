@@ -10,6 +10,7 @@ struct RenderStats {
     float    cpuMs = 0.0f;      // preparing and recording
     float    gpuMs = 0.0f;      // everything, including:
     float    gpuCullMs = 0.0f, gpuShadowMs = 0.0f;
+    float    gpuSceneMs = 0.0f, gpuEffectsMs = 0.0f;  // objects and particles; ambient occlusion, glow and everything after the scene
     uint32_t objects = 0;       // in the scene; each material of a model counts
     uint32_t drawn = 0;         // of them, in the picture
     uint32_t drawCalls = 0;     // for the picture

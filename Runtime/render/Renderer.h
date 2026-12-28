@@ -3,7 +3,10 @@
 #include "particles/Particles.h"
 #include "render/DebugLine.h"
 #include "render/GpuScene.h"
+#include "render/PostProcess.h"
+#include "render/Quality.h"
 #include "render/RenderStats.h"
+#include "render/SkyMap.h"
 #include "render/Swapchain.h"
 #include "scene/WorldTransforms.h"
 #include "ui/GameUi.h"
@@ -12,12 +15,14 @@
 #include <glm/glm.hpp>
 
 #include <array>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 struct ImDrawData;
 class Camera;
+struct Environment;
 class Scene;
 class Window;
 
@@ -49,7 +54,19 @@ public:
     // Draws the scene with these particles, then the overlay, then the UI draw data (may be null) on top.
     void drawFrame(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui);
 
-    void setVsync(bool on) { vsyncChanged_ |= on != swapchain_.vsync, swapchain_.vsync = on; }  // from the next frame on
+    // From the next frame on. Cheap if nothing changes, otherwise it waits for the GPU.
+    void           setQuality(const Quality& quality) { quality_ = quality, gpuScene_.maxTexture = quality.textures; }
+    const Quality& quality() const { return quality_; }
+    Quality::Level suggestedQuality() const { return Quality::suggested(ctx_.integrated, ctx_.videoMemory); }
+
+    // Shows more than white paper as far as the screen can. Not together with UI draw data or captures.
+    struct Hdr {
+        float white = 200.0f, peak = 1000.0f;  // in nits: of white paper, and the brightest that the screen can show
+    };
+    void setHdr(const std::optional<Hdr>& hdr);
+    bool hdr() const { return screen() != PostProcess::Screen::Normal; }  // whether it is in use now
+
+    void setVsync(bool on) { swapchainChanged_ |= on != swapchain_.vsync, swapchain_.vsync = on; }  // from the next frame on
 
     // Reads back part of the next frame that is drawn (an empty rectangle means all of it).
     void captureNextFrame(VkRect2D area, CaptureCallback done);
@@ -58,8 +75,8 @@ public:
     const RenderStats& stats() const { return stats_; }
 
     VkFormat              colorFormat() const { return swapchain_.format; }
-    VkFormat              depthFormat() const { return swapchain_.depthFormat; }
-    VkSampleCountFlagBits sampleCount() const { return swapchain_.samples; }
+    VkSampleCountFlagBits sampleCount() const { return samples_; }  // of the scene; the UI has one
+    VkExtent2D            sceneExtent() const;  // pixels that the scene is drawn with
     uint32_t              imageCount() const { return static_cast<uint32_t>(swapchain_.images.size()); }
 
     Settings settings;
@@ -83,6 +100,7 @@ private:
         GpuBuffer commands, visible, cells;
         GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
 
+        uint32_t pictures = 0;  // that the descriptors refer to, see pictures_
         VkBuffer skins = VK_NULL_HANDLE, morphs = VK_NULL_HANDLE, particles = VK_NULL_HANDLE;  // that the descriptors refer to
 
         GpuGarbage  garbage;
@@ -92,7 +110,7 @@ private:
 
     // A shadow map that has to be drawn in this frame.
     struct ShadowView {
-        int       layer = -1;  // -1: the sun
+        int       layer = -1;  // negative: the sun, -1 for the nearest range
         glm::mat4 viewProj{1.0f};
         uint32_t  excluded = 0;
     };
@@ -102,6 +120,14 @@ private:
         uint64_t  casters = 0;  // checksum
         uint32_t  owner   = 0xffffffffu;
         bool      valid   = false;
+    };
+
+    struct ShadowMap {
+        GpuImage                 image;
+        std::vector<VkImageView> layers;
+        uint32_t                 size = 0;
+        int                      unused = 0;  // frames for which it has been larger than necessary
+        bool                     ready  = false;  // has a layout
     };
 
     struct Direct {
@@ -116,6 +142,8 @@ private:
         std::vector<Direct>     blended, grid, outline;
         std::vector<Direct>     particles;           // drawable = emitter, instance = how many
         uint32_t                particleGroups = 0;  // to be moved
+        glm::vec4               lens{0.0f};
+        glm::vec2               depthLens{0.0f};
     };
 
     struct PipelineDesc {
@@ -126,13 +154,21 @@ private:
         bool                blend       = false;
         bool                cutout      = false;
         bool                overlay     = false;  // no vertices and no depth
+        bool                sky         = false;  // behind everything, without vertices
+        bool                early       = false;  // only the depth, with one sample
         bool                lines       = false;  // of DebugLines
         bool                behind      = false;  // only where something is in front of it
         bool                particles   = false;  // no vertices, and colours are already multiplied with the opacity
     };
 
     void           createDescriptors();
-    void           createShadowMaps();
+    void           createShadowSampler();
+    // Makes room for this many layers of this size, and gives back what has not been used for a while. True if the map is new.
+    bool           fitShadowMap(ShadowMap& map, uint32_t size, uint32_t layers, GpuGarbage& garbage);
+    void           destroyPipelines();
+    void           preparePictures(Frame& frame, const Environment& environment, const Prepared& p);
+    void           recordEarlyDepth(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, const Environment& environment);
+    PostProcess::Screen screen() const;
     void           createPipelines();
     VkPipeline     createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
     VkPipeline     createComputePipeline(std::span<const uint32_t> shader);
@@ -163,9 +199,17 @@ private:
     VulkanContext& ctx_;
     Window&        window_;
     Swapchain      swapchain_;
-    bool           vsyncChanged_ = false;
+    bool           swapchainChanged_ = false;
     GpuScene       gpuScene_;
     WorldTransforms world_;
+    PostProcess    post_;
+    SkyMap         sky_;
+    uint32_t       pictures_ = 1;  // goes up when shadow maps or the pictures of post_ are replaced
+
+    Quality               quality_;
+    std::optional<Hdr>    hdr_;
+    VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;  // that the pipelines are for
+    VkFormat              overlayFormat_ = VK_FORMAT_UNDEFINED;
 
     VkDescriptorSetLayout setLayout_            = VK_NULL_HANDLE;
     VkDescriptorPool      descriptorPool_       = VK_NULL_HANDLE;
@@ -173,6 +217,8 @@ private:
     VkPipeline            solidPipeline_        = VK_NULL_HANDLE;
     VkPipeline            cutoutPipeline_       = VK_NULL_HANDLE;
     VkPipeline            blendPipeline_        = VK_NULL_HANDLE;
+    VkPipeline            skyPipeline_          = VK_NULL_HANDLE;  // made when the first sky is shown
+    VkPipeline            earlyPipeline_        = VK_NULL_HANDLE, earlyCutoutPipeline_ = VK_NULL_HANDLE;
     VkPipeline            wirePipeline_         = VK_NULL_HANDLE;  // null if fillModeNonSolid unsupported
     VkPipeline            linePipeline_         = VK_NULL_HANDLE;
     VkPipeline            shadowPipeline_       = VK_NULL_HANDLE;
@@ -183,13 +229,11 @@ private:
     VkPipeline            linesPipeline_        = VK_NULL_HANDLE, hiddenLinesPipeline_ = VK_NULL_HANDLE;
     VkPipeline            moveParticlesPipeline_ = VK_NULL_HANDLE, particlesPipeline_ = VK_NULL_HANDLE;
 
-    GpuImage                               shadowMap_;     // of the sun
-    GpuImage                               lightShadows_;  // of the other lights: one array layer per view
-    std::vector<VkImageView>               lightShadowLayers_;
+    ShadowMap                              sunMap_;     // one layer for each range
+    ShadowMap                              lightMaps_;  // of the other lights: one layer per view
     VkSampler                              shadowSampler_ = VK_NULL_HANDLE;
-    ShadowState                            sunShadow_;
+    std::array<ShadowState, Quality::kMaxSunRanges> sunShadows_{};
     std::array<ShadowState, kShadowLayers> layerShadows_{};
-    bool                                   shadowMapsReady_ = false;
 
     VkCommandPool                      commandPool_ = VK_NULL_HANDLE;
     std::array<Frame, kFramesInFlight> frames_{};

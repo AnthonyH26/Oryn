@@ -27,6 +27,8 @@ struct Project {
         bool operator==(const Window&) const = default;
     } window;
 
+    bool hdr = false;  // whether the game can use HDR screens. Players without one see the usual picture
+
     std::vector<std::string>                include;   // files and folders for the finished game that nothing refers to
     std::vector<std::string>                leaveOut;  // scenes that are not for the finished game
     std::optional<std::vector<InputAction>> input;     // of all scenes that have none of their own

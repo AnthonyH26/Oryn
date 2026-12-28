@@ -1,13 +1,17 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
 
 layout(location = 0) in vec2 vUv;
 layout(location = 1) in vec4 vColor;
 layout(location = 2) flat in vec4 vLook;
 layout(location = 3) flat in uint vTexture;
+layout(location = 4) flat in float vSize;
 
 layout(location = 0) out vec4 outColor;  // multiplied with its opacity
 
+layout(set = 0, binding = 18) uniform sampler2D sceneDepth;
 layout(set = 1, binding = 0) uniform sampler2D textures[];
 
 float hash(vec2 p) {
@@ -38,5 +42,9 @@ void main() {
         }
         alpha *= inside * inside * (3.0 - 2.0 * inside);
     }
-    outColor = vec4(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)) * alpha, alpha * (1.0 - vLook.y));
+    // Fades where it comes close to what is behind it, instead of being cut off there.
+    if (frame.screen.y > 0.5) alpha *= clamp((distanceOf(texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r) - distanceOf(gl_FragCoord.z)) / (vSize * 0.6 + 0.02), 0.0, 1.0);
+    color = max(color, vec3(0.0));
+    if (vLook.y > 0.5) outColor = vec4(color * pow(alpha, 1.5) * 2.0, 0.0);  // shining: adds up where it is dense
+    else outColor = vec4(color * alpha, alpha);
 }

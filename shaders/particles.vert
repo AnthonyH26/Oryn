@@ -2,35 +2,45 @@
 #extension GL_GOOGLE_include_directive : require
 #include "frame.glsl"
 #include "particles.glsl"
+#include "sky.glsl"
 
 // Two triangles for each particle, facing the camera. pc.view is the emitter.
 layout(location = 0) out vec2 vUv;               // -1 to 1
 layout(location = 1) out vec4 vColor;            // linear; a = opacity
 layout(location = 2) flat out vec4 vLook;        // age from 0 to 1, additive, detail, random number
 layout(location = 3) flat out uint vTexture;
+layout(location = 4) flat out float vSize;
 
-layout(set = 0, binding = 1) uniform sampler2DShadow shadowMap;
+layout(set = 0, binding = 1) uniform sampler2DArrayShadow shadowMap;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow lightShadowMaps;
 layout(std430, set = 0, binding = 6) readonly buffer Cells { Cell cells[]; };
 layout(std430, set = 0, binding = 16) readonly buffer Everyone { Particle particles[]; };
 
-float shadowAt(int layer, vec3 at, bool sun) {
-    vec4 clip = (sun ? frame.lightViewProj : frame.shadowViewProj[layer]) * vec4(at, 1.0);
+float shadowAt(int layer, vec3 at) {
+    vec4 clip = frame.shadowViewProj[layer] * vec4(at, 1.0);
     if (clip.w <= 0.0) return 1.0;
     vec3 p  = clip.xyz / clip.w;
     vec2 uv = p.xy * 0.5 + 0.5;
     if (p.z > 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
-    return sun ? textureLod(shadowMap, vec3(uv, p.z), 0.0) : textureGrad(lightShadowMaps, vec4(uv, float(layer), p.z), vec2(0.0), vec2(0.0));
+    return textureGrad(lightShadowMaps, vec4(uv, float(layer), p.z), vec2(0.0), vec2(0.0));
+}
+float sunAt(vec3 at) {
+    if (frame.toSun.w < 0.5) return 1.0;
+    for (int i = 0; i < int(frame.params.z); ++i) {
+        vec3 p = (frame.sunViewProj[i] * vec4(at, 1.0)).xyz;
+        if (max(abs(p.x), abs(p.y)) < 0.98) return p.z > 1.0 ? 1.0 : textureGrad(shadowMap, vec4(p.xy * 0.5 + 0.5, float(i), p.z), vec2(0.0), vec2(0.0));
+    }
+    return 1.0;
 }
 
 // The light that arrives at a place, from all sides: smoke has no surface.
 vec3 lightAt(vec3 at, vec4 clip) {
     const float SCATTERED = 0.5;
-    vec3 sum = vec3(0.35, 0.38, 0.44) * 0.45 * frame.params.x;
-    sum += frame.sunColor.rgb * SCATTERED * (frame.toSun.w > 0.5 ? shadowAt(0, at, true) : 1.0);
+    vec3 sum = (frame.screen.w > 0.5 ? (skyDiffuse(vec3(0, 1, 0)) + skyDiffuse(vec3(0, -1, 0))) * 0.5 : vec3(0.35, 0.38, 0.44) * 0.45) * frame.params.x;
+    sum += frame.sunColor.rgb * SCATTERED * sunAt(at);
     for (int i = 0; i < int(frame.counts.x); ++i) {
         int layer = int(floor(lights[i].params.y + 0.5));
-        sum += lights[i].color.rgb * SCATTERED * (layer < 0 ? 1.0 : shadowAt(layer, at, false));
+        sum += lights[i].color.rgb * SCATTERED * (layer < 0 ? 1.0 : shadowAt(layer, at));
     }
     vec2  screen = clamp(clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5, 0.0, 0.9999);
     float depth  = dot(at - frame.cameraPos.xyz, frame.cameraForward.xyz);
@@ -54,7 +64,7 @@ vec3 lightAt(vec3 at, vec4 clip) {
                 else if (a.y >= a.z) layer += d.y > 0.0 ? 2 : 3;
                 else layer += d.z > 0.0 ? 4 : 5;
             }
-            falloff *= shadowAt(layer, at, false);
+            falloff *= shadowAt(layer, at);
         }
         sum += lights[i].color.rgb * falloff * SCATTERED;
     }
@@ -68,7 +78,7 @@ void main() {
     Particle p      = particles[placeOf(e, number)];
     float    life   = lifeOf(e, seed), t = p.position.w / life;
     vUv = CORNERS[gl_VertexIndex % 6];
-    vColor = vec4(0.0), vLook = vec4(0.0), vTexture = 0u;
+    vColor = vec4(0.0), vLook = vec4(0.0), vTexture = 0u, vSize = 0.0;
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);  // nothing
     if (t >= 1.0) return;
 
@@ -105,5 +115,6 @@ void main() {
     vColor      = vec4(color * frame.params.w, alpha);
     vLook       = vec4(t, e.misc.y, e.misc.z, chance);
     vTexture    = e.extra.z;
+    vSize       = size;
     gl_Position = frame.viewProj * vec4(at + right * vUv.x * size + up * vUv.y * along, 1.0);
 }

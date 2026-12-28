@@ -46,6 +46,7 @@ public:
     bool consumeResized();
 
     GLFWwindow* handle() const { return window_; }
+    void*       native() const;  // as Windows knows it; null elsewhere
 
 private:
     GLFWmonitor* display() const;

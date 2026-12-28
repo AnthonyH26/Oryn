@@ -40,7 +40,7 @@ public:
     VulkanContext& operator=(const VulkanContext&) = delete;
 
     GpuBuffer    createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Memory memory) const;
-    GpuImage     createImage(const VkImageCreateInfo& info, VkImageAspectFlags aspect) const;  // with a view of all of it
+    GpuImage     createImage(const VkImageCreateInfo& info, VkImageAspectFlags aspect, bool array = false) const;  // with a view of all of it; array: also if it has only one layer
     void         destroy(GpuBuffer& buffer) const;  // empty ones are ignored
     void         destroy(GpuImage& image) const;
     GpuMemoryUse memoryUse() const;
@@ -54,10 +54,16 @@ public:
     VmaAllocator     allocator      = nullptr;
 
     std::string           deviceName;
-    VkSampleCountFlagBits msaaSamples        = VK_SAMPLE_COUNT_1_BIT;
+    VkSampleCountFlags    sampleCounts       = VK_SAMPLE_COUNT_1_BIT;
     float                 maxAnisotropy      = 1.0f;   // 1 = not supported
     bool                  wireframeSupported = false;  // fillModeNonSolid (selection outline)
     bool                  bc7Supported       = false;  // compressed textures, which finished games have
+    bool                  moreColorSpaces    = false;  // so that HDR may be possible
+    bool                  sharesWithDirect3D = false;  // the other way to HDR; see DxgiPresenter
+    bool                  integrated         = false;  // shares the memory of the computer
+    uint64_t              videoMemory        = 0;
+
+    VkSampleCountFlagBits samplesFor(int wanted) const;  // the same or fewer
 
 private:
     void createInstance();

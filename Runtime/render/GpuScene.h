@@ -15,6 +15,7 @@
 struct GpuGarbage {
     std::vector<GpuBuffer> buffers;
     std::vector<GpuImage>  images;
+    std::vector<VkImageView> views;  // further ones
     std::vector<uint32_t>  textureSlots;
     struct Range {
         bool                 vertices;
@@ -37,6 +38,7 @@ public:
     // Records copies of whatever is new since the last call. Large amounts of textures arrive over several frames,
     // unless `everything` is set; until then objects are drawn without them.
     void update(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything);
+    int  maxTexture = kMaxTextureSize;  // along the longer side; larger ones are made smaller when they arrive
     void free(GpuGarbage& garbage);  // once the GPU is done with the frame
 
     // Something that can be drawn: a mesh, or one part of a model.

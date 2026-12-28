@@ -16,7 +16,7 @@ struct Image {
     static size_t               blockBytes(int width, int height);  // of all sizes together
 };
 
-// PNG, JPEG, TGA, BMP, and KTX2 with Basis Universal compression; loadImage() also prepared ones, see Prepared.h. All of these throw std::runtime_error with a readable message, and can be used on any thread.
+// PNG, JPEG, TGA, BMP, HDR (without what is brighter than white; see SkyLibrary for the rest), and KTX2 with Basis Universal compression; loadImage() also prepared ones, see Prepared.h. All of these throw std::runtime_error with a readable message, and can be used on any thread.
 Image decodeImage(const uint8_t* data, size_t size);  // reduced to kMaxTextureSize if it is larger
 Image loadImage(const std::string& path);
 

@@ -52,6 +52,7 @@ std::vector<std::string> Project::scenes() const {
 
 std::vector<GameSetting> Project::allSettings() const {
     std::vector<GameSetting> all = GameSettings::complete(settings);
+    if (!hdr) std::erase_if(all, [](const GameSetting& s) { return GameSettings::forHdr(s.name); });
     for (GameSetting& s : all) {
         if (folder.empty()) s.players = true;
         if (s.name == GameSettings::kFullscreen) s.start = window.fullscreen;
@@ -63,6 +64,7 @@ std::vector<GameSetting> Project::allSettings() const {
 bool Project::letPlayersChooseAll() {
     if (std::any_of(settings.begin(), settings.end(), [](const GameSetting& s) { return s.players; })) return false;
     for (GameSetting& known : GameSettings::builtIn()) {
+        if (!hdr && GameSettings::forHdr(known.name)) continue;
         const auto it = std::find_if(settings.begin(), settings.end(), [&](const GameSetting& s) { return s.name == known.name; });
         if (it != settings.end()) it->players = true;
         else settings.push_back(known), settings.back().players = true;
@@ -149,6 +151,7 @@ Project loadProject(const std::string& requested) {
         SceneJson::read(*it, map);
         p.input = std::move(map.actions);
     }
+    p.hdr = j.value("hdr", false);
     if (const auto it = j.find("settings"); it != j.end()) for (const json& s : *it) p.settings.push_back(SceneJson::readSetting(s));
     if (const std::string problem = projectProblem(p); !problem.empty()) throw std::runtime_error(problem);
     return p;
@@ -165,6 +168,7 @@ void saveProject(const Project& p) {
         map.actions = *p.input;
         j["input"]  = SceneJson::toJson(map);
     }
+    if (p.hdr) j["hdr"] = true;
     for (const GameSetting& s : p.settings) j["settings"].push_back(SceneJson::toJson(s));
     files::write(p.filePath(), j.dump(2) + "\n");
 }

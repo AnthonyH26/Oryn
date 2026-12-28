@@ -28,6 +28,7 @@ constexpr int         kPrepared = 1;                  // increase it when files 
 
 struct Use {
     bool model = false, clips = false, color = false, data = false, copy = false;
+    bool sky = false;      // needs the file as it is
     bool guessed = false;  // from the text of a script, which may mean something else
 };
 
@@ -136,7 +137,7 @@ private:
             SceneJson::forEachFile(scene, [&](SceneJson::FileUse use, json& value, json& owner) {
                 using F                 = SceneJson::FileUse;
                 const std::string asset = files::normalized(utf8(folder / files::toPath(value.get<std::string>())));
-                if (!need(asset, use == F::Model ? Use{.model = true} : use == F::Clips ? Use{.clips = true} : use == F::ColorMap ? Use{.color = true} : use == F::DataMap ? Use{.data = true} : Use{.copy = true})) {
+                if (!need(asset, use == F::Model ? Use{.model = true} : use == F::Clips ? Use{.clips = true} : use == F::ColorMap ? Use{.color = true} : use == F::DataMap ? Use{.data = true} : use == F::Sky ? Use{.copy = true, .sky = true} : Use{.copy = true})) {
                     note(s + " refers to a file that is missing: " + shown(asset));
                 }
                 if (use == F::Script && owner.is_object() && owner.contains("values") && owner["values"].is_object()) {
@@ -171,6 +172,7 @@ private:
         u.color |= use.color;
         u.data |= use.data;
         u.copy |= use.copy;
+        u.sky |= use.sky;
         u.guessed &= use.guessed;
         return true;
     }
@@ -178,6 +180,7 @@ private:
     // By its name, when it is not known what it is for.
     bool needAny(const std::string& path, bool guessed) {
         if (isModelFile(path)) return need(path, {.model = true, .clips = files::extension(path) != ".obj", .guessed = guessed});
+        if (files::extension(path) == ".hdr") return need(path, {.copy = true, .sky = true, .guessed = guessed});
         if (isTextureFile(path)) return need(path, {.color = true, .guessed = guessed});
         return need(path, {.copy = true, .guessed = guessed});
     }
@@ -250,6 +253,7 @@ private:
             stopIfCancelled();
             Item& item = items_[i];
             progress_.fraction = 0.05f + 0.85f * static_cast<float>(i) / static_cast<float>(items_.size());
+            if (item.use.sky) continue;
             if (item.use.copy && !(item.use.model || item.use.clips || item.use.color || item.use.data)) continue;
             progress_.say("Preparing " + files::fileName(*item.path));
             try {

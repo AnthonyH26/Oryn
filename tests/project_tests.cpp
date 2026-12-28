@@ -539,6 +539,9 @@ void testProjectTools() {
     CHECK(!call("player_settings", {{"set", {{"vsync", false}}}}) && !call("player_settings", {{"keys", {{"Jump/Space", "F"}}}}));
     CHECK(call("set_project", {{"settings", {{{"name", "keys"}, {"players", true}}}}}) && call("player_settings", {{"keys", {{"Jump/Space", "F"}}}}) && last["keys"]["Jump/Space"] == "F");
     CHECK(call("player_settings", {{"reset", true}}) && last["keys"].empty() && last["settings"]["difficulty"] == "Easy");
+    CHECK(call("set_project", {{"hdr", true}, {"settings", {{{"name", "quality"}, {"options", {"Low", "High"}}, {"players", true}}}}}) && last["hdr"] == true && call("player_settings", {{"set", {{"quality", "High"}}}}) && last["settings"].contains("hdr"));
+    CHECK(!call("player_settings", {{"set", {{"quality", "Medium"}}}}) && !call("set_quality", {{"quality", "Best"}}));
+    CHECK(call("set_project", {{"hdr", false}, {"removeSettings", {"quality"}}}) && !host.open.hdr);
     CHECK(call("set_project", {{"removeSettings", {"difficulty"}}}) && host.open.settings.size() == 2);
     CHECK(call("open_project", {{"path", host.open.filePath()}}) && !call("open_project", {{"path", host.open.folder}}) && !call("open_project", {{"path", files::toUtf8(dir / "none.oryn")}}));
 

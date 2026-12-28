@@ -51,6 +51,14 @@ struct NavigationSettings {
     bool operator==(const NavigationSettings&) const = default;
 };
 
+// How light that is brighter than the screen becomes a colour. Must match tone.glsl.
+enum class ToneMapping : int {
+    Neutral,  // colours stay as they are, only what is very bright is squeezed
+    Filmic,   // more contrast
+    None,     // cut off at white
+    Count
+};
+
 struct Environment {
     float     ambient = 1.0f;  // light of the sky; only while the scene has a sun, see Scene::sun()
     glm::vec3 background{0.105f, 0.11f, 0.125f};
@@ -62,6 +70,18 @@ struct Environment {
     NavigationSettings navigation;
 
     float     exposure = 1.0f;  // brightness of the picture
+    ToneMapping toneMapping = ToneMapping::Neutral;
+    float       contrast    = 1.0f, saturation = 1.0f;
+    float       bloom       = 0.0f;  // glow around what is brighter than white; 0 = none
+    float       occlusion   = 0.0f;  // how dark corners are for the light from all sides; 0 = off, 1 = natural
+    float       shadowDistance = 120.0f;  // up to which the sun casts shadows, in metres; less is sharper
+
+    // A picture of the whole sky, which is seen behind everything and lights the scene in place of the sky above; see SkyLibrary.
+    std::string sky;  // absolute path; "" = none
+    int         skyId         = -1;
+    float       skyBrightness = 1.0f;
+    float       skyRotation   = 0.0f;  // degrees around the vertical axis
+
     float     fog      = 0.0f;  // density per metre; 0 = none
     glm::vec3 fogColor{0.105f, 0.11f, 0.125f};  // sRGB
 
@@ -147,7 +167,8 @@ public:
 
     // The oldest directional light, or null. It has the sharpest shadows, and the sky only shines together with it.
     entt::entity sun() const;
-    float        skyLight() const { return sun() == entt::null ? 0.0f : environment.ambient; }
+    // Strength of the light from all sides: of the sky map if there is one, otherwise only while there is a sun.
+    float        skyLight() const { return environment.skyId >= 0 ? environment.ambient * environment.skyBrightness : sun() == entt::null ? 0.0f : environment.ambient; }
 
     EntityData data(entt::entity e) const;
     void       setData(entt::entity e, const EntityData& data);  // keeps the id and the parent

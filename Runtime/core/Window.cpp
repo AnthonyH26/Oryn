@@ -9,6 +9,14 @@
 #include <dwmapi.h>
 #endif
 
+void* Window::native() const {
+#ifdef _WIN32
+    return glfwGetWin32Window(window_);
+#else
+    return nullptr;
+#endif
+}
+
 namespace {
 
 // Matches the title bar to the dark editor UI. Older Windows versions ignore unknown attributes.

@@ -22,6 +22,8 @@ struct PerformanceStats {
     RenderStats render;
     uint64_t    processMemory = 0;           // private bytes in RAM
     int         threads = 0;
+    std::string quality;                     // of the viewport, as chosen
+    int         samples = 0, width = 0, height = 0;  // of the scene
 };
 
 // The finished game that was made last, or is being made.
@@ -98,5 +100,8 @@ public:
     virtual glm::vec3 freeSpot(float radius) const = 0;  // unoccupied ground near the camera's focus
     virtual void      capture(bool fullWindow, bool collisionShapes, CaptureCallback done) = 0;  // calls back within a few frames
     virtual PerformanceStats performance() const = 0;
+    // Of the viewport only: "Automatic" or the name of a Quality. Players have a setting of their own.
+    virtual std::string pictureQuality() const { return ""; }
+    virtual bool        setPictureQuality(const std::string&, std::string& message) { message = "not possible here"; return false; }
     virtual void      notify(const std::string& message, bool isError) = 0;
 };

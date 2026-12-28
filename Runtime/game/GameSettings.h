@@ -34,6 +34,10 @@ public:
     static constexpr const char* kResolution  = "resolution";  // "Automatic", or such as "1920 x 1080"
     static constexpr const char* kVsync       = "vsync";
     static constexpr const char* kFpsLimit    = "fps_limit";  // "None", or a number
+    static constexpr const char* kQuality     = "quality";  // "Automatic", or the name of a level; see Quality
+    static constexpr const char* kRenderScale = "render_scale";  // resolution of the scene, compared with that of the screen
+    static constexpr const char* kHdr         = "hdr";             // these two only in projects that support HDR
+    static constexpr const char* kHdrBrightness = "hdr_brightness";  // 1 = like everything else on the screen
     static constexpr const char* kVolume      = "volume";
     static constexpr const char* kSensitivity = "sensitivity";  // multiplies that of the camera
     static constexpr const char* kInvertX     = "invert_x";
@@ -44,6 +48,7 @@ public:
     static std::optional<GameSetting> builtIn(const std::string& name);  // also for other groups of sounds
     // Everything that a game has, if its project says this. Without a project, players can change all that the engine knows.
     static std::vector<GameSetting> complete(const std::vector<GameSetting>& project);
+    static bool                     forHdr(const std::string& name) { return name == kHdr || name == kHdrBrightness; }
     static std::string              problem(const GameSetting& s);  // "" if it makes sense
 
     GameSettings() = default;

@@ -373,7 +373,9 @@ void Scene::clear() {
 void Scene::startNew() {
     clear();
     addSun();
-    selected = entt::null;
+    environment.bloom     = 0.3f;  // what a new scene begins with; those from files only have what they say
+    environment.occlusion = 1.0f;
+    selected              = entt::null;
 }
 
 EntityData Scene::data(entt::entity e) const {

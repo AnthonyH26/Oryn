@@ -8,6 +8,7 @@
 #include "core/Window.h"
 #include "editor/Theme.h"
 #include "render/MeshLibrary.h"
+#include "render/Renderer.h"
 
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -85,11 +86,24 @@ void Editor::initProjects() {
         if (!std::filesystem::exists(recentFile(), ec)) return;
         std::ifstream in(recentFile(), std::ios::binary);
         const auto    j = nlohmann::json::parse(in);
+        std::string   ignored;
+        setPictureQuality(j.value("quality", quality_), ignored);
         for (const auto& r : j.at("recent")) recents_.push_back({r.at("file").get<std::string>(), r.at("scenes").get<std::vector<std::string>>(), r.value("flySpeed", 0.0f)});
     } catch (const std::exception&) {
         recents_.clear();  // not worth a message
     }
     loadFlySpeed();
+}
+
+bool Editor::setPictureQuality(const std::string& name, std::string& message) {
+    const auto level = Quality::find(name);
+    if (!level && name != "Automatic") {
+        message = "there is no quality " + name + "; there are Automatic, Low, Medium, High and Very high";
+        return false;
+    }
+    quality_ = name;
+    renderer_.setQuality(Quality::of(level.value_or(renderer_.suggestedQuality())));
+    return true;
 }
 
 void Editor::loadFlySpeed() {
@@ -109,7 +123,7 @@ void Editor::saveFlySpeed() {
 
 void Editor::saveRecents() {
     if (recents_.size() > kMaxRecent) recents_.resize(kMaxRecent);
-    nlohmann::json j = {{"open", project_.filePath()}, {"recent", nlohmann::json::array()}};
+    nlohmann::json j = {{"open", project_.filePath()}, {"quality", quality_}, {"recent", nlohmann::json::array()}};
     for (const RecentProject& r : recents_) {
         nlohmann::json& entry = j["recent"].emplace_back(nlohmann::json{{"file", r.file}, {"scenes", r.scenes}});
         if (r.flySpeed > 0.0f) entry["flySpeed"] = r.flySpeed;
@@ -464,6 +478,9 @@ void Editor::drawProject() {
     ui::propertyLabel("Full screen");
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
     ImGui::Checkbox("##fullscreen", &edited.window.fullscreen);
+    ui::propertyLabel("HDR screens");
+    ImGui::Checkbox("##hdr", &edited.hdr);
+    ImGui::SetItemTooltip("The finished game then uses the full brightness of HDR screens, where HDR is on in Windows.\nPlayers can turn it off. Everyone else sees the usual picture, and so does this editor");
     ImGui::PopStyleVar();
     if (!edited.window.fullscreen) {
         ui::propertyLabel("Window");

@@ -718,6 +718,13 @@ void testTools() {
     CHECK(!call.failed && nth.get<Surface>(0)->color.z == 1.0f && nth.get<RigidBody>(0)->mass == 3.0f && host.theScene.name(host.theScene.entities()[3]) == "Floor");
     call("set_environment", {{"gravity", 1.6}});
     CHECK(!call.failed && host.theScene.environment.gravity == 1.6f && host.theScene.environment.ambient == 1.0f);
+    call("set_environment", {{"toneMapping", "filmic"}, {"bloom", 0.5}, {"occlusion", 1}});
+    CHECK(!call.failed && host.theScene.environment.toneMapping == ToneMapping::Filmic && host.theScene.environment.bloom == 0.5f);
+    call("undo");
+    for (const json& bad : {json{{"toneMapping", "loud"}}, json{{"sky", "C:/none.hdr"}}}) {
+        call("set_environment", bad);
+        CHECK(call.failed && host.theScene.environment.sky.empty() && host.theScene.environment.bloom == 0.0f);
+    }
     call("set_environment", {{"sunIntensity", 2}});  // the sun is an entity
     CHECK(call.failed);
     call("undo");

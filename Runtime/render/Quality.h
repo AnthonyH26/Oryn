@@ -1,0 +1,35 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+// How much work goes into the picture. What a scene asks for is decided by its environment; this only says how well it is done, so
+// that the same game runs on weak and on strong computers.
+class GameSettings;
+
+struct Quality {
+    enum class Level : int { Low, Medium, High, VeryHigh, Count };
+
+    int   samples     = 4;     // anti-aliasing; fewer if the graphics card can't
+    float scale       = 1.0f;  // resolution of the scene, compared with that of the window. Menus are always sharp
+    int   sunShadows  = 2048;  // pixels along one side of each shadow map of the sun
+    int   sunRanges   = 4;     // near ones have more detail; at most kMaxSunRanges
+    float distance    = 1.0f;  // times the shadow distance of the scene
+    int   lightShadows = 1024;  // the same for the other lights
+    int   occlusion   = 3;     // directions in which ambient occlusion looks; 0 = none
+    bool  fineOcclusion = false;  // for each pixel instead of every fourth
+    bool  softParticles = true;
+    int   textures    = 4096;  // the longest side; for those that are loaded from then on
+
+    bool operator==(const Quality&) const = default;
+
+    static constexpr int kMaxSunRanges = 4;
+    static Quality       of(Level level);
+    static const char*   name(Level level);  // "Very high"
+    static std::optional<Level> find(const std::string& name);
+    // What the player has chosen. "Automatic" is what suits the graphics card, or the nearest that the project offers.
+    static Quality chosen(const GameSettings& settings, Level suggested);
+    // What suits a graphics card.
+    static Level suggested(bool integrated, uint64_t videoMemory);
+};

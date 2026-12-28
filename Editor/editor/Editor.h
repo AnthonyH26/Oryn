@@ -145,6 +145,8 @@ private:
     void      drawAssets();
     void      drawAssetTile(const AssetInfo& asset, ImVec2 size);
     void      drawAssetThumbnail(const AssetInfo& asset, ImVec2 position, float size);
+    void      setSky(const std::string& path);  // "" = none
+    void      drawSkySlot();
     void      drawTextureSlot(Surface& surface, TextureSlot slot, const char* label);
 
     // Scripts.
@@ -211,6 +213,8 @@ private:
     void         viewCamera(entt::entity camera, float blendSeconds) override;
     void        capture(bool fullWindow, bool collisionShapes, CaptureCallback done) override;
     PerformanceStats performance() const override { return perf_; }
+    std::string pictureQuality() const override { return quality_; }
+    bool        setPictureQuality(const std::string& name, std::string& message) override;
     void        notify(const std::string& message, bool isError) override;
 
     // Scene files and history.
@@ -291,6 +295,7 @@ private:
         std::vector<std::string> scenes;  // absolute, the latest first
         float                    flySpeed = 0.0f;  // 0 = never changed
     };
+    std::string                quality_ = "Automatic";  // of the viewport
     std::vector<RecentProject> recents_;  // the latest first
     struct BuildJob;
     std::shared_ptr<BuildJob>  buildJob_;

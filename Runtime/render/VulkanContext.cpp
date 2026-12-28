@@ -2,6 +2,7 @@
 
 #include "core/Window.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <vector>
@@ -32,6 +33,17 @@ bool instanceLayerAvailable(const char* name) {
     vkEnumerateInstanceLayerProperties(&count, layers.data());
     for (const auto& l : layers) {
         if (std::strcmp(l.layerName, name) == 0) return true;
+    }
+    return false;
+}
+
+bool instanceExtensionAvailable(const char* name) {
+    uint32_t count = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> exts(count);
+    vkEnumerateInstanceExtensionProperties(nullptr, &count, exts.data());
+    for (const auto& e : exts) {
+        if (std::strcmp(e.extensionName, name) == 0) return true;
     }
     return false;
 }
@@ -82,6 +94,9 @@ void VulkanContext::createInstance() {
 
     std::vector<const char*> extensions(glfwExts, glfwExts + glfwExtCount);
     if (validationEnabled_) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+
+    moreColorSpaces = instanceExtensionAvailable(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    if (moreColorSpaces) extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
 
     VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     appInfo.pApplicationName   = "Oryn";
@@ -187,12 +202,19 @@ void VulkanContext::pickPhysicalDevice() {
         maxAnisotropy = std::min(limits.limits.maxSamplerAnisotropy, 8.0f);
     }
 
-    VkSampleCountFlags counts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
-    if (counts & VK_SAMPLE_COUNT_4_BIT)      msaaSamples = VK_SAMPLE_COUNT_4_BIT;
-    else if (counts & VK_SAMPLE_COUNT_2_BIT) msaaSamples = VK_SAMPLE_COUNT_2_BIT;
+    sampleCounts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts & props.limits.sampledImageColorSampleCounts;
+    integrated   = props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    VkPhysicalDeviceMemoryProperties memory;
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memory);
+    for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) videoMemory = std::max<uint64_t>(videoMemory, memory.memoryHeaps[i].size);
 
     std::cout << "Using GPU: " << props.deviceName << " (Vulkan " << VK_API_VERSION_MAJOR(props.apiVersion) << "."
               << VK_API_VERSION_MINOR(props.apiVersion) << "." << VK_API_VERSION_PATCH(props.apiVersion) << ")\n";
+}
+
+VkSampleCountFlagBits VulkanContext::samplesFor(int wanted) const {
+    for (int n = wanted; n > 1; --n) if ((n & (n - 1)) == 0 && (sampleCounts & static_cast<VkSampleCountFlags>(n))) return static_cast<VkSampleCountFlagBits>(n);
+    return VK_SAMPLE_COUNT_1_BIT;
 }
 
 void VulkanContext::createDevice() {
@@ -208,6 +230,7 @@ void VulkanContext::createDevice() {
     f13.synchronization2 = VK_TRUE;
     f13.shaderDemoteToHelperInvocation = VK_TRUE;  // "discard"; always supported by Vulkan 1.3
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    f12.timelineSemaphore                             = VK_TRUE;  // always supported since Vulkan 1.2
     f12.descriptorIndexing                            = VK_TRUE;
     f12.runtimeDescriptorArray                        = VK_TRUE;
     f12.shaderSampledImageArrayNonUniformIndexing     = VK_TRUE;
@@ -223,14 +246,17 @@ void VulkanContext::createDevice() {
     f2.features.textureCompressionBC = bc7Supported ? VK_TRUE : VK_FALSE;
     f2.features.samplerAnisotropy = maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
 
-    const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<const char*> extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    const char*              sharing[]  = {"VK_KHR_external_memory_win32", "VK_KHR_external_semaphore_win32"};
+    sharesWithDirect3D                  = std::all_of(std::begin(sharing), std::end(sharing), [&](const char* e) { return deviceExtensionAvailable(physicalDevice, e); });
+    if (sharesWithDirect3D) extensions.insert(extensions.end(), std::begin(sharing), std::end(sharing));
 
     VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     createInfo.pNext                   = &f2;
     createInfo.queueCreateInfoCount    = 1;
     createInfo.pQueueCreateInfos       = &queueInfo;
-    createInfo.enabledExtensionCount   = 1;
-    createInfo.ppEnabledExtensionNames = extensions;
+    createInfo.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
+    createInfo.ppEnabledExtensionNames = extensions.data();
 
     VK_CHECK(vkCreateDevice(physicalDevice, &createInfo, nullptr, &device));
     volkLoadDevice(device);

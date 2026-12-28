@@ -1,0 +1,19 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "post.glsl"
+
+// Averages the 4 x 4 directions of ao.comp, but not across edges.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rg16f) uniform writeonly image2D result;
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result);
+    if (any(greaterThanEqual(id, size))) return;
+    vec2 here = texelFetch(source, id, 0).rg, sum = vec2(0.0);
+    for (int y = -2; y < 2; ++y) for (int x = -2; x < 2; ++x) {
+        vec2  c = texelFetch(source, clamp(id + ivec2(x, y), ivec2(0), size - 1), 0).rg;
+        float w = max(1.0 - abs(c.g - here.g) / (0.04 * here.g + 0.02), 0.0) + 1e-4;
+        sum += vec2(c.r, 1.0) * w;
+    }
+    imageStore(result, id, vec4(sum.x / sum.y, here.g, 0.0, 0.0));
+}

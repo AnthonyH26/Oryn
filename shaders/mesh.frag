@@ -2,6 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_nonuniform_qualifier : require
 #include "frame.glsl"
+#include "tone.glsl"
+#include "sky.glsl"
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vNormal;
@@ -13,8 +15,10 @@ layout(location = 6) flat in uint vInstance;
 
 layout(location = 0) out vec4 outColor;
 
-layout(set = 0, binding = 1) uniform sampler2DShadow shadowMap;
+layout(set = 0, binding = 1) uniform sampler2DArrayShadow shadowMap;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow lightShadowMaps;
+
+layout(set = 0, binding = 17) uniform sampler2D occlusionMap;
 
 layout(std430, set = 0, binding = 6) readonly buffer Cells { Cell cells[]; };
 
@@ -43,29 +47,34 @@ vec3 rainbow(vec3 p) {
     return hsv2rgb(vec3(fract(hue), 0.9 - 0.25 * height, 0.65 + 0.35 * height));
 }
 
-// The swapchain is UNORM (so ImGui colours are correct); we do gamma ourselves.
 vec3 toLinear(vec3 c) { return pow(c, vec3(2.2)); }
-vec3 toSrgb(vec3 c)   { return pow(c, vec3(1.0 / 2.2)); }
 
-// Soft sky-to-ground gradient, used as ambient light and in reflections.
-vec3 sky(vec3 dir) {
+// The light of the sky map; without one, a soft sky-to-ground gradient. For reflections, with the roughness of the surface; for all the
+// light that arrives, with -1.
+vec3 sky(vec3 dir, float roughness) {
+    if (frame.screen.w > 0.5) return (roughness < 0.0 ? skyDiffuse(dir) : skyReflection(dir, roughness)) * frame.params.x;
     return mix(vec3(0.20, 0.18, 0.16), vec3(0.50, 0.58, 0.72), dir.y * 0.5 + 0.5) * 0.45 * frame.params.x;
 }
 
 // Fraction of sunlight that reaches the surface (1 = fully lit), with 3x3 filtering.
 float sunVisibility(vec3 N, float NdotL) {
     if (frame.toSun.w < 0.5 || NdotL <= 0.0) return 1.0;
-    // Look up slightly off the surface, more at grazing angles, to avoid self-shadowing.
-    vec3 offset = N * frame.params.z * (1.0 + 2.0 * (1.0 - NdotL));
-    vec4 clip   = frame.lightViewProj * vec4(vWorldPos + offset, 1.0);
-    vec2 uv     = clip.xy * 0.5 + 0.5;
-    if (clip.z > 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
-    vec2  texel = 1.0 / vec2(textureSize(shadowMap, 0));
-    float sum   = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) sum += texture(shadowMap, vec3(uv + vec2(x, y) * texel, clip.z));
+    vec2  texel = 1.0 / vec2(textureSize(shadowMap, 0).xy);
+    float seen = 0.0, left = 1.0;
+    // The first map that contains the place, and near its edge a mixture with the next one.
+    for (int i = 0; i < int(frame.params.z) && left > 0.0; ++i) {
+        // Look up slightly off the surface, more at grazing angles, to avoid self-shadowing.
+        vec3  p      = (frame.sunViewProj[i] * vec4(vWorldPos + N * frame.sunTexels[i] * (1.0 + 2.0 * (1.0 - NdotL)), 1.0)).xyz;
+        float inside = clamp((0.99 - max(max(abs(p.x), abs(p.y)), p.z)) * 12.0, 0.0, 1.0);  // also not behind it
+        if (inside <= 0.0) continue;
+        float sum = 0.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) sum += textureGrad(shadowMap, vec4(p.xy * 0.5 + 0.5 + vec2(x, y) * texel, float(i), p.z), vec2(0.0), vec2(0.0));
+        }
+        seen += min(inside, left) * sum / 9.0;
+        left -= min(inside, left);
     }
-    return sum / 9.0;
+    return seen + left;
 }
 
 // The same for the lights of the scene. `fromLight` points from the light to the surface.
@@ -94,9 +103,18 @@ float lightVisibility(int i, vec3 N, vec3 fromLight, float NdotL) {
     return sum / 9.0;
 }
 
+// How much of the sky this place sees: from a smaller picture, without mixing in what is much nearer or farther away.
+float openSky(float depth) {
+    if (frame.screen.x <= 0.0) return 1.0;
+    vec2 uv = gl_FragCoord.xy / frame.clusters.xy, f = fract(uv * vec2(textureSize(occlusionMap, 0)) - 0.5);
+    vec4 near = abs(textureGather(occlusionMap, uv, 1) - depth) / (0.05 * depth);
+    vec4 w    = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y)) * max(1.0 - near, 0.0) + 1e-4;
+    return pow(dot(textureGather(occlusionMap, uv, 0), w) / dot(w, vec4(1.0)), frame.screen.x);
+}
+
 vec3 finish(vec3 color) {
     float seen = exp(-frame.fog.w * length(frame.cameraPos.xyz - vWorldPos));
-    return toSrgb(mix(frame.fog.rgb, color, seen) * frame.params.w);
+    return min(mix(frame.fog.rgb, color, seen) * frame.params.w, vec3(60000.0));
 }
 
 // Lambert diffuse + GGX specular. Light colours are scaled so that a white surface facing a light
@@ -145,7 +163,7 @@ vec3 surfaceNormal() {
 void main() {
     int mode = int(material.params.x + 0.5);
     if (mode == MODE_PLAIN) {
-        outColor = vec4(material.color.rgb, 1.0);
+        outColor = vec4(lightOf(material.color.rgb, int(frame.screen.z + 0.5)), 1.0);
         return;
     }
 
@@ -169,12 +187,14 @@ void main() {
     float alpha     = roughness * roughness;
 
     if (!gl_FrontFacing) N = -N;  // two-sided (planes seen from below)
-    vec3 V = normalize(frame.cameraPos.xyz - vWorldPos);
+    vec3  V     = normalize(frame.cameraPos.xyz - vWorldPos);
+    float depth = dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
+    if (material.extra.w < 0.5) occlusion *= openSky(depth);  // what is transparent isn't in that picture
 
     // Ambient: diffuse sky light plus a cheap reflection of the same sky.
     vec3 fresnel = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
     vec3 R       = mix(reflect(-V, N), N, roughness);
-    vec3 color   = (albedo * (1.0 - metallic) * sky(N) + fresnel * sky(R)) * occlusion;
+    vec3 color   = (albedo * (1.0 - metallic) * sky(N, -1.0) + fresnel * sky(R, roughness)) * occlusion;
 
     vec3 L = frame.toSun.xyz;
     color += shade(N, V, L, albedo, F0, metallic, alpha) * frame.sunColor.rgb * sunVisibility(N, dot(N, L));
@@ -184,7 +204,6 @@ void main() {
         color += shade(N, V, D, albedo, F0, metallic, alpha) * lights[i].color.rgb * lightVisibility(i, N, -D, dot(N, D));
     }
 
-    float depth = dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
     float slice = log(max(depth, 1e-4) / frame.clusters.z) / log(frame.clusters.w / frame.clusters.z) * float(GRID.z);
     uvec3 at    = min(uvec3(gl_FragCoord.xy / frame.clusters.xy * vec2(GRID.xy), max(slice, 0.0)), GRID - 1u);
     uint  cell  = at.x + GRID.x * (at.y + GRID.y * at.z);

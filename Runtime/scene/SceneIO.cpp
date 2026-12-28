@@ -4,6 +4,7 @@
 #include "core/Jobs.h"
 #include "game/Game.h"
 #include "render/MeshLibrary.h"
+#include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
 #include "scene/Camera.h"
 #include "scene/Scene.h"
@@ -61,6 +62,11 @@ struct MapKey {
     const char* key;
     TextureSlot slot;
 };
+const char* toneMappingName(int i) {
+    static const char* const kNames[] = {"neutral", "filmic", "none"};
+    return kNames[i];
+}
+
 constexpr MapKey kMaps[] = {{"colorMap", TextureSlot::Color}, {"normalMap", TextureSlot::Normal}, {"metallicRoughnessMap", TextureSlot::MetallicRoughness}};
 
 const char* bodyName(int i) { return kBodies[i]; }
@@ -977,20 +983,37 @@ void SceneJson::read(const json& j, CollisionLayers& c) {
     }
 }
 
-json SceneJson::toJson(const Environment& env) {
+json SceneJson::toJson(const Environment& env, const std::filesystem::path& dir) {
     return {{"ambient", env.ambient},
             {"background", toJson(env.background)}, {"gravity", env.gravity},
-            {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"fog", env.fog},
+            {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"toneMapping", toneMappingName(static_cast<int>(env.toneMapping))}, {"contrast", env.contrast}, {"saturation", env.saturation},
+            {"bloom", env.bloom}, {"occlusion", env.occlusion}, {"shadowDistance", env.shadowDistance},
+            {"sky", env.sky.empty() ? "" : relativePath(env.sky, dir)}, {"skyBrightness", env.skyBrightness}, {"skyRotation", env.skyRotation}, {"fog", env.fog},
             {"fogColor", toJson(env.fogColor)}, {"audio", toJson(env.audio)}, {"collisionLayers", toJson(env.collision)},
             {"navigation", {{"radius", env.navigation.radius}, {"height", env.navigation.height}, {"climb", env.navigation.climb}, {"slope", env.navigation.slope}}}};
 }
 
-void SceneJson::read(const json& j, Environment& env) {
+void SceneJson::read(const json& j, Environment& env, const std::filesystem::path& dir, std::string& warning) {
     read(j, "ambient", env.ambient, 0.0f, 100.0f);
     read(j, "background", env.background);
     read(j, "gravity", env.gravity, -1000.0f, 1000.0f);
     ::read(j, "groundCollision", env.groundCollision);
     read(j, "exposure", env.exposure, 0.0f, 100.0f);
+    readEnum(j, "toneMapping", env.toneMapping, toneMappingName);
+    read(j, "contrast", env.contrast, 0.0f, 3.0f);
+    read(j, "saturation", env.saturation, 0.0f, 3.0f);
+    read(j, "bloom", env.bloom, 0.0f, 5.0f);
+    read(j, "occlusion", env.occlusion, 0.0f, 4.0f);
+    read(j, "shadowDistance", env.shadowDistance, 5.0f, 5000.0f);
+    read(j, "skyBrightness", env.skyBrightness, 0.0f, 1000.0f);
+    read(j, "skyRotation", env.skyRotation, -36000.0f, 36000.0f);
+    if (const auto it = j.find("sky"); it != j.end()) {
+        const std::string path = it->is_null() ? std::string() : it->get<std::string>();
+        std::string       error;
+        env.sky   = path.empty() ? "" : absolutePath(path, dir);
+        env.skyId = path.empty() ? -1 : SkyLibrary::load(env.sky, error);
+        if (!path.empty() && env.skyId < 0) warning = "Sky \"" + path + "\" is missing or unreadable: " + error;
+    }
     read(j, "fog", env.fog, 0.0f, 10.0f);
     read(j, "fogColor", env.fogColor);
     if (const auto audio = j.find("audio"); audio != j.end()) read(*audio, env.audio);
@@ -1044,7 +1067,7 @@ json SceneJson::toJson(const GameSetting& s) {
     if (!s.label.empty() && !(known && known->label == s.label)) j["label"] = s.label;
     if (s.kind != GameSetting::Kind::Keys) j["start"] = toJson(s.start);
     if (s.kind == GameSetting::Kind::Number && !(known && known->min == s.min && known->max == s.max)) j["min"] = s.min, j["max"] = s.max;
-    if (s.kind == GameSetting::Kind::Choice && !known) j["options"] = s.options;
+    if (s.kind == GameSetting::Kind::Choice && (!known || (s.name == GameSettings::kQuality && s.options != known->options))) j["options"] = s.options;
     j["players"] = s.players;
     return j;
 }
@@ -1064,6 +1087,8 @@ GameSetting SceneJson::readSetting(const json& j) {
     s.min   = j.value("min", s.min);
     s.max   = j.value("max", s.max);
     if (j.contains("options")) s.options = j.at("options").get<std::vector<std::string>>();
+    // Whoever hasn't chosen anything needs a picture that suits their computer.
+    if (name == GameSettings::kQuality && std::find(s.options.begin(), s.options.end(), known->options.front()) == s.options.end()) s.options.insert(s.options.begin(), known->options.front());
     if (!known) {
         if (s.kind == GameSetting::Kind::Number) s.start = s.min;
         if (s.kind == GameSetting::Kind::Choice) s.start = s.options.empty() ? std::string() : s.options.front();
@@ -1100,6 +1125,9 @@ void SceneJson::read(const json& j, InputMap& input) {
 }
 
 void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&, json&)>& f) {
+    if (const auto env = scene.find("environment"); env != scene.end() && env->is_object()) {
+        if (const auto sky = env->find("sky"); sky != env->end() && sky->is_string() && !sky->get_ref<const std::string&>().empty()) f(FileUse::Sky, *sky, *env);
+    }
     const auto entities = scene.find("entities");
     if (entities == scene.end() || !entities->is_array()) return;
     auto visit = [&](FileUse use, json& owner, const char* key) {
@@ -1136,7 +1164,7 @@ void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&
 json SceneJson::toJson(const SceneState& state, const std::filesystem::path& dir) {
     json j;
     j["version"]     = kVersion;
-    j["environment"] = toJson(state.environment);
+    j["environment"] = toJson(state.environment, dir);
     if (!(state.environment.input == InputMap{})) j["input"] = toJson(state.environment.input);
     std::vector<json> list(state.entities.size());
     jobs::parallelFor(list.size(), 64, [&](size_t begin, size_t end) {
@@ -1191,7 +1219,7 @@ void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& di
 
     // Those of the file are all there are.
     if (const auto audio = environment.find("audio"); audio != environment.end() && audio->contains("groups")) loaded.environment.audio.groups.clear();
-    read(environment, loaded.environment);
+    read(environment, loaded.environment, dir, warning);
     if (const auto it = j.find("input"); it != j.end()) read(*it, loaded.environment.input);
     state = std::move(loaded);
 }

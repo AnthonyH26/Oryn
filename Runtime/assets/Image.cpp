@@ -33,7 +33,7 @@ Image decodeImage(const uint8_t* data, size_t size) {
     if (size > static_cast<size_t>(std::numeric_limits<int>::max())) throw std::runtime_error("the image is too large");
     const int bytes = static_cast<int>(size);
     if (!stbi_info_from_memory(data, bytes, &w, &h, &channels) || w <= 0 || h <= 0) {
-        throw std::runtime_error("not a readable PNG, JPEG, KTX2, TGA or BMP image");
+        throw std::runtime_error("not a readable PNG, JPEG, KTX2, TGA, BMP or HDR image");
     }
     if (int64_t(w) * h > kMaxPixels) throw std::runtime_error("the image is too large");
     stbi_uc* pixels = stbi_load_from_memory(data, bytes, &w, &h, &channels, 4);

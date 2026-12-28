@@ -69,7 +69,11 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Lighting**: every new scene has a *Sun*, a directional light that can be moved, changed and deleted like anything else (also under
   *Environment*). The ambient light of the sky comes with it: without any light, a scene is dark. Scenes from before get their sun when opened.
   Soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
-  Up to 4,096 lights in view (32 of them directional). Those with shadows share 32 shadow maps (a point light takes 6, the others 1),
+  The sun casts shadows in up to four ranges, sharper near the camera; how far is under *Environment*.
+- **Sky pictures**: *Environment > Sky picture* takes a picture of all directions (`.hdr`, or an ordinary one). It is seen behind everything, lights the scene and is reflected by metals.
+- **Picture**: light stays in full range until one last pass, with tone mapping, contrast, colours, glow around bright things and darker corners (ambient occlusion), all under *Environment*.
+- **Quality**: *View > Picture Quality* for the editor; players have a setting of their own, see [below](#game-settings).
+- **Many lights**: up to 4,096 lights in view (32 of them directional). Those with shadows share 32 shadow maps (a point light takes 6, the others 1),
   which go to the lights that look largest; lights beyond that shine without shadows.
 - **Model import**: glTF 2.0 (`.glb`, `.gltf`; preferred) and `.obj` with `.mtl`, including materials and textures. A file
   becomes one object. Models and textures are referenced by the scene, not copied.
@@ -83,7 +87,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Sound**: effects and music that come from objects in the world or are heard everywhere, with volumes for groups; see [below](#sound).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
-  transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, KTX2 with Basis Universal).
+  transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, HDR, KTX2 with Basis Universal).
   Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up.
 - **Assets panel**: finds all models, textures, sounds and scripts in the asset folder (`assets/`, or that of the project; change it with *Folder...*) and its
   subfolders, with thumbnails. Changes on disk show up within seconds, also in the scene. Thumbnails and details are
@@ -234,7 +238,7 @@ The sounds in `assets/sounds` are made by `tools/make_sounds.mjs` and can be use
 
 ## Game settings
 
-*View > Game Settings* lists what the engine knows, and the project ticks what its players can change: full screen, resolution, vertical sync, limit of the frame rate, volumes (of everything and
+*View > Game Settings* lists what the engine knows, and the project ticks what its players can change: full screen, resolution, vertical sync, limit of the frame rate, picture quality, volumes (of everything and
 of groups), speed and inversion of the camera, and keys. The rest stays as it is set there, and a game that ticks nothing has no settings. A project can add its own, such as a difficulty.
 
 - **A menu**: *UI > Settings menu* in the Hierarchy makes one with everything that is ticked. It works without a script, and consists of ordinary panels, sliders and buttons to change as you like: their
@@ -243,6 +247,10 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 - **Kept for each player** in `%LOCALAPPDATA%\<name>\settings.json`, apart from saved games. Only what differs from the project is in it. While you test in the editor, your changes go to
   `%LOCALAPPDATA%\Oryn Editor\player settings`; *Forget what I have set* deletes them.
 - **In the editor**, window, resolution, vertical sync and frame rate are remembered, but only change something in `OrynPlayer` and finished games.
+- **Quality**: *Low*, *Medium*, *High* and *Very high* decide about anti-aliasing, resolution, shadows, ambient occlusion and the size of textures. A project can leave some of them out.
+  *Automatic*, which everyone starts with, goes by the memory of the graphics card. *Resolution scale* draws the scene smaller and enlarges it, with sharp menus.
+- **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
+  The editor and its screenshots always show the usual picture.
 - **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.
 
 ## Building blocks for games
@@ -256,8 +264,8 @@ toggles and bars. One within another in the hierarchy also lies within it on the
   While something can be clicked, the pointer is free and doesn't turn the view. `entity.ui.visible = False` closes a menu, `game.time_scale = 0` pauses the game.
 
 **Particles**: *Particles* in the Hierarchy adds fire (with a light), smoke or sparks. The effect only sets the values below it, so rain, snow, dust or an explosion are
-a matter of changing them. `entity.burst(50)` sends some out at once, also right before the entity is destroyed. Smoke is lit by the lights of the scene. Not there yet: soft edges where
-smoke touches the ground, and particles that bounce off things.
+a matter of changing them. `entity.burst(50)` sends some out at once, also right before the entity is destroyed. Smoke is lit by the lights of the scene,
+and fades out where it touches the ground. Not there yet: particles that bounce off things.
 
 **Finding the way**: a *Navigator* walks to where a script sends it with `entity.go_to(place)`, or follows another object. It climbs stairs, avoids others, and calls `on_arrive`.
 Walkable is what the size of a character under *Environment > Walkable Ground* allows, on the floor and on static bodies; *View > Walkable Ground* shows it in blue.
@@ -378,6 +386,7 @@ Agents then work in the same live scene as you: every change they make is visibl
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
 | `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
+| `set_quality` | How finely the editor draws, to compare the levels |
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
 | `add_settings_menu`, `player_settings` | A menu for what players can change (which `set_project` decides), and what the player has set |
@@ -391,7 +400,7 @@ To add a plugin, derive from `Plugin` (`Plugins/plugins/Plugin.h`) and register 
 
 ## Tests
 
-Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, joints, navigation, particles, menus, game settings, saved games, sound, scripts, projects and finished games, the agent tools and the MCP server:
+Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, picture quality and skies, model and texture import, compressed files, the asset folder and its cache, scene files, physics, joints, navigation, particles, menus, game settings, saved games, sound, scripts, projects and finished games, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -411,10 +420,15 @@ ctest --test-dir build -C Debug -j4
 | `Editor/editor/EditorProject.cpp` | Project menu and window, recent files, *Build Game* |
 | `Runtime/core/Window.*` | GLFW window, resize/minimize handling |
 | `Runtime/core/Jobs.*` | One thread per core for work that can be split up |
-| `Runtime/render/VulkanContext.*` | Instance, validation, surface, GPU selection, device/queue, MSAA level |
+| `Runtime/render/VulkanContext.*` | Instance, validation, surface, GPU selection, device/queue |
 | `Runtime/render/GpuMemory.cpp` | Buffers and images in GPU memory, leak report |
 | `Runtime/render/GpuScene.*` | All meshes and textures on the GPU, following the libraries below |
-| `Runtime/render/Swapchain.*` | Swapchain, MSAA colour + depth targets, recreation on resize |
+| `Runtime/render/Swapchain.*` | Swapchain, normal or HDR, recreation on resize |
+| `Runtime/render/PostProcess.*` | Pictures that a scene is drawn into, ambient occlusion, glow, and the last pass to the screen |
+| `Runtime/render/Quality.*` | What the levels of quality mean, and which one suits a graphics card |
+| `Runtime/render/SkyLibrary.*`, `SkyMap.*` | Pictures of the sky: loading and their light; the GPU side |
+| `Runtime/render/DxgiPresenter.*` | HDR through Direct3D, for laptops in which another graphics chip drives the screen |
+| `Runtime/core/HdrScreen.*` | Whether the screen of a window shows HDR, and how bright |
 | `Runtime/render/Mesh.*` | Procedural primitives and grid |
 | `Runtime/assets/` | glTF / OBJ / image import, decompression, levels of detail, previews and their cache, `AssetDatabase` (watches the asset folder) |
 | `Runtime/render/MeshLibrary.*`, `TextureLibrary.*` | Models and textures in use, loaded once each, freed when no longer needed |

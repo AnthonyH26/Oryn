@@ -3,6 +3,7 @@
 #include "audio/SoundLibrary.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
+#include "render/SkyLibrary.h"
 #include "runtime/SavedGames.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
@@ -77,6 +78,7 @@ void releaseUnusedAssets(const Scene& scene) {
     MeshLibrary::releaseUnused(models, std::move(textures), clips);
     for (const auto [e, source] : scene.registry().view<const AudioSource>().each()) sounds.insert(source.soundId);
     SoundLibrary::releaseUnused(sounds);
+    SkyLibrary::releaseUnused(scene.environment.skyId);
 }
 
 Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::string& sceneFile)

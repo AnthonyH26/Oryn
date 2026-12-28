@@ -408,6 +408,7 @@ void Editor::drawGameSettings() {
     ImGui::PopTextWrapPos();
 
     std::vector<GameSetting> all    = GameSettings::complete(edited);
+    if (!project_.hdr) std::erase_if(all, [](const GameSetting& s) { return GameSettings::forHdr(s.name); });
     std::string              remove;
     const float              square = ImGui::GetFrameHeight(), gap = ui::px(6);
     if (ImGui::BeginTable("##settings", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
@@ -458,6 +459,23 @@ void Editor::drawGameSettings() {
                 if (ImGui::BeginCombo("##start", start.c_str())) {
                     for (const std::string& o : s.options) if (ImGui::Selectable(o.c_str(), o == start)) s.start = o;
                     ImGui::EndCombo();
+                }
+                if (s.name == GameSettings::kQuality) {
+                    ImGui::PushID("offered");
+                    const std::vector<std::string> every = GameSettings::builtIn(s.name)->options;
+                    std::vector<std::string>       kept;
+                    for (size_t i = 0; i < every.size(); ++i) {
+                        bool on = std::find(s.options.begin(), s.options.end(), every[i]) != s.options.end();
+                        if (i > 0) {  // Automatic is always there
+                            if (i % 2 == 0) ImGui::SameLine(ui::px(110));
+                            checkbox(every[i].c_str(), &on);
+                            ImGui::SetItemTooltip("Whether players can choose it");
+                        }
+                        if (on) kept.push_back(every[i]);
+                    }
+                    if (kept.size() > 1) s.options = kept;
+                    if (std::find(s.options.begin(), s.options.end(), std::get<std::string>(s.start)) == s.options.end()) s.start = s.options.front();
+                    ImGui::PopID();
                 }
                 if (!known) {
                     std::string list;

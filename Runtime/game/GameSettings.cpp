@@ -1,6 +1,7 @@
 #include "game/GameSettings.h"
 
 #include "assets/Files.h"
+#include "render/Quality.h"
 
 #include <nlohmann/json.hpp>
 
@@ -31,6 +32,10 @@ std::vector<GameSetting> GameSettings::builtIn() {
             {kResolution, "Resolution", Kind::Choice, std::string(kAutomatic), 0.0, 1.0, {kAutomatic, "1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440", "3840 x 2160"}},
             toggle(kVsync, "Vertical sync", true),
             {kFpsLimit, "Frame rate limit", Kind::Choice, std::string("None"), 0.0, 1.0, {"None", "30", "60", "75", "90", "120", "144", "165", "240"}},
+            {kQuality, "Picture quality", Kind::Choice, std::string(kAutomatic), 0.0, 1.0, {kAutomatic, "Low", "Medium", "High", "Very high"}},
+            amount(kRenderScale, "Resolution scale", 1.0, 0.5, 1.0),
+            toggle(kHdr, "HDR", true),
+            amount(kHdrBrightness, "HDR brightness", 1.0, 0.4, 2.0),
             amount(kVolume, "Volume", 1.0, 0.0, 1.0),
             *builtIn("volume:Music"),
             *builtIn("volume:Effects"),
@@ -78,6 +83,7 @@ std::string GameSettings::problem(const GameSetting& s) {
             const std::string* start = std::get_if<std::string>(&s.start);
             int                w, h;
             if (s.options.empty()) return what + "needs options to choose from";
+            if (s.name == kQuality) for (const std::string& o : s.options) if (o != kAutomatic && !Quality::find(o)) return what + "can only have Automatic, Low, Medium, High and Very high as options";
             if (!start || (std::find(s.options.begin(), s.options.end(), *start) == s.options.end() && !(s.name == kResolution && readResolution(*start, w, h)))) return what + "starts with one of its options";
             return "";
         }
@@ -141,7 +147,7 @@ std::string GameSettings::text(const std::string& name) const {
     if (const bool* b = std::get_if<bool>(&*v)) return *b ? "On" : "Off";
     if (const std::string* s = std::get_if<std::string>(&*v)) return *s;
     char text[32];
-    if (name == kVolume || name.starts_with(kGroup)) std::snprintf(text, sizeof(text), "%.0f %%", std::get<double>(*v) * 100.0);
+    if (name == kVolume || name == kRenderScale || name == kHdrBrightness || name.starts_with(kGroup)) std::snprintf(text, sizeof(text), "%.0f %%", std::get<double>(*v) * 100.0);
     else {  // two digits are enough, but no zeros at the end
         std::snprintf(text, sizeof(text), "%.2f", std::get<double>(*v));
         std::string t = text;

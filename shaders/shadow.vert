@@ -20,6 +20,6 @@ void main() {
     vec4 tangent  = vec4(0);
     applyPose(i, position, normal, tangent);
     vec4 world = vec4(worldPosition(i, position), 1.0);
-    if (pc.view == -1) gl_Position = frame.lightViewProj * world;
+    if (pc.view < 0) gl_Position = frame.sunViewProj[-1 - pc.view] * world;
     else gl_Position = frame.shadowViewProj[pc.view] * world;
 }

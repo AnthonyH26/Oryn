@@ -1,6 +1,6 @@
 // Shared by all shaders. Must match the structures in Renderer.cpp.
 
-const int SHADOW_LAYERS = 32;
+const int SHADOW_LAYERS = 32, SUN_RANGES = 4;
 const int LIGHT_POINT = 0, LIGHT_SPOT = 1, LIGHT_DIRECTIONAL = 2;
 
 struct Light {
@@ -33,18 +33,23 @@ const uint NO_POSE = 0xffffffffu;
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;
-    mat4 lightViewProj;  // sun shadow map
+    mat4 sunViewProj[SUN_RANGES];  // the shadow maps of the sun, the one for what is near first
+    vec4 sunTexels;      // their world size of a shadow texel
     vec4 cameraPos;
     vec4 cameraForward;
     vec4 cameraRight;
     vec4 cameraUp;
     vec4 toSun;          // xyz = direction to the sun, w = 1 if shadows are on
     vec4 sunColor;       // linear rgb * intensity
-    vec4 params;         // x = ambient strength, y = light count, z = world size of a shadow texel, w = exposure
+    vec4 params;         // x = ambient strength, y = light count, z = shadow maps of the sun, w = exposure
     vec4 fog;            // linear rgb, w = density
     vec4 lens;           // projection: x and y scale, x and y offset
     vec4 clusters;       // window size in pixels, distance of the first and of the last slice
     uvec4 counts;        // x = directional lights, which come first
+    vec4 screen;         // x = strength of ambient occlusion, y = 1 if the depth of the scene is known, z = tone mapping, w = 1 if there is a sky map
+    vec4 depthLens;      // xy = z of the projection, see distanceOf()
+    vec4 skyMap;         // cosine and sine of its rotation, brightness, roughest level
+    vec4 skyShape[9];    // the light that arrives from it, by direction
     mat4 shadowViewProj[SHADOW_LAYERS];
 } frame;
 
@@ -66,5 +71,8 @@ layout(push_constant) uniform Push {
 } pc;
 
 const int MODE_LIT = 0, MODE_RAINBOW = 1, MODE_PLAIN = 2, MODE_UNLIT = 3;
+
+// How far away something with this depth is, along the view direction.
+float distanceOf(float depth) { return frame.depthLens.y / (depth + frame.depthLens.x); }
 
 vec3 rotate(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }

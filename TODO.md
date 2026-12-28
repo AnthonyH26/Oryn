@@ -5,41 +5,19 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Picture quality and HDR](#1-picture-quality-and-hdr) | **Next.** Levels of quality for weak and strong computers, HDR screens, and better light |
-| 2 | [Multiplayer](#2-multiplayer) | For the projects that switch it on |
-| 3 | [Agents that see and check their work](#3-agents-that-see-and-check-their-work) | Finding mistakes without the user, prefabs, tests of games |
-| 4 | [Larger worlds and terrain](#4-larger-worlds-and-terrain) | Landscapes, and speed in large scenes |
+| **1** | [Multiplayer](#1-multiplayer) | **Next.** For the projects that switch it on |
+| 2 | [Agents that see and check their work](#2-agents-that-see-and-check-their-work) | Finding mistakes without the user, prefabs, tests of games |
+| 3 | [Larger worlds and terrain](#3-larger-worlds-and-terrain) | Landscapes, and speed in large scenes |
+| 4 | [More for the picture](#4-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
 | 5 | [Editor](#5-editor) | Working faster, and visual tools |
+| 6 | [Automatic builds and tests](#6-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings. Refinements are listed there |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
 
-## 1. Picture quality and HDR
-
-The first two are what the others build on.
-
-- [ ] **Light in full range until the end**: each shader turns its colours into those of the screen by itself, so nothing can be done with the whole picture afterwards.
-      One last pass should do that, along with contrast, colours and tone mapping. This is inside of the engine and improves the picture on every screen.
-- [ ] **Levels of quality**: low, medium, high and very high, for shadows, anti-aliasing, resolution, effects and textures. The project chooses which there are, the player one of them
-      in the game settings, and the first start suggests one that suits the graphics card.
-- [ ] **Shadow maps only when needed**: those of the lights always take 128 MB of GPU memory, and that of the sun 16 MB, even in scenes without lights. Their size should follow the quality.
-- [ ] **HDR screens**: a switch in the project for whether the game supports them. If so, it is only used when Windows and the screen offer HDR, and players can turn it off and set
-      the brightness. Everyone else sees the normal picture. Screenshots and the editor stay normal.
-- [ ] **Bloom** for bright and glowing things.
-- [ ] **Sky and environment maps**: light and reflections from an HDR picture; metals have little to reflect today.
-- [ ] **Ambient occlusion** in corners and where things touch.
-- [ ] **Sun shadows in several ranges** (cascades): they only reach a limited area around the view's focus.
-- [ ] **Temporal anti-aliasing or upscaling**, for shimmering surfaces and weaker graphics cards.
-- [ ] **Decals**, such as dirt and signs on surfaces.
-- [ ] **Materials as files**, shared by many objects. Each object has its own copy of the values, and glow and occlusion maps only come from model files.
-- [ ] **Cameras that draw into a texture**, for mirrors, screens and small maps, and a view without perspective for strategy games.
-- [ ] **Water and glass**: transparent surfaces do not bend what is behind them.
-- [ ] **Soft particles**: smoke has a visible edge where it cuts through the ground or a wall. Needs the depth of the picture, which is multisampled.
-- [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
-
-## 2. Multiplayer
+## 1. Multiplayer
 
 A switch in the project. Without it, a game opens no connection and has none of this running.
 
@@ -53,7 +31,7 @@ A switch in the project. Without it, a game opens no connection and has none of 
 - [ ] **Finding each other** over the internet needs a service that runs somewhere. Which one is a choice of the project.
 - [ ] **Several players at one computer**: all gamepads act as one, and there is one input mapping, one view and no split screen.
 
-## 3. Agents that see and check their work
+## 2. Agents that see and check their work
 
 An agent should be able to look at a scene, change it and prove that it works, without disturbing the user. Most of this helps people, too.
 
@@ -76,7 +54,7 @@ An agent should be able to look at a scene, change it and prove that it works, w
       until then. It stays the decision of the user.
 - [ ] **Progress of long work**, such as `build_game`, as messages of MCP. After 40 seconds, an agent has to ask again and again.
 
-## 4. Larger worlds and terrain
+## 3. Larger worlds and terrain
 
 - [ ] **Terrain**: hills from a height map with several materials, and tools to shape and paint them.
 - [ ] **Grass and trees** in large numbers, which move in the wind.
@@ -86,8 +64,20 @@ An agent should be able to look at a scene, change it and prove that it works, w
 - [ ] **Compressed textures in GPU memory** in the editor, too. Finished games have them.
 - [ ] **Transparent objects** are sorted on the CPU and drawn one by one (`Renderer::prepare`, `drawDirect`).
 - [ ] **RAM in small scenes**: about 90 MB more than before the GPU-driven renderer (529 MB instead of 436 MB with 400 objects).
-      The cause has not been measured. One candidate: the shadow maps (step 1).
+      The cause has not been measured. The shadow maps were not it: they are only as large as needed now.
 - [ ] **Slow motion when physics cannot keep up**: about 10,000 bodies in one pile take around 15 ms per step.
+
+## 4. More for the picture
+
+What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
+
+- [ ] **Temporal anti-aliasing or upscaling**, for shimmering surfaces and weaker graphics cards.
+- [ ] **Decals**, such as dirt and signs on surfaces.
+- [ ] **Materials as files**, shared by many objects. Each object has its own copy of the values, and glow and occlusion maps only come from model files.
+- [ ] **Cameras that draw into a texture**, for mirrors, screens and small maps, and a view without perspective for strategy games.
+- [ ] **Water and glass**: transparent surfaces do not bend what is behind them.
+- [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
+- [ ] **Reflections of what is near**: metals reflect the sky picture, but not the objects around them.
 
 ## 5. Editor
 
@@ -106,7 +96,6 @@ An agent should be able to look at a scene, change it and prove that it works, w
 ## Alongside the rest
 
 Soon:
-- [ ] **Automatic builds and tests** on GitHub for every push.
 - [ ] **Licence**: without one, others may not use the code. Finished games include those of the libraries.
 
 Later:
@@ -114,6 +103,12 @@ Later:
 - [ ] **Faster start**: keep the compiled shaders of the graphics driver (pipeline cache). How much it saves has to be measured first.
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
+
+## 6. Automatic builds and tests
+
+The last thing to do, once everything else is in place.
+
+- [ ] **Builds and tests on GitHub** for every push.
 
 ## Finished steps
 
@@ -195,7 +190,6 @@ Done: settings that each project chooses and each player keeps (display, volumes
 the outlines of all collision shapes, shapes of their own for bodies, and bodies that cannot move or turn along some axes.
 
 - [ ] **Full screen in another resolution** has not been tried on a real screen yet, only the one of the desktop.
-- [ ] **Full screen without changing the resolution of the screen**: drawing the game smaller and enlarging it. Goes with the levels of quality (step 1).
 - [ ] **Two keys for one action** in the settings menu: players can change each key that is there, but not add one.
 
 ### Building blocks for games
@@ -207,3 +201,12 @@ Done: menus and displays, particles on the GPU, walkable ground with characters 
 - [ ] **Vehicles**: wheels can be built from hinges with motors, but there is no suspension, tyre grip or steering made for cars.
 - [ ] **Ways that need more than walking**: jumping over gaps, ladders, doors.
 - [ ] **Changes to a game after it was saved**: a saved game has the objects as they were, so an update of a level doesn't reach old saves.
+
+### Picture quality and HDR
+
+Done: light in full range with one last pass for tone mapping, contrast and colours; four levels of quality, and a resolution scale; shadow maps only as large and as many as
+needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; and soft particles.
+
+- [ ] **Try HDR on other screens**, and turning it on and off in Windows while a game runs.
+- [ ] **Try weaker graphics cards**: what suits them is decided by their memory, not by measuring.
+- [ ] **Screenshots of games in HDR** are refused; the editor is never in HDR.

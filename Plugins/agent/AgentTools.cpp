@@ -425,6 +425,8 @@ json makeDefinitions() {
              none, true),
         tool("get_performance", "Get performance",
              "Returns frame rate, CPU and GPU time per frame in milliseconds, how much is drawn, and memory use. Averages and counts of the last half second.", {}, none, true),
+        tool("set_quality", "Set picture quality", "Chooses how well the user's viewport is drawn, for example to see what a game looks like on weak computers, or how much time it takes; see get_performance. It is not saved in the scene or game: what players can choose is the setting quality in set_project.",
+             {{"quality", choice("Automatic suits the graphics card", {"Automatic", "Low", "Medium", "High", "Very high"})}}, {"quality"}),
         tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it.",
              {{"full_window", flag("Include the editor's panels")}, {"collision_shapes", flag("Also draw what bodies collide as: green = static, orange = dynamic, yellow = trigger, blue = players; faint behind other things")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
              none, true),
@@ -450,9 +452,10 @@ json makeDefinitions() {
         tool("set_project", "Set project", "Changes the given settings of the open project and saves them at once. This is not covered by undo. Paths are relative to the project folder.",
              {{"name", text("Also of the finished program")}, {"startScene", text("Such as scenes/Main.scene")},
               {"window", {{"type", "object"}, {"properties", {{"width", {{"type", "integer"}}}, {"height", {{"type", "integer"}}}, {"fullscreen", flag("Covers the whole display")}}}, {"additionalProperties", false}}},
+              {"hdr", flag("Whether the game can use HDR screens. Where there is none, or HDR is off in Windows, it looks as usual")},
               {"include", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All files and folders for the finished game that no scene uses and no script names, such as those whose names scripts put together"}}},
               {"leaveOut", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All scenes that do not belong to the finished game"}}},
-              {"settings", {{"type", "array"}, {"description", "Adds or changes settings of the players, which are kept for each of them. Known to the engine, which does what they say: fullscreen and resolution (they start as in window), vsync, fps_limit (\"None\", 30, 60...), volume and volume:<sound group> (0 to 1), sensitivity (0.1 to 3), invert_x, invert_y, keys (whether players can change the input mapping; no start). Others are the game's own, such as difficulty, for scripts: game.settings[\"difficulty\"]"},
+              {"settings", {{"type", "array"}, {"description", "Adds or changes settings of the players, which are kept for each of them. Known to the engine, which does what they say: fullscreen and resolution (they start as in window), vsync, fps_limit (\"None\", 30, 60...), quality (Automatic, Low, Medium, High, Very high; options says which of them there are), render_scale (0.5 to 1), hdr and hdr_brightness (only if hdr of the project is true), volume and volume:<sound group> (0 to 1), sensitivity (0.1 to 3), invert_x, invert_y, keys (whether players can change the input mapping; no start). Others are the game's own, such as difficulty, for scripts: game.settings[\"difficulty\"]"},
                             {"items", {{"type", "object"}, {"required", {"name"}}, {"additionalProperties", false},
                                        {"properties", {{"name", text("Such as volume or difficulty")}, {"label", text("For people, in menus")},
                                                        {"kind", choice("Own settings; otherwise as start and options say", {"toggle", "number", "choice"})},
@@ -483,11 +486,18 @@ json makeDefinitions() {
         tool("delete_entities", "Delete entities", "Removes entities with everything beneath them in the hierarchy. Can be undone.",
              {{"entities", {{"type", "array"}, {"items", entityRef()}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
         tool("set_environment", "Set environment", "Changes the sky, gravity, floor, fog, exposure, collision layers, walkable ground and sound volumes. The sun is an entity: the oldest directional light, \"Sun\" in new scenes. Change it with update_entities; its rotation is [-degrees above the horizon, compass direction, 0]. Without any light, a scene is dark.",
-             {{"ambient", number("Strength of the sky light, default 1. It only shines while the scene has a directional light, even one of intensity 0", 0, 100)},
+             {{"ambient", number("Strength of the sky light, default 1. Without a sky picture, it only shines while the scene has a directional light, even one of intensity 0", 0, 100)},
               {"background", vector3("Background colour, sRGB, 0 to 1")},
               {"gravity", number("m/s^2 downwards, default 9.81", -1000, 1000)},
               {"groundCollision", flag("Invisible endless floor at y = 0")},
               {"exposure", number("Brightness of the picture, default 1", 0, 100)},
+              {"toneMapping", choice("How light that is brighter than the screen is shown. neutral (default) keeps colours, filmic has more contrast and softer highlights, none cuts it off", {"neutral", "filmic", "none"})},
+              {"contrast", number("Default 1", 0, 3)}, {"saturation", number("Of all colours, default 1; 0 is black and white", 0, 3)},
+              {"bloom", number("Glow around what is very bright, such as flames and materials with a high emissive. 0 = none; 0.3 is usual and what new scenes have", 0, 5)},
+              {"occlusion", number("How much darker corners and places where things touch are. 0 = none; 1 is natural and what new scenes have", 0, 4)},
+              {"shadowDistance", number("Metres up to which the sun casts shadows, default 120. The farther, the less sharp", 5, 5000)},
+              {"sky", text("Picture of all directions, twice as wide as high, best a .hdr file. It is seen behind everything, lights the scene even without a sun, and is reflected. \"\" = none. Absolute or relative to the scene file")},
+              {"skyBrightness", number("Default 1", 0, 1000)}, {"skyRotation", number("Degrees around the vertical axis", -36000, 36000)},
               {"fog", number("Density per metre, default 0 = none; 0.03 is light", 0, 10)},
               {"fogColor", vector3("sRGB; use the background colour to let things fade into it")},
               {"collisionLayers", {{"type", "object"}, {"description", "At most 16. For each name the layers that it passes through, such as {\"Debris\": [\"Debris\", \"Player\"]}; [] = collides with all. Adds or changes these; null removes one. A rigidBody is in one layer"}}},
@@ -620,6 +630,12 @@ void AgentTools::call(const std::string& name, const json& args, const Respond& 
 
 json AgentTools::run(const std::string& name, const json& args, std::string& summary) {
     if (name == "get_scene") { summary = "read the scene"; return getScene(args); }
+    if (name == "set_quality") {
+        std::string message;
+        if (!host_.setPictureQuality(args.at("quality").get<std::string>(), message)) throw std::runtime_error(message);
+        summary = "set the picture quality to " + host_.pictureQuality();
+        return {{"quality", host_.pictureQuality()}};
+    }
     if (name == "get_performance") {
         summary = "read the performance";
         const PerformanceStats p  = host_.performance();
@@ -627,7 +643,8 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         auto                   mb = [](uint64_t bytes) { return std::round(static_cast<double>(bytes) / 1048576.0 * 10.0) / 10.0; };
         auto                   ms = [](float v) { return std::round(static_cast<double>(v) * 1000.0) / 1000.0; };
         return {{"fps", ms(p.fps)}, {"frameMs", ms(p.frameMs)}, {"cpuRenderMs", ms(r.cpuMs)},
-                {"gpuMs", {{"total", ms(r.gpuMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}}},
+                {"gpuMs", {{"total", ms(r.gpuMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}, {"scene", ms(r.gpuSceneMs)}, {"effects", ms(r.gpuEffectsMs)}}},
+                {"picture", {{"quality", p.quality}, {"width", p.width}, {"height", p.height}, {"antiAliasing", p.samples}}},
                 {"objects", r.objects}, {"objectsDrawn", r.drawn}, {"trianglesDrawn", r.triangles}, {"drawCalls", r.drawCalls},
                 {"particles", r.particles}, {"lightsInView", r.lights}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
                 {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations}}}};
@@ -754,12 +771,14 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "set_environment") {
         requireEditable();
         Environment env = host_.scene().environment;
-        SceneJson::read(args, env);
+        std::string warning;
+        SceneJson::read(args, env, baseDir(host_.sceneFile()), warning);
+        if (!warning.empty()) throw std::runtime_error(warning);
         host_.commitEdit();
         host_.scene().environment = env;
         host_.commitEdit();
         summary = "changed the environment";
-        return {{"environment", SceneJson::toJson(env)}};
+        return {{"environment", SceneJson::toJson(env, baseDir(host_.sceneFile()))}};
     }
     if (name == "get_audio") {
         summary = "listened to the game";
@@ -846,7 +865,7 @@ json AgentTools::getScene(const json& args) const {
     const entt::entity viewed = host_.viewedCamera();
     j["viewedCamera"]   = viewed != entt::null ? json(scene.name(viewed)) : json();
     j["camera"]         = cameraJson(cam);
-    j["environment"]    = SceneJson::toJson(scene.environment);
+    j["environment"]    = SceneJson::toJson(scene.environment, baseDir(host_.sceneFile()));
     json actions        = json::array();
     for (const InputAction& a : scene.environment.input.actions) actions.push_back(a.name);
     j["inputActions"]   = std::move(actions);
@@ -1801,7 +1820,7 @@ json AgentTools::project() const {
     if (!p) return {{"project", nullptr}, {"note", "no project is open; use open_project or create_project"}};
     json j = {{"file", p->filePath()}, {"folder", p->folder}, {"name", p->name}, {"startScene", p->startScene}, {"assets", p->assets},
               {"window", {{"width", p->window.width}, {"height", p->window.height}, {"fullscreen", p->window.fullscreen}}},
-              {"scenes", p->scenes()}, {"include", p->include}, {"leaveOut", p->leaveOut}, {"ownInput", p->input.has_value()}};
+              {"scenes", p->scenes()}, {"include", p->include}, {"leaveOut", p->leaveOut}, {"ownInput", p->input.has_value()}, {"hdr", p->hdr}};
     for (const GameSetting& s : p->allSettings()) j["settings"].push_back(SceneJson::toJson(s));
     const GameBuild made = host_.gameBuild();
     if (const json b = buildJson(made); !b.is_null() && made.project == p->folder) j["build"] = b;
@@ -1812,6 +1831,7 @@ json AgentTools::setProject(const json& args, std::string& summary) {
     if (!host_.project()) throw std::runtime_error("no project is open");
     Project p    = *host_.project();
     p.name       = args.value("name", p.name);
+    p.hdr        = args.value("hdr", p.hdr);
     p.startScene = args.value("startScene", p.startScene);
     std::error_code ec;
     if (!p.startScene.empty() && !std::filesystem::exists(files::toPath(p.path(p.startScene)), ec)) throw std::runtime_error("there is no scene " + p.startScene);
