@@ -45,7 +45,7 @@ public:
     // Timers and listeners of scripts, which go on in saved games.
     oryn::TimerId after(float seconds, nb::handle f);
     oryn::TimerId every(float seconds, nb::handle f);
-    void          on(oryn::Event::Type type, EntityId only, nb::handle f);
+    oryn::ListenerId on(oryn::Event::Type type, EntityId only, nb::handle f);
     nb::object    sharedData();  // game.data: a dict that is kept when the scene changes
     void          setSharedData(nb::handle dict);
 
@@ -71,12 +71,13 @@ private:
     struct Registered {
         std::weak_ptr<Later> f;  // gone when the timer is
         oryn::TimerId        timer = 0;  // 0: a listener
+        oryn::ListenerId     listener = 0;
         oryn::Event::Type    type  = oryn::Event::Type::Log;
         EntityId             only  = 0;
     };
     std::function<void()> once(std::shared_ptr<Later> f);
     std::function<void()> again(std::shared_ptr<Later> f, oryn::TimerId id);
-    void                  listen(std::shared_ptr<Later> f, oryn::Event::Type type, EntityId only);
+    oryn::ListenerId      listen(std::shared_ptr<Later> f, oryn::Event::Type type, EntityId only, oryn::ListenerId id = 0);  // 0 = a new one
     void                  keep(Registered r);
     void                  restore(const json& saved, std::vector<Instance*>& made);
     json                  encode(const std::vector<Instance*>& instances, const std::vector<std::shared_ptr<Later>>& functions, bool carry, std::vector<std::string>& problems);

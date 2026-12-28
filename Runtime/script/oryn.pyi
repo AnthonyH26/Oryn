@@ -514,8 +514,10 @@ class Game:
         """Calls it once, later. Returns a number for cancel()."""
     def every(self, seconds: float, function: Callable[[], Any]) -> int: ...
     def cancel(self, timer: int) -> None: ...
-    def on(self, type: EventType, function: Callable[[Event], Any], entity: Entity | None = None) -> None:
-        """Calls it for all such events, or only for those of one entity."""
+    def on(self, type: EventType, function: Callable[[Event], Any], entity: Entity | None = None) -> int:
+        """Calls it for all such events, or only for those of one entity. Returns a number for off(). Ends by itself when that
+        entity is destroyed, or the one whose script the function is a method of."""
+    def off(self, listener: int) -> None: ...
     def raycast(self, origin: Vec3Like, direction: Vec3Like, distance: float = 1000, ignored: Entity | None = None,
                 layers: list[str] | None = None) -> Hit | None:
         """The first body on the way. Only in the given collision layers, if any."""

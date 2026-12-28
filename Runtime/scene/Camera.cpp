@@ -7,12 +7,15 @@
 
 namespace {
 constexpr glm::vec3 kWorldUp(0.0f, 1.0f, 0.0f);
+constexpr float     kMaxPitch    = glm::radians(89.0f);
+constexpr float     kMinDistance = 0.2f, kMaxDistance = 200.0f;
+
+glm::vec3 backwards(float yaw, float pitch) { return {std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw)}; }
 }
 
 glm::vec3 Camera::position() const {
     if (rotation) return eye;
-    glm::vec3 offset(std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw));
-    return target + offset * std::min(distance, arm);
+    return target + backwards(yaw, pitch) * std::min(distance, arm);
 }
 
 glm::vec3 Camera::flatForward() const {
@@ -38,9 +41,33 @@ glm::mat4 Camera::projection(float aspect) const {
 
 void Camera::orbit(float dxPixels, float dyPixels) {
     constexpr float kSpeed = 0.006f;
-    constexpr float kLimit = glm::radians(89.0f);
     yaw -= dxPixels * kSpeed;
-    pitch = std::clamp(pitch + dyPixels * kSpeed, -kLimit, kLimit);
+    pitch = std::clamp(pitch + dyPixels * kSpeed, -kMaxPitch, kMaxPitch);
+}
+
+void Camera::look(float dxPixels, float dyPixels) {
+    constexpr float kSpeed = 0.0035f;
+    const glm::vec3 from   = target + backwards(yaw, pitch) * distance;
+    yaw -= dxPixels * kSpeed;
+    pitch = std::clamp(pitch + dyPixels * kSpeed, -kMaxPitch, kMaxPitch);
+    moveTo(from);
+}
+
+void Camera::fly(const glm::vec3& metres) {
+    target += glm::vec3(std::cos(yaw), 0.0f, -std::sin(yaw)) * metres.x + kWorldUp * metres.y - backwards(yaw, pitch) * metres.z;
+}
+
+void Camera::moveTo(const glm::vec3& position) { target = position - backwards(yaw, pitch) * distance; }
+
+void Camera::lookFrom(const glm::vec3& position, const glm::vec3& point) {
+    const glm::vec3 back   = position - point;
+    const float     length = glm::length(back);
+    if (length > 1e-5f) {
+        if (glm::length(glm::vec2(back.x, back.z)) > length * 1e-4f) yaw = std::atan2(back.x, back.z);
+        pitch = std::clamp(std::asin(std::clamp(back.y / length, -1.0f, 1.0f)), -kMaxPitch, kMaxPitch);
+    }
+    distance = std::clamp(length, kMinDistance, kMaxDistance);
+    moveTo(position);
 }
 
 void Camera::pan(float dxPixels, float dyPixels, float viewportHeight) {
@@ -51,7 +78,7 @@ void Camera::pan(float dxPixels, float dyPixels, float viewportHeight) {
     target += (-dxPixels * right + dyPixels * up) * worldPerPixel;
 }
 
-void Camera::zoom(float wheelSteps) { distance = std::clamp(distance * std::pow(0.88f, wheelSteps), 0.2f, 200.0f); }
+void Camera::zoom(float wheelSteps) { distance = std::clamp(distance * std::pow(0.88f, wheelSteps), kMinDistance, kMaxDistance); }
 
 void Camera::focus(const glm::vec3& point, float radius) {
     target   = point;

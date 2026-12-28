@@ -83,6 +83,9 @@ public:
     std::optional<TimerState> timer(oryn::TimerId id) const;
     void                      addTimer(oryn::TimerId id, const TimerState& t, std::function<void()> f) { timers_.push_back({id, t.due, t.interval, std::move(f)}); }
 
+    void                      addListener(oryn::ListenerId id, oryn::Event::Type type, EntityId entity, std::function<void(const oryn::Event&)> f) { listeners_.push_back({id, type, entity, std::move(f)}); }
+    size_t                    listeners() const { return listeners_.size(); }
+
     Scene&                scene() { return scene_; }
     void                  emit(oryn::Event event);  // delivered at the end of the frame
     void                  flush() { deliver(); }    // or now, between frames
@@ -128,14 +131,17 @@ private:
         std::function<void()> f;
     };
     struct Listener {
+        oryn::ListenerId                         id;
         oryn::Event::Type                        type;
         EntityId                                 entity;  // 0: any
         std::function<void(const oryn::Event&)>  f;
+        bool                                     ended = false;  // removed after the events, because it may be running
     };
 
     void advance(float deltaSeconds, const std::optional<glm::vec2>& worldMove);
     void runTimers();
     void deliver();
+    void removeListeners();  // those that have ended
     void animate(float deltaSeconds);
     void updateAudio(float deltaSeconds);
     void navigate(float deltaSeconds);
@@ -165,9 +171,11 @@ private:
     double                             time_  = 0.0;
     float                              delta_ = 0.0f;
     std::vector<Timer>                 timers_;
-    oryn::TimerId                      nextTimer_ = 1;
+    oryn::TimerId                      nextTimer_ = 1;  // also for listeners
     std::deque<std::function<void()>>  updates_;    // deques, because callbacks may add more
     std::deque<Listener>               listeners_;
+    bool                               listenersEnded_ = false;
+    int                                listenersCheck_ = 0;  // deliveries until those of destroyed entities are looked for; their last events may still come
     std::vector<oryn::Event>           pending_;
     std::deque<oryn::Event>            events_;
     uint64_t                           eventCount_ = 0;

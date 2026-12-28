@@ -22,7 +22,7 @@ public:
 
     bool shouldClose() const;
     void pollEvents();
-    void waitEvents();
+    void waitEvents(double seconds = 0.0);  // 0 = until there are some
 
     VkExtent2D framebufferExtent() const;
     bool isMinimized() const;

@@ -26,8 +26,9 @@ Debug builds enable the validation layer automatically.
 | Drag from **Assets** | Models into the viewport; textures and scripts onto an object or an Inspector slot |
 | Drag from Windows Explorer | The same, for files anywhere on disk |
 | LMB in viewport | Select object (ray picking) |
-| RMB drag | Orbit camera |
-| MMB drag / Shift+RMB drag | Pan |
+| Hold RMB | Fly: the mouse looks around, W A S D move, E and Q go up and down, Shift is faster, the wheel changes the speed |
+| Alt+LMB drag | Orbit around the point in the middle |
+| MMB drag | Pan |
 | Mouse wheel | Zoom |
 | W / E / R | Move / Rotate / Scale gizmo |
 | L | Toggle local/world gizmo space |
@@ -48,6 +49,8 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
   `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 to 5) still open;
   saving writes version 6, which older builds of the engine cannot read.
+- **After a crash**: unsaved changes are kept every few seconds while you work, and the editor offers them at the next start. If the graphics driver
+  gives up, the editor starts again by itself with the scene as it was. *View > Error Log* shows what went wrong. All of this stays in `%LOCALAPPDATA%\Oryn Editor`.
 - **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
 - **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
 - **Player**: any entity with a *Player* component is moved with WASD, jumps with Space, sprints with Shift, crouches with C and walks slowly with Alt, or with a
@@ -360,7 +363,7 @@ Agents then work in the same live scene as you: every change they make is visibl
 | `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
-| `undo`, `redo`, `new_scene`, `open_scene`, `save_scene` | History and files |
+| `undo`, `redo`, `new_scene`, `open_scene`, `save_scene`, `recover_scene` | History and files |
 
 The server accepts connections only from this computer and refuses requests made by web pages. It has no password, so any
 program you run can use it while it is on. Agents cannot discard unsaved changes or replace another file without saying so
@@ -400,7 +403,7 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/render/GpuTextures.*` | Texture upload, mipmaps |
 | `Runtime/render/Renderer.*` | Pipelines, instances, lights and shadow maps of each frame, indirect draws, UI, statistics |
 | `Runtime/scene/Components.*` | The components, and `EntityData`, an entity as a plain value |
-| `Runtime/scene/Scene.*`, `Camera.*` | Registry, entity order, environment, orbit camera, picking rays |
+| `Runtime/scene/Scene.*`, `Camera.*` | Registry, entity order, environment, camera of the editor, picking rays |
 | `Runtime/scene/CameraDirector.*` | Which camera shows the game, and how it moves |
 | `Runtime/scene/SceneIO.*`, `Snapshot.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
 | `Runtime/audio/` | Sounds in use, the mixer, the sound card, and `GameAudio`, which plays the sounds of a game |
@@ -416,6 +419,7 @@ ctest --test-dir build -C Debug -j4
 | `Editor/editor/EditorAssets.cpp`, `ThumbnailAtlas.*` | Assets panel, drag and drop, texture slots |
 | `Editor/editor/EditorSound.cpp` | Sound component, listening to files, Sound Mixer |
 | `Editor/editor/EditorScripts.cpp` | Scripts component, making and reloading scripts, asking which may run |
+| `Editor/editor/Recovery.*`, `EditorLog.*` | Unsaved changes and errors, for the case of a crash |
 | `Editor/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
 | `Plugins/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
 | `Plugins/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |

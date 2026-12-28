@@ -3,6 +3,7 @@
 
 #include "core/FileDialog.h"
 #include "core/Window.h"
+#include "editor/EditorLog.h"
 #include "editor/Theme.h"
 #include "render/MeshLibrary.h"
 #include "render/Renderer.h"
@@ -11,7 +12,9 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <ctime>
 #include <utility>
 
 // ---------------------------------------------------------------------------
@@ -55,7 +58,15 @@ void Editor::perform(FileAction action, const std::string& given) {
             break;
         case FileAction::Exit:
             closeConfirmed_ = true;
+            recovery_.clear();
             glfwSetWindowShouldClose(window_.handle(), GLFW_TRUE);  // allowClose() took it back to ask
+            break;
+        case FileAction::Recover:
+            if (!recoverScene(message)) {
+                notify("The unsaved changes could not be recovered: " + message, true);
+                recovered_.clear();
+            } else if (!message.empty()) notify(message, true);
+            else notify("Recovered. Save the scene to keep it");
             break;
         case FileAction::None: break;
     }
@@ -109,13 +120,14 @@ void Editor::notify(const std::string& message, bool isError) {
     notice_        = message;
     noticeIsError_ = isError;
     noticeSeconds_ = isError ? 8.0f : 3.0f;
+    if (isError) editorLog::write(message);
 }
 
 void Editor::updateTitle() {
     const std::string name  = scenePath_.empty() ? "Untitled" : MeshLibrary::toUtf8(MeshLibrary::toPath(scenePath_).stem());
     // The latest undo step, as comparing every entity in every frame would take long.
     const bool        dirty = !((playing() ? playBackup_ : history_.current()) == savedState_);
-    const std::string title = name + (dirty ? "*" : "") + " - " + (project_ ? project_.name + " - " : "") + "Vulkan Engine";
+    const std::string title = name + (dirty ? "*" : "") + " - " + (project_ ? project_.name + " - " : "") + "Oryn";
     if (title == title_) return;
     title_ = title;
     glfwSetWindowTitle(window_.handle(), title_.c_str());
@@ -152,14 +164,156 @@ void Editor::drawUnsavedPrompt() {
 }
 
 // ---------------------------------------------------------------------------
+// Recovery after a crash
+// ---------------------------------------------------------------------------
+
+namespace {
+// Between two times, while something is being changed: longer for scenes that take long to write.
+constexpr double kKeepSeconds = 2.0, kMaxKeepSeconds = 30.0, kKeepPause = 20.0;
+
+double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+}
+
+void Editor::updateRecovery() {
+    const SceneSnapshot& now = playing() ? playBackup_ : history_.current();  // the latest undo step
+    if (closeConfirmed_ || now == savedState_) {
+        if (recovery_.kept()) recovery_.clear();
+        keptState_ = {};
+        nextKeep_  = 0.0;
+        return;
+    }
+    if (const std::string problem = recovery_.takeProblem(); !problem.empty()) notify("Unsaved changes could not be kept for the case of a crash: " + problem, true);
+    if (seconds() < nextKeep_ || (recovery_.kept() && keptState_ == now)) return;
+    if (!recovery_.save(now, editorCamera(), scenePath_, project_.filePath())) return;
+    keptState_ = now;
+    nextKeep_  = seconds() + std::clamp(recovery_.seconds() * kKeepPause, kKeepSeconds, kMaxKeepSeconds);
+}
+
+bool Editor::rescue() noexcept {
+    try {
+        if (!playing()) history_.commit(scene_);
+    } catch (...) {
+        // Then the last undo step has to do.
+    }
+    try {
+        const SceneSnapshot& now = playing() ? playBackup_ : history_.current();
+        if (closeConfirmed_ || now == savedState_) return false;
+        recovery_.finish();
+        if (!(recovery_.kept() && keptState_ == now)) recovery_.save(now, editorCamera(), scenePath_, project_.filePath());
+        recovery_.finish();
+        const std::string problem = recovery_.takeProblem();
+        if (!problem.empty()) editorLog::write("Unsaved changes could not be kept: " + problem);
+        return problem.empty();
+    } catch (...) {
+        return false;
+    }
+}
+
+std::optional<std::string> Editor::recoverable() const { return recovered_.empty() ? std::nullopt : std::optional(recovered_[0].scene); }
+
+bool Editor::recoverScene(std::string& message) {
+    if (recovered_.empty()) {
+        message = "there is nothing to recover";
+        return false;
+    }
+    const RecoveredScene r = recovered_[0];
+    SceneState           state;
+    Camera               camera = editorCamera();
+    std::string          warning;
+    if (!Recovery::load(r, state, camera, message)) return false;
+    std::error_code ec;
+    if (r.project != project_.filePath()) {
+        if (r.project.empty()) closeProject();
+        else if (!openProject(r.project, warning)) warning = "The project of the scene could not be opened: " + warning;
+        // It may use files that are only found now.
+        if (!Recovery::load(r, state, camera, message)) return false;
+    }
+    stopPlaying();
+    viewCamera(entt::null, 0.0f);
+    camera_ = camera;
+    scene_.load(std::move(state));
+    sceneReplaced(r.scene);
+    savedState_ = {};  // it differs from what is in the file
+    if (!r.scene.empty()) rememberScene(r.scene);
+    if (!warning.empty()) message = warning;
+    // The old copy goes only when there is a new one.
+    if (rescue()) Recovery::discard(r);
+    recovered_.erase(recovered_.begin());
+    return true;
+}
+
+void Editor::recoverLatest() {
+    if (recovered_.empty()) return;
+    std::string message;
+    if (!recoverScene(message)) notify("The unsaved changes could not be recovered: " + message, true);
+    else notify("The editor had to start again because of a problem with the graphics driver. Your scene is as it was; it is not saved yet", true);
+}
+
+void Editor::drawRecoveryPrompt() {
+    const char* const id = "Recover unsaved changes";
+    if (recovered_.empty() || pendingAction_ != FileAction::None || !askTrust_.empty() || playing()) {
+        if (ImGui::IsPopupOpen(id) && ImGui::BeginPopupModal(id)) {  // an agent was faster
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        return;
+    }
+    if (!ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
+
+    const RecoveredScene& r    = recovered_[0];
+    const std::time_t     time = static_cast<std::time_t>(r.time);
+    std::tm               local{};
+#ifdef _WIN32
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    char when[64];
+    std::strftime(when, sizeof(when), "%d %B %Y, %H:%M", &local);
+    ImGui::TextUnformatted("The editor did not end as it should. These changes were not saved, but kept:");
+    ImGui::Dummy(ImVec2(0, ui::px(4)));
+    ImGui::BulletText("%s, %s", r.scene.empty() ? "Untitled scene" : files::fileName(r.scene).c_str(), when);
+    if (!r.project.empty()) ImGui::BulletText("Project %s", files::fileName(r.project).c_str());
+    ImGui::Dummy(ImVec2(0, ui::px(4)));
+    ImGui::TextDisabled("The file of the scene stays as it is until you save.");
+    ImGui::Dummy(ImVec2(0, ui::px(6)));
+    const ImVec2 size(ui::px(110), ui::px(30));
+    bool         done = false;
+    ImGui::PushStyleColor(ImGuiCol_Button, ui::color::kAccent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::color::kAccent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ui::color::kAccent);
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::color::kOnAccent);
+    const bool recover = ImGui::Button("Recover", size);
+    ImGui::PopStyleColor(4);
+    ImGui::SameLine();
+    if (ImGui::Button("Delete them", size)) {
+        Recovery::discard(r);
+        recovered_.erase(recovered_.begin());
+        done = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Later", size) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        recovered_.clear();  // asks again at the next start
+        done = true;
+    }
+    if (recover || done) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (recover) request(FileAction::Recover);
+}
+
+// ---------------------------------------------------------------------------
 // Play mode
 // ---------------------------------------------------------------------------
 
 void Editor::startPlaying() {
     if (playing()) return;
+    stopNavigating();
     viewCamera(entt::null, 0.0f);
     history_.commit(scene_);
     playBackup_   = history_.current();
+    nextKeep_     = 0.0;  // games are where crashes are most likely
     playSelected_ = scene_.selectedId();
     playCamera_   = camera_;
     paused_       = false;
@@ -184,7 +338,7 @@ void Editor::stopPlaying() {
 }
 
 void Editor::updatePlay(float deltaSeconds) {
-    if (devices_.mouseCaptured() && (paused_ || !mouseLook() || !devices_.focused())) {
+    if (navigation_ == Navigation::None && devices_.mouseCaptured() && (paused_ || !mouseLook() || !devices_.focused())) {
         recapture_ = playing() && !paused_ && runtime_->ui().interactive() && devices_.focused();  // a menu has opened
         captureMouse(false);
     } else if (recapture_ && playing() && !paused_ && mouseLook() && devices_.focused()) {

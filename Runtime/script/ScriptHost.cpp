@@ -166,7 +166,7 @@ std::function<void()> ScriptHost::again(std::shared_ptr<Later> f, oryn::TimerId 
 oryn::TimerId ScriptHost::after(float seconds, nb::handle f) {
     auto                later = std::make_shared<Later>(f);
     const oryn::TimerId id    = runtime_.game().after(seconds, once(later));
-    keep({later, id});
+    keep({later, id, 0});
     return id;
 }
 
@@ -175,22 +175,22 @@ oryn::TimerId ScriptHost::every(float seconds, nb::handle f) {
     auto                run   = std::make_shared<std::function<void()>>();
     const oryn::TimerId id    = runtime_.game().every(seconds, [run] { (*run)(); });
     *run = again(later, id);
-    keep({later, id});
+    keep({later, id, 0});
     return id;
 }
 
-void ScriptHost::listen(std::shared_ptr<Later> later, oryn::Event::Type type, EntityId only) {
-    auto       failed = std::make_shared<bool>(false);
-    const auto call   = [later, failed](const oryn::Event& e) {
-        if (*failed) return;
+oryn::ListenerId ScriptHost::listen(std::shared_ptr<Later> later, oryn::Event::Type type, EntityId only, oryn::ListenerId id) {
+    auto       own  = std::make_shared<oryn::ListenerId>(id);
+    const auto call = [this, later, own](const oryn::Event& e) {
         const Call call(later->host, later->folder);
-        *failed = !(*later)(toPython(e, 0));
+        if (!(*later)(toPython(e, 0))) runtime_.game().off(*own);  // once is enough
     };
-    if (only) runtime_.game().on(type, runtime_.game().entity(only), call);
-    else runtime_.game().on(type, call);
-    keep({later, 0, type, only});
+    if (id) runtime_.addListener(id, type, only, call);
+    else *own = only ? runtime_.game().on(type, runtime_.game().entity(only), call) : runtime_.game().on(type, call);
+    if (*own) keep({later, 0, *own, type, only});
+    return *own;
 }
-void ScriptHost::on(oryn::Event::Type type, EntityId only, nb::handle f) { listen(std::make_shared<Later>(f), type, only); }
+oryn::ListenerId ScriptHost::on(oryn::Event::Type type, EntityId only, nb::handle f) { return listen(std::make_shared<Later>(f), type, only); }
 
 // ---- Saved games ----
 
@@ -261,6 +261,7 @@ ScriptHost::json ScriptHost::save(std::vector<std::string>& problems) {
             j["due"]      = t->due;
             j["interval"] = t->interval;
         } else {
+            j["id"]    = r.listener;
             j["event"] = oryn::eventTypeName(r.type);
             j["only"]  = r.only;
         }
@@ -296,13 +297,13 @@ void ScriptHost::restore(const json& saved, std::vector<Instance*>& made) {
         const auto  id = j.at("id").get<oryn::TimerId>();
         const float interval = j.at("interval").get<float>();
         runtime_.addTimer(id, {j.at("due").get<double>(), interval}, interval > 0.0f ? again(f, id) : once(f));
-        keep({f, id});
+        keep({f, id, 0});
     }
     for (const json& j : saved.at("listeners")) {
         const auto f = later(j);
         for (int t = 0; f && t < static_cast<int>(oryn::Event::Type::Count); ++t) {
             const auto type = static_cast<oryn::Event::Type>(t);
-            if (j.at("event") == oryn::eventTypeName(type)) listen(f, type, j.at("only").get<EntityId>());
+            if (j.at("event") == oryn::eventTypeName(type)) listen(f, type, j.at("only").get<EntityId>(), j.value("id", oryn::ListenerId(0)));
         }
     }
 }
@@ -419,6 +420,13 @@ void ScriptHost::changed(EntityId entity) {
 
 void ScriptHost::sweep() {
     if (swept_ || depth_ > 0) return;
+    // The methods of a script that is gone are not called any more.
+    for (const Registered& r : registered_) {
+        const auto f = r.listener ? r.f.lock() : nullptr;
+        if (!f || !PyMethod_Check(f->f)) continue;
+        const PyObject* const self = PyMethod_GET_SELF(f->f);
+        if (std::any_of(instances_.begin(), instances_.end(), [&](const auto& i) { return i->gone && i->self.ptr() == self; })) runtime_.game().off(r.listener);
+    }
     std::erase_if(instances_, [](const std::unique_ptr<Instance>& i) { return i->gone; });
     swept_ = true;
 }

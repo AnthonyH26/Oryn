@@ -10,7 +10,7 @@ struct Ray {
     glm::vec3 direction;
 };
 
-// Orbit camera around a target point (editor style).
+// Camera of the editor: looks at a target point, around which it can turn, and which moves along when it flies.
 class Camera {
 public:
     Camera() { reset(); }
@@ -42,6 +42,14 @@ public:
     void zoom(float wheelSteps);
     void focus(const glm::vec3& point, float radius);
     void reset();
+    // Turns the view where the camera is, instead of around the target.
+    void look(float dxPixels, float dyPixels);
+    // Metres to the right, up (in the world) and forwards.
+    void fly(const glm::vec3& metres);
+    // Puts the camera there without turning it; the target stays as far in front of it as it is.
+    void moveTo(const glm::vec3& position);
+    // Also turns it towards the point. Not quite if that is straight above or below.
+    void lookFrom(const glm::vec3& position, const glm::vec3& point);
 
     // Ray through a pixel (pixel coordinates, origin top-left).
     Ray screenRay(const glm::vec2& pixel, const glm::vec2& viewportSize) const;

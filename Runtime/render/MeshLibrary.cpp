@@ -254,6 +254,8 @@ int load(const std::string& requested, std::string& error) {
 const Asset& get(int id) { return assets().at(static_cast<size_t>(id)); }
 int          count() { return static_cast<int>(assets().size()); }
 
+uint64_t reloads() { return static_cast<uint64_t>(currentGeneration); }
+
 std::vector<std::string> reload(const std::vector<std::string>& changed, std::string& error) {
     std::vector<std::string> updated;
     for (auto& [path, file] : clipFiles()) {

@@ -129,7 +129,8 @@ struct Hit {
     float     distance = 0.0f;
 };
 
-using TimerId = uint32_t;
+using TimerId    = uint32_t;
+using ListenerId = uint32_t;  // 0 = none
 using SoundId = uint32_t;  // 0 = none
 
 struct SoundOptions {
@@ -210,8 +211,10 @@ public:
 
     // Called for as long as the game runs. Updates come before the physics of the frame, events after it.
     void onUpdate(std::function<void()> f);
-    void on(Event::Type type, std::function<void(const Event&)> f);
-    void on(Event::Type type, const Entity& entity, std::function<void(const Event&)> f);  // only if it takes part, on either side
+    ListenerId on(Event::Type type, std::function<void(const Event&)> f);
+    // Only if the entity takes part, on either side. Ends by itself once the entity is gone; 0 if it already is.
+    ListenerId on(Event::Type type, const Entity& entity, std::function<void(const Event&)> f);
+    void       off(ListenerId listener);  // also from within its own function
 
     void log(const std::string& text);  // shown to the user and to agents as an event
 

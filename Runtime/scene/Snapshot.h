@@ -17,6 +17,7 @@ public:
     bool matches(const Scene& scene) const;
     void restore(Scene& scene, EntityId selection) const;
 
+    SceneState        state() const;  // a copy, on any thread
     size_t            size() const { return size_; }
     const EntityData& entity(size_t i) const { return *(*blocks_[i / kBlock])[i % kBlock]; }
 

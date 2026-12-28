@@ -47,6 +47,14 @@ void SceneSnapshot::restore(Scene& scene, EntityId selection) const {
     scene.rebuild(environment_, size_, [this](size_t i) -> const EntityData& { return entity(i); }, selection);
 }
 
+SceneState SceneSnapshot::state() const {
+    SceneState s;
+    s.environment = environment_;
+    s.entities.reserve(size_);
+    for (size_t i = 0; i < size_; ++i) s.entities.push_back(entity(i));
+    return s;
+}
+
 bool SceneSnapshot::operator==(const SceneSnapshot& other) const {
     if (size_ != other.size_ || !(environment_ == other.environment_)) return false;
     for (size_t b = 0; b < blocks_.size(); ++b) {

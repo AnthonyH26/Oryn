@@ -92,7 +92,10 @@ bool Window::shouldClose() const { return glfwWindowShouldClose(window_); }
 
 void Window::pollEvents() { glfwPollEvents(); }
 
-void Window::waitEvents() { glfwWaitEvents(); }
+void Window::waitEvents(double seconds) {
+    if (seconds > 0.0) glfwWaitEventsTimeout(seconds);
+    else glfwWaitEvents();
+}
 
 VkExtent2D Window::framebufferExtent() const {
     int w = 0, h = 0;

@@ -742,7 +742,7 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& pa
         return;
     }
     if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
-        throw std::runtime_error("Failed to acquire swapchain image");
+        vkFail(acquire, "Failed to acquire swapchain image");
     }
 
     // Only reset the fence once we know we will submit work that signals it.
@@ -786,7 +786,7 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& pa
     if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR || resized) {
         recreateSwapchain();
     } else if (presentResult != VK_SUCCESS) {
-        throw std::runtime_error("Failed to present swapchain image");
+        vkFail(presentResult, "Failed to present swapchain image");
     }
 
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;

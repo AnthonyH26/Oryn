@@ -31,6 +31,7 @@ int failures = 0;
 void testGame();  // game_tests.cpp
 void testAnimation();
 void benchAnimation();  // animation_bench.cpp
+void testRecovery();  // recovery_tests.cpp
 void testTools();  // agent_tests.cpp
 void testMcp();
 void testGltf();
@@ -380,7 +381,36 @@ void testHierarchy() {
     CHECK(right);
 }
 
+void testEditorCamera() {
+    auto   near = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
+    Camera c;
+    c.yaw = c.pitch = 0.0f, c.target = {0, 1, 0}, c.distance = 5.0f;
+    CHECK(near(c.position(), {0, 1, 5}));
+    c.look(100, 0);  // to the right, without moving
+    CHECK(near(c.position(), {0, 1, 5}) && c.target.x > 1.0f && std::abs(c.distance - 5.0f) < 1e-4f);
+    c.look(0, 100000);  // down, but not over
+    CHECK(near(c.position(), {0, 1, 5}) && c.target.y < -3.9f && c.pitch < glm::radians(89.1f));
+    c.yaw = c.pitch = 0.0f, c.target = {0, 1, 0};
+    c.fly({2, 3, 4});
+    CHECK(near(c.position(), {2, 4, 1}));
+    c.yaw = glm::radians(90.0f), c.pitch = glm::radians(30.0f);  // looks along -X, down
+    const glm::vec3 from = c.position();
+    c.fly({1, 0, 0});
+    CHECK(near(c.position(), from + glm::vec3(0, 0, -1)));
+    c.fly({0, 0, 2});
+    CHECK(near(c.position(), from + glm::vec3(-std::sqrt(3.0f), -1, -1)));
+    c.moveTo({7, 8, 9});
+    CHECK(near(c.position(), {7, 8, 9}) && std::abs(glm::degrees(c.yaw) - 90.0f) < 1e-3f);
+    c.lookFrom({3, 4, 0}, {0, 0, 0});
+    CHECK(near(c.position(), {3, 4, 0}) && near(c.target, {0, 0, 0}) && std::abs(c.distance - 5.0f) < 1e-3f);
+    c.lookFrom({0, 10, 0}, {0, 0, 0});  // straight down
+    CHECK(near(c.position(), {0, 10, 0}) && glm::length(c.target) < 0.2f);
+    c.lookFrom({0, 0, 900}, {0, 0, 0});  // farther than the target can be
+    CHECK(near(c.position(), {0, 0, 900}) && c.distance == 200.0f && std::abs(c.yaw) < 1e-4f);
+}
+
 void testCameras() {
+    testEditorCamera();
     auto near3 = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
     using Mode = GameCamera::Mode;
     Scene  scene;
@@ -752,6 +782,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "jobs") testJobs();
         if (only.empty() || only == "memory") testMemory();
         if (only.empty() || only == "history") testHistory();
+        if (only.empty() || only == "recovery") testRecovery();
         if (only.empty() || only == "ecs") testEcs();
         if (only.empty() || only == "hierarchy") testHierarchy();
         if (only.empty() || only == "cameras") testCameras();

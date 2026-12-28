@@ -453,6 +453,8 @@ add_executable(VulkanEngine
     Editor/editor/EditorBlocks.cpp
     Editor/editor/EditorScripts.cpp
     Editor/editor/EditorProject.cpp
+    Editor/editor/EditorLog.cpp
+    Editor/editor/Recovery.cpp
     Editor/editor/ThumbnailAtlas.cpp
     Plugins/plugins/PluginManager.cpp
     Plugins/plugins/McpPlugin.cpp
@@ -498,6 +500,8 @@ add_executable(engine_tests
     tests/script_tests.cpp
     tests/project_tests.cpp
     tests/block_tests.cpp tests/ui_tests.cpp tests/save_tests.cpp
+    tests/recovery_tests.cpp
+    Editor/editor/Recovery.cpp
     Editor/core/FileTypes.cpp)
 target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # bc7decomp
 target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
@@ -510,6 +514,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs hierarchy cameras obj io physics joints navigation gameui particles saves character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite jobs memory history recovery ecs hierarchy cameras obj io physics joints navigation gameui particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

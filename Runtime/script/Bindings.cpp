@@ -508,8 +508,9 @@ NB_MODULE(oryn, m) {
         .def("every", [](const PyGame&, float seconds, nb::handle f) { return host().every(finite(seconds), f); }, "seconds"_a, "function"_a)
         .def("cancel", [](const PyGame&, oryn::TimerId timer) { game().cancel(timer); }, "timer"_a)
         .def("on", [](const PyGame&, const std::string& type, nb::handle f, std::optional<PyEntity> only) {
-                if (only && !only->get().exists()) return;
-                host().on(eventType(type), only ? only->id : 0, f); }, "type"_a, "function"_a, "entity"_a = nb::none())
+                if (only && !only->get().exists()) return oryn::ListenerId(0);
+                return host().on(eventType(type), only ? only->id : 0, f); }, "type"_a, "function"_a, "entity"_a = nb::none())
+        .def("off", [](const PyGame&, oryn::ListenerId listener) { game().off(listener); }, "listener"_a)
         .def("raycast", [](const PyGame&, const glm::vec3& origin, const glm::vec3& direction, float distance, std::optional<PyEntity> ignored,
                            std::optional<std::vector<std::string>> layers) -> std::optional<PyHit> {
                 const auto hit = game().raycast(finite(origin), finite(direction), finite(distance), ignored ? ignored->get() : oryn::Entity(), layers.value_or(std::vector<std::string>{}));

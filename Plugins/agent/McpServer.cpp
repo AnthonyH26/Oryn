@@ -127,7 +127,7 @@ struct McpServer::Impl {
             for (const char* v : kProtocolVersions) if (requested == v) version = v;
             return rpcResult(id, {{"protocolVersion", version},
                                   {"capabilities", {{"tools", json::object()}}},
-                                  {"serverInfo", {{"name", "vulkan-engine"}, {"title", "Vulkan Engine"}, {"version", "1.0.0"}}},
+                                  {"serverInfo", {{"name", "oryn"}, {"title", "Oryn"}, {"version", "1.0.0"}}},
                                   {"instructions", instructions}});
         }
         if (method == "ping") return rpcResult(id, json::object());

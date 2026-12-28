@@ -473,6 +473,52 @@ class Blocks(Script):
     CHECK(p.ok() && std::count_if(logs.begin(), logs.end(), [](const std::string& s) { return s.find("arrive") == 0; }) == 2 && logs.back().find("unreachable") != std::string::npos);
 }
 
+void testListeners() {
+    const std::string boss = write("listening.py", R"PY(from oryn import Script, game
+class Boss(Script):
+    count = 0
+    def start(self):
+        self.first = game.on("log", self.once)
+        box = game.spawn("Cube", (60, 1, 0))
+        box.destroy()
+        assert self.first > 0 and game.on("log", print, box) == 0
+        game.log("a")
+        game.log("b")
+        game.after(1, self.check)
+    def once(self, event):
+        self.count += 1
+        game.off(self.first)
+        game.off(12345)
+    def check(self):
+        assert self.count == 1
+        print("checked")
+)PY");
+    const std::string ghost = write("ghost.py", R"PY(from oryn import Script, game
+class Ghost(Script):
+    def start(self):
+        self.last = 0
+        for i in range(10): game.on("log", self.heard)
+        game.on("log", self.broken)
+        game.on("collisionBegin", lambda e: None, self.entity)
+        game.after(2, self.entity.destroy)
+    def heard(self, event):
+        assert self.entity.exists
+    def broken(self, event):
+        raise ValueError("only once")
+)PY");
+    Play p;
+    p.add("Boss", {{boss, {}}});
+    p.add("Ghost", {{ghost, {}}});
+    p.run(0.5f);
+    CHECK(p.game->listeners() == 11 && p.errors().size() == 1);  // without the two that have ended themselves
+    p.run(1.0f);
+    CHECK(contains(p.logs(), "checked") && p.game->listeners() == 11);
+    p.run(1.0f);  // everything that belonged to the ghost is gone with it
+    p.game->game().log("c");
+    p.run(0.1f);
+    CHECK(p.game->listeners() == 0 && p.errors().size() == 1);
+}
+
 }  // namespace
 
 void testScripts() {
@@ -480,6 +526,7 @@ void testScripts() {
     testDescribe();
     testRunning();
     testBlocksInScripts();
+    testListeners();
     testMenuScript();
     testInterface();
     testEvents();

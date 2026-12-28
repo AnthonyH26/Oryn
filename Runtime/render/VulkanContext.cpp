@@ -84,9 +84,9 @@ void VulkanContext::createInstance() {
     if (validationEnabled_) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
     VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    appInfo.pApplicationName   = "Gradient Cube";
+    appInfo.pApplicationName   = "Oryn";
     appInfo.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
-    appInfo.pEngineName        = "VulkanEngine";
+    appInfo.pEngineName        = "Oryn";
     appInfo.engineVersion      = VK_MAKE_VERSION(0, 1, 0);
     appInfo.apiVersion         = VK_API_VERSION_1_3;
 

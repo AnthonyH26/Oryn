@@ -4,6 +4,7 @@
 #include "audio/AudioOutput.h"
 #include "project/Project.h"
 #include "assets/AssetDatabase.h"
+#include "editor/Recovery.h"
 #include "core/InputDevices.h"
 #include "render/Renderer.h"
 #include "render/VkCommon.h"
@@ -53,10 +54,13 @@ public:
     void updateInBackground();  // instead of frame() while minimized, so that agents can keep working
     // Call when the window is asked to close. False if unsaved changes need an answer first.
     bool allowClose();
+    // After an error that ends the program: keeps the unsaved changes for the next start. Returns whether there are any.
+    bool rescue() noexcept;
+    void recoverLatest();  // what the last editor has kept, without asking
 
 private:
     enum class GizmoOp { Translate, Rotate, Scale };
-    enum class FileAction { None, New, Open, Exit, CreateProject, OpenProject, CloseProject };
+    enum class FileAction { None, New, Open, Exit, CreateProject, OpenProject, CloseProject, Recover };
 
     void setupDockspace();
     void drawMenuBar();
@@ -118,6 +122,10 @@ private:
     void drawGizmo();
     void handleShortcuts();
     void handleViewportInput();
+    bool navigate();       // moves the user's own view while a mouse button is held for it; true if so
+    void stopNavigating();
+    void loadFlySpeed();   // of the project
+    void saveFlySpeed();
 
     // Assets.
     void      initAssets();
@@ -209,6 +217,10 @@ private:
     void notify(const std::string& message) { notify(message, false); }
     void updateTitle();
     void drawUnsavedPrompt();
+    void updateRecovery();  // keeps unsaved changes in case of a crash
+    void drawRecoveryPrompt();
+    std::optional<std::string> recoverable() const override;
+    bool                       recoverScene(std::string& message) override;
 
     // Play mode.
     bool playing() const { return runtime_ != nullptr; }
@@ -263,11 +275,16 @@ private:
     FileAction  pendingAction_  = FileAction::None;
     std::string pendingPath_;
     bool        closeConfirmed_ = false;
+    Recovery                    recovery_;
+    std::vector<RecoveredScene> recovered_;  // that the user has not decided about yet, the latest first
+    SceneSnapshot               keptState_;  // what recovery_ has
+    double                      nextKeep_ = 0.0;
 
     Project     project_;
     struct RecentProject {
         std::string              file;    // "" for scenes without a project
         std::vector<std::string> scenes;  // absolute, the latest first
+        float                    flySpeed = 0.0f;  // 0 = never changed
     };
     std::vector<RecentProject> recents_;  // the latest first
     struct BuildJob;
@@ -321,6 +338,11 @@ private:
     size_t                        animationLayer_ = 0;  // shown in the window
     EntityId                      lookThrough_ = 0;  // while not playing
     Camera                        ownCamera_;        // to return to from lookThrough_
+    enum class Navigation { None, Fly, Orbit };
+    Navigation                    navigation_ = Navigation::None;  // what the mouse does until its button is released
+    float                         flySpeed_ = 0.0f, savedFlySpeed_ = 0.0f;  // m/s
+    glm::vec3                     flyVelocity_{0.0f};
+    float                         flySpeedShown_ = 0.0f;  // seconds
 
     std::unique_ptr<PluginManager>  plugins_;
     std::unique_ptr<AssetDatabase>  assets_;

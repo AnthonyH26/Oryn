@@ -1,7 +1,9 @@
 #include "editor/Editor.h"
 
 #include "animation/Animation.h"
+#include "core/FileDialog.h"
 #include "core/Window.h"
+#include "editor/EditorLog.h"
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
 #include "plugins/PluginManager.h"
@@ -33,11 +35,14 @@
 namespace {
 
 void checkVk(VkResult r) {
+    if (r == VK_ERROR_DEVICE_LOST) vkFail(r, "Drawing the user interface");
     if (r != VK_SUCCESS) std::cerr << "[ImGui Vulkan] VkResult " << r << "\n";
 }
 
 // Möller–Trumbore ray/triangle intersection. Returns distance along the ray or -1.
 constexpr float kLightIconRadius = 13.0f;
+
+constexpr float kMinFlySpeed = 0.1f, kMaxFlySpeed = 500.0f, kFlyShift = 4.0f;  // m/s, and how much faster Shift is
 
 float intersectTriangle(const glm::vec3& o, const glm::vec3& d, const glm::vec3& v0, const glm::vec3& v1,
                         const glm::vec3& v2) {
@@ -59,7 +64,7 @@ float intersectTriangle(const glm::vec3& o, const glm::vec3& d, const glm::vec3&
 }  // namespace
 
 Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& scene, Camera& camera)
-    : ctx_(ctx), window_(window), renderer_(renderer), scene_(scene), camera_(camera), devices_(window) {
+    : ctx_(ctx), window_(window), renderer_(renderer), scene_(scene), camera_(camera), recovery_(files::toUtf8(files::settingsFile("recovery"))), devices_(window) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -103,6 +108,7 @@ Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& sc
     initAssets();
     initScripts();
     initProjects();
+    recovered_ = recovery_.found();
     EngineHost& host = *this;  // a private base, so it has to be converted here
     plugins_         = std::make_unique<PluginManager>(host);
 }
@@ -149,6 +155,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawToolbar();
     drawUnsavedPrompt();
     drawTrustPrompt();
+    drawRecoveryPrompt();
     drawNewProject();
     drawProject();
     drawPerformance();
@@ -171,6 +178,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
 
     // Anything that changed becomes an undo step as soon as the edit is finished.
     if (!playing() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing()) history_.commit(scene_);
+    updateRecovery();
     updateTitle();
 
     ImGui::Render();
@@ -312,6 +320,8 @@ void Editor::drawMenuBar() {
         if (ImGui::MenuItem("Focus Selected", "F", false, scene_.selected != entt::null)) focusSelected();
         if (ImGui::MenuItem("Reset Camera")) camera_.reset();
         ImGui::Separator();
+        if (ImGui::MenuItem("Error Log") && !FileDialog::openTextEditor(window_.handle(), editorLog::file())) notify("The log is " + editorLog::file(), true);
+        ImGui::SetItemTooltip("What went wrong since the editor was started. The one of the time before is beside it:\n%s", editorLog::file().c_str());
         ImGui::MenuItem("ImGui Demo", nullptr, &showDemo_);
         ImGui::EndMenu();
     }
@@ -1276,18 +1286,19 @@ void Editor::drawStatusBar(float deltaSeconds) {
         ImGui::PopFont();
 
         // Left side: viewport controls, in order of importance.
-        static constexpr const char* kHints[][2] = {{"LMB", "Select"}, {"RMB", "Orbit"}, {"MMB", "Pan"},
+        static constexpr const char* kHints[][2] = {{"LMB", "Select"}, {"RMB + W A S D", "Fly"}, {"Alt + LMB", "Orbit"}, {"MMB", "Pan"},
                                                     {"Wheel", "Zoom"}, {"W E R", "Gizmo"}, {"F", "Focus"}};
+        static constexpr const char* kFlyHints[][2] = {{"W A S D", "Move"}, {"E", "Up"}, {"Q", "Down"}, {"Shift", "Faster"}, {"Wheel", "Speed"}};
         static constexpr const char* kPlayHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Shift", "Sprint"}, {"C", "Crouch"}, {"RMB", "Orbit"},
                                                         {"Wheel", "Zoom"}, {"Ctrl+P", "Stop"}};
         static constexpr const char* kLookHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Shift", "Sprint"}, {"C", "Crouch"}, {"Click", "Look with the mouse"},
                                                         {"Esc", "Free the mouse"}, {"Ctrl+P", "Stop"}};
-        const bool play  = playing(), look = mouseLook();
-        const int  count = look ? IM_ARRAYSIZE(kLookHints) : play ? IM_ARRAYSIZE(kPlayHints) : IM_ARRAYSIZE(kHints);
+        const bool play  = playing(), look = mouseLook(), fly = navigation_ == Navigation::Fly;
+        const int  count = fly ? IM_ARRAYSIZE(kFlyHints) : look ? IM_ARRAYSIZE(kLookHints) : play ? IM_ARRAYSIZE(kPlayHints) : IM_ARRAYSIZE(kHints);
         // The first four of a game are only right with the default keys.
         const int  first = (play || look) && !(scene_.environment.input == InputMap{}) ? 4 : 0;
         for (int i = first; i < count; ++i) {
-            const auto& hint = look ? kLookHints[i] : play ? kPlayHints[i] : kHints[i];
+            const auto& hint = fly ? kFlyHints[i] : look ? kLookHints[i] : play ? kPlayHints[i] : kHints[i];
             const float w = ui::keyHint(nullptr, {}, height, hint[0], hint[1]);
             if (left + w > right) break;
             ui::keyHint(dl, ImVec2(left, pos.y), height, hint[0], hint[1]);
@@ -1323,6 +1334,15 @@ void Editor::drawViewportOverlay() {
         return;
     }
     if (lookThrough_) return;
+    if (flySpeedShown_ > 0.0f) {
+        flySpeedShown_ -= ImGui::GetIO().DeltaTime;
+        char text[48];
+        std::snprintf(text, sizeof(text), flySpeed_ < 10.0f ? "Speed %.1f m/s" : "Speed %.0f m/s", flySpeed_);
+        const ImVec2 size = ImGui::CalcTextSize(text);
+        const ImVec2 at(viewportPos_.x + (viewportSize_.x - size.x) * 0.5f, viewportPos_.y + viewportSize_.y * 0.8f);
+        dl->AddRectFilled(ImVec2(at.x - ui::px(10), at.y - ui::px(6)), ImVec2(at.x + size.x + ui::px(10), at.y + size.y + ui::px(6)), IM_COL32(20, 21, 25, 200), ui::px(6));
+        dl->AddText(at, ui::color::kText, text);
+    }
 
     const entt::entity selected = scene_.selected;
     auto line = [&](const glm::vec3& a, const glm::vec3& b) {
@@ -1420,6 +1440,7 @@ void Editor::drawGizmo() {
     const float  snap[3]   = {snapValue, snapValue, snapValue};
     const bool   doSnap    = snapEnabled_ || io.KeyCtrl;
 
+    ImGuizmo::Enable(navigation_ == Navigation::None && (!io.KeyAlt || ImGuizmo::IsUsing()));  // Alt and the left button turn the view
     if (ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), op, mode, glm::value_ptr(model), nullptr,
                              doSnap ? snap : nullptr)) {
         Transform moved;
@@ -1444,7 +1465,7 @@ void Editor::drawGizmo() {
 void Editor::handleShortcuts() {
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput || ImGuizmo::IsUsing() || listening_ >= 0) return;
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;  // don't fight with camera drags
+    if (navigation_ != Navigation::None || ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;  // don't fight with camera drags
     if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
 
     if (io.KeyCtrl) {
@@ -1475,7 +1496,49 @@ void Editor::handleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) scene_.remove(scene_.selected);
 }
 
+void Editor::stopNavigating() {
+    if (navigation_ == Navigation::Fly) {
+        captureMouse(false);
+        saveFlySpeed();
+    }
+    navigation_  = Navigation::None;
+    flyVelocity_ = glm::vec3(0.0f);
+}
+
+bool Editor::navigate() {
+    if (navigation_ == Navigation::None) return false;
+    ImGuiIO&   io     = ImGui::GetIO();
+    const bool flying = navigation_ == Navigation::Fly;
+    // From the device, because the UI doesn't see the mouse while it is captured.
+    const bool held = glfwGetMouseButton(window_.handle(), flying ? GLFW_MOUSE_BUTTON_RIGHT : GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
+    if (!held || !devices_.focused() || playing() || lookThrough_ || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+        stopNavigating();
+        return true;  // the click has been used
+    }
+    if (!flying) {
+        camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
+        return true;
+    }
+    using S              = InputSource;
+    const RawInput input = devices_.read();
+    const auto     value = [&](S s) { return input[static_cast<size_t>(s)]; };
+    camera_.look(value(S::MouseX), value(S::MouseY));
+    if (const float wheel = value(S::MouseWheel); wheel != 0.0f) {
+        flySpeed_      = std::clamp(flySpeed_ * std::pow(1.2f, wheel), kMinFlySpeed, kMaxFlySpeed);
+        flySpeedShown_ = 1.5f;
+    }
+    glm::vec3 goal(value(S::D) - value(S::A), value(S::E) - value(S::Q), value(S::W) - value(S::S));
+    if (io.KeyCtrl) goal = glm::vec3(0.0f);  // a shortcut
+    if (glm::length(goal) > 1.0f) goal = glm::normalize(goal);
+    goal *= flySpeed_ * (value(S::LeftShift) + value(S::RightShift) > 0.0f ? kFlyShift : 1.0f);
+    const float dt = std::min(io.DeltaTime, 0.1f);  // not a leap after a long frame
+    flyVelocity_ += (goal - flyVelocity_) * (1.0f - std::exp(-dt * 15.0f));  // starts and stops softly
+    camera_.fly(flyVelocity_ * dt);
+    return true;
+}
+
 void Editor::handleViewportInput() {
+    if (navigate()) return;
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantCaptureMouse) return;  // mouse is over (or captured by) a UI panel
     // Also ignore events without a valid position, such as a click arriving as the pointer leaves the window.
@@ -1495,7 +1558,19 @@ void Editor::handleViewportInput() {
 
     if (own && io.MouseWheel != 0.0f) camera_.zoom(io.MouseWheel);
 
-    const bool rightDrag = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f);
+    if (own && !playing() && inside && !ImGuizmo::IsUsing()) {
+        const bool fly = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        if (fly || (io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
+            navigation_ = fly ? Navigation::Fly : Navigation::Orbit;
+            ImGui::ClearActiveID();  // the keys are not for a text field any more
+            if (fly) {
+                devices_.read();  // forget what the wheel has done before
+                captureMouse(true);
+            }
+            return;
+        }
+    }
+    const bool rightDrag = playing() && ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f);  // around the player
     const bool panning   = ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f) || (rightDrag && io.KeyShift);
     if (!own) {
         // stays where it is

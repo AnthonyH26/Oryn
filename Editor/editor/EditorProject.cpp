@@ -85,16 +85,35 @@ void Editor::initProjects() {
         if (!std::filesystem::exists(recentFile(), ec)) return;
         std::ifstream in(recentFile(), std::ios::binary);
         const auto    j = nlohmann::json::parse(in);
-        for (const auto& r : j.at("recent")) recents_.push_back({r.at("file").get<std::string>(), r.at("scenes").get<std::vector<std::string>>()});
+        for (const auto& r : j.at("recent")) recents_.push_back({r.at("file").get<std::string>(), r.at("scenes").get<std::vector<std::string>>(), r.value("flySpeed", 0.0f)});
     } catch (const std::exception&) {
         recents_.clear();  // not worth a message
     }
+    loadFlySpeed();
+}
+
+void Editor::loadFlySpeed() {
+    const auto it = std::find_if(recents_.begin(), recents_.end(), [&](const RecentProject& r) { return r.file == project_.filePath(); });
+    flySpeed_     = it != recents_.end() && it->flySpeed > 0.0f ? it->flySpeed : 5.0f;
+    savedFlySpeed_ = flySpeed_;
+}
+
+void Editor::saveFlySpeed() {
+    if (flySpeed_ == savedFlySpeed_) return;
+    savedFlySpeed_ = flySpeed_;
+    const auto it  = std::find_if(recents_.begin(), recents_.end(), [&](const RecentProject& r) { return r.file == project_.filePath(); });
+    if (it != recents_.end()) it->flySpeed = flySpeed_;
+    else recents_.insert(recents_.begin(), {project_.filePath(), {}, flySpeed_});
+    saveRecents();
 }
 
 void Editor::saveRecents() {
     if (recents_.size() > kMaxRecent) recents_.resize(kMaxRecent);
     nlohmann::json j = {{"open", project_.filePath()}, {"recent", nlohmann::json::array()}};
-    for (const RecentProject& r : recents_) j["recent"].push_back({{"file", r.file}, {"scenes", r.scenes}});
+    for (const RecentProject& r : recents_) {
+        nlohmann::json& entry = j["recent"].emplace_back(nlohmann::json{{"file", r.file}, {"scenes", r.scenes}});
+        if (r.flySpeed > 0.0f) entry["flySpeed"] = r.flySpeed;
+    }
     std::ofstream(recentFile(), std::ios::binary) << j.dump(2) << '\n';
 }
 
@@ -148,8 +167,10 @@ void Editor::openProjectOf(const std::string& path) {
 
 void Editor::useProject(Project project) {
     stopPlaying();
+    stopNavigating();
     project_ = std::move(project);
     project_.use();
+    loadFlySpeed();
     std::error_code   ec;
     const std::string assets = project_ ? project_.path(project_.assets) : defaultAssetFolder();
     if (project_) std::filesystem::create_directories(files::toPath(assets), ec);

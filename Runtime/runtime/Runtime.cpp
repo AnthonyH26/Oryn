@@ -503,7 +503,7 @@ void Runtime::deliver() {
             if (scripts_) scripts_->event(e);
             for (size_t i = 0; i < listeners_.size(); ++i) {
                 const Listener& l = listeners_[i];
-                if (l.type == e.type && (l.entity == 0 || l.entity == e.entity || l.entity == e.other)) l.f(e);
+                if (!l.ended && l.type == e.type && (l.entity == 0 || l.entity == e.entity || l.entity == e.other)) l.f(e);
             }
         }
         eventCount_ += now.size();
@@ -511,6 +511,14 @@ void Runtime::deliver() {
         events_.insert(events_.end(), std::make_move_iterator(now.end() - static_cast<std::ptrdiff_t>(keep)), std::make_move_iterator(now.end()));
         while (events_.size() > kMaxEvents) events_.pop_front();
     }
+    removeListeners();
+}
+
+void Runtime::removeListeners() {
+    if (listenersCheck_ > 0 && --listenersCheck_ == 0) {
+        for (Listener& l : listeners_) if (l.entity && scene_.findById(l.entity) == entt::null) l.ended = listenersEnded_ = true;
+    }
+    if (std::exchange(listenersEnded_, false)) std::erase_if(listeners_, [](const Listener& l) { return l.ended; });
 }
 
 void Runtime::added(entt::entity e) {
@@ -541,6 +549,7 @@ void Runtime::destroy(entt::entity e) {
         emit(std::move(event));
     }
     scene_.remove(e);
+    listenersCheck_ = 2;
     navigators_->sceneChanged();
     if (carrier != entt::null) physics_->refresh(scene_, carrier);
 }
@@ -928,9 +937,17 @@ float Game::volume(const std::string& group) const {
 }
 
 void Game::onUpdate(std::function<void()> f) { runtime_.updates_.push_back(std::move(f)); }
-void Game::on(Event::Type type, std::function<void(const Event&)> f) { runtime_.listeners_.push_back({type, 0, std::move(f)}); }
-void Game::on(Event::Type type, const Entity& entity, std::function<void(const Event&)> f) {
-    if (entity.id_) runtime_.listeners_.push_back({type, entity.id_, std::move(f)});
+ListenerId Game::on(Event::Type type, std::function<void(const Event&)> f) {
+    runtime_.addListener(runtime_.nextTimer_, type, 0, std::move(f));
+    return runtime_.nextTimer_++;
+}
+ListenerId Game::on(Event::Type type, const Entity& entity, std::function<void(const Event&)> f) {
+    if (!entity.exists()) return 0;
+    runtime_.addListener(runtime_.nextTimer_, type, entity.id_, std::move(f));
+    return runtime_.nextTimer_++;
+}
+void Game::off(ListenerId listener) {
+    for (Runtime::Listener& l : runtime_.listeners_) if (l.id == listener) l.ended = runtime_.listenersEnded_ = true;
 }
 
 bool Game::loadScene(const std::string& file) {

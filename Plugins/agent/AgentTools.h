@@ -4,14 +4,17 @@
 #include <nlohmann/json.hpp>
 
 #include "navigation/NavMesh.h"
+#include "scene/Snapshot.h"
 
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 class EngineHost;
+class PhysicsWorld;
 
 // The engine's functions as MCP tools. Main thread only.
 class AgentTools {
@@ -20,9 +23,10 @@ public:
     // Receives an MCP tool result ({"content": [...], "isError": bool}) and a one-line summary for the activity log.
     using Respond = std::function<void(const json& result, const std::string& summary)>;
 
-    explicit AgentTools(EngineHost& host) : host_(host) {}
+    explicit AgentTools(EngineHost& host);
+    ~AgentTools();
 
-    static json        definitions();   // for tools/list
+    static const json& definitions();   // for tools/list
     static const char* instructions();  // for initialize
 
     // Responds exactly once, possibly after this returns (screenshots need a rendered frame, finished games take a while).
@@ -70,7 +74,16 @@ private:
     void requireNoUnsavedChanges(const json& args) const;
 
     EngineHost& host_;
+    const PhysicsWorld& bodies() const;  // for ray casts into the scene that is edited
+
     mutable NavMesh ground_;  // of the scene that is edited
+    struct Bodies {  // kept for a while, because rays tend to come in numbers
+        std::unique_ptr<PhysicsWorld>         world;
+        SceneSnapshot                         scene;  // that it was made for
+        uint64_t                              structure = 0, reloads = 0;
+        std::chrono::steady_clock::time_point used;
+    };
+    mutable Bodies bodies_;
     struct Waiting {
         uint64_t                              build;
         std::chrono::steady_clock::time_point until;

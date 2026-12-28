@@ -43,7 +43,11 @@ void checkKeys(const json& j, const json& schema, const std::string& path = "") 
             for (const auto& [name, unused] : properties.items()) names += (names.empty() ? "" : ", ") + name;
             throw std::runtime_error("unknown property \"" + (path.empty() ? "" : path + ".") + key + "\"; allowed: " + names);
         }
-        if (known->contains("properties") && !value.is_null()) checkKeys(value, *known, path.empty() ? key : path + "." + key);
+        const std::string here = path.empty() ? key : path + "." + key;
+        if (known->contains("properties") && !value.is_null()) checkKeys(value, *known, here);
+        if (const auto items = known->find("items"); items != known->end() && items->contains("properties") && value.is_array()) {
+            for (size_t i = 0; i < value.size(); ++i) if (value[i].is_object()) checkKeys(value[i], *items, here + "[" + std::to_string(i) + "]");
+        }
     }
 }
 
@@ -176,9 +180,29 @@ json component(const char* description, json properties) {
     return {{"type", {"object", "null"}}, {"description", description}, {"properties", std::move(properties)}, {"additionalProperties", false}};
 }
 
-json objects(const char* description) { return {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", description}}; }
+json objects(const char* description, const json& properties) {
+    return {{"type", "array"}, {"items", {{"type", "object"}, {"properties", properties}, {"additionalProperties", false}}}, {"description", description}};
+}
 
-json entityProperties() {
+json animationLayer() {
+    const json any   = json::object();  // no more to say about it than its name does
+    const json point = {{"clip", any}, {"at", {{"description", "[x] or [x, y]"}}}};
+    const json blend = {{"type", "object"}, {"description", "Mixes clips by parameters instead of `clip`, e.g. walk at [1.5] and run at [5]"},
+                        {"properties", {{"x", text("Parameter")}, {"y", text("Parameter")}, {"points", objects("", point)}}}, {"additionalProperties", false}};
+    return {{"name", any}, {"weight", any}, {"bone", text("Upper layers: only this bone and those beneath it")},
+            {"states", objects("Starts with the first. In upper layers, a state without a clip lets the lower ones through", {{"name", any}, {"clip", any}, {"speed", any}, {"loop", any}, {"blend", blend}})},
+            {"transitions", objects("The first that applies is taken",
+                {{"from", text("State; omitted = any")}, {"to", text("State")}, {"fade", {{"description", "Seconds, default 0.2"}}}, {"exit", {{"description", "Only after this part of the state, 1 = at its end"}}},
+                 {"when", objects("All must be true: a parameter and one of the others", {{"parameter", any}, {"above", {{"type", "number"}}}, {"below", {{"type", "number"}}}, {"is", {{"type", "boolean"}}}})}})}};
+}
+
+json makeEntityProperties();
+const json& entityProperties() {
+    static const json properties = makeEntityProperties();
+    return properties;
+}
+
+json makeEntityProperties() {
     json shapes = json::array();
     for (int i = 0; i < kPrimitiveCount; ++i) shapes.push_back(primitiveName(static_cast<PrimitiveType>(i)));
     return {{"name", text("Unique name")},
@@ -217,13 +241,14 @@ json entityProperties() {
                  {"clip", text("Name of a clip; \"\" = the first one")},
                  {"speed", number("Of this clip, default 1; negative = backwards", -100, 100)},
                  {"loop", flag("Default true")},
-                 {"parameters", objects("Values that decide between states: {name, kind: number (default), bool or trigger, value, source}. source fills it automatically: \"speed\" (horizontal, m/s), \"verticalSpeed\", \"grounded\" (stands on something), \"crouching\" (players), or \"input:\" and an action such as \"input:Jump\"; without one, game code or change_game sets it")},
-                 {"layers", objects("Played on top of each other: {name, weight, bone, states, transitions}. The first covers the whole body; others only `bone` and those beneath it. "
-                                    "states: [{name, clip, speed, loop, blend}], starting with the first; in upper layers a state without a clip lets the lower ones through. "
-                                    "blend: {x: parameter, y: parameter, points: [{clip, at: [x] or [x, y]}]} mixes clips by parameters instead of `clip`, e.g. walk at [1.5] and run at [5]. "
-                                    "transitions: [{from: state, omitted = any, to: state, fade: seconds, default 0.2, exit: only after this part of the state, 1 = at its end, when: [{parameter, above | below: number, or is: true | false}]}], the first that applies is taken")},
-                 {"events", objects("Reported when a clip reaches a time: {clip, time in seconds, name}, e.g. for footsteps")},
-                 {"ik", objects("Bends limbs after the clips: {kind: reach (hand to target), look (head towards target) or ground (foot onto the floor below, only while playing), bone, target: entity, weight}")},
+                 {"parameters", objects("Values that decide between states",
+                    {{"name", json::object()}, {"kind", choice("Default number", {"number", "bool", "trigger"})}, {"value", json::object()},
+                     {"source", text("Fills it automatically: \"speed\" (horizontal, m/s), \"verticalSpeed\", \"grounded\" (stands on something), \"crouching\" (players), or \"input:\" and an action such as \"input:Jump\"; without one, game code or change_game sets it")}})},
+                 {"layers", objects("Played on top of each other. The first covers the whole body", animationLayer())},
+                 {"events", objects("Reported when a clip reaches a time, e.g. for footsteps", {{"clip", json::object()}, {"time", {{"description", "Seconds"}}}, {"name", json::object()}})},
+                 {"ik", objects("Bends limbs after the clips",
+                    {{"kind", choice("reach: hand to target; look: head towards target; ground: foot onto the floor below, only while playing", {"reach", "look", "ground"})}, {"bone", json::object()},
+                     {"target", {{"description", "Entity"}}}, {"weight", json::object()}})},
                  {"morphs", {{"type", "object"}, {"description", "Weights of morph targets by name, 0 to 1, e.g. {\"smile\": 0.5}"}}}})},
             {"sound", component("Plays a sound file while the game runs",
                 {{"file", text(".wav, .ogg, .mp3 or .flac, absolute or relative to the scene file; see list_assets")},
@@ -377,7 +402,8 @@ const char* AgentTools::instructions() {
            "Nothing is written to disk until save_scene is called, except by write_script and the tools for projects.";
 }
 
-json AgentTools::definitions() {
+namespace {
+json makeDefinitions() {
     const json create = entityProperties();
     json       update = create;
     update["entity"]  = entityRef();
@@ -450,9 +476,10 @@ json AgentTools::definitions() {
                                          {"groups", {{"type", "object"}, {"description", "Volume by name, such as {\"Music\": 0.5}. Adds or changes these; null removes one"}}}}}}}}, none),
         tool("get_audio", "Get sounds", "Tells what the running game sounds like: which sounds are playing, how loud each is for the listener, and the loudness of the whole. "
              "Since you cannot hear: use step_simulation, whose events tell when sounds start and end, and preview_asset for the shape of a file.", {}, none, true),
-        tool("set_camera", "Set camera", "Moves the user's viewport camera, which orbits a target point. While playing in first or third person, yaw and pitch turn the view.",
+        tool("set_camera", "Set camera", "Moves the user's viewport camera, which looks at a target point. Either say what it looks at (focus, or target with yaw, pitch and distance), or where it is with position; then it looks at focus or target, or in the direction of yaw and pitch. While playing in first or third person, yaw and pitch turn the view.",
              {{"focus", {{"type", {"string", "integer"}}, {"description", "Entity to frame; target and distance override it"}}},
               {"target", vector3("Point to look at")},
+              {"position", vector3("Where the camera is, e.g. inside of a building")},
               {"yaw", number("Degrees: 0 looks from +Z towards -Z, 90 from +X towards -X", -36000, 36000)},
               {"pitch", number("Degrees above the target", -89, 89)},
               {"distance", number("Metres from the target", 0.2, 200)}}, none),
@@ -512,6 +539,8 @@ json AgentTools::definitions() {
         tool("undo", "Undo", "Reverts the last edit, whether made by you or by the user.", {}, none),
         tool("redo", "Redo", "Repeats the last undone edit.", {}, none),
         tool("new_scene", "New scene", "Replaces the scene with one that contains only a sun.", {{"discard_changes", discard()}}, none),
+        tool("recover_scene", "Recover scene", "Opens the unsaved changes that were kept when the editor crashed, if get_scene tells of a `recoverable` scene. The user is asked about them, too; leave the decision to them unless they want you to go on with that scene. It stays unsaved until save_scene.",
+             {{"discard_changes", flag("Allow losing unsaved changes of the current scene")}}, none),
         tool("open_scene", "Open scene", "Opens a .scene file.",
              {{"path", text("Absolute, or relative to the engine's working directory")}, {"discard_changes", discard()}}, {"path"}),
         tool("save_scene", "Save scene", "Saves the scene to its file, or to a new one.",
@@ -519,12 +548,35 @@ json AgentTools::definitions() {
               {"overwrite", flag("Required to replace a different existing file")}}, none),
     });
 }
+}  // namespace
+
+AgentTools::AgentTools(EngineHost& host) : host_(host) {}
+AgentTools::~AgentTools() = default;
+
+const json& AgentTools::definitions() {
+    static const json tools = makeDefinitions();
+    return tools;
+}
+
+const PhysicsWorld& AgentTools::bodies() const {
+    const Scene& scene = host_.scene();
+    // Entities get other handles when a scene is restored, which the snapshot doesn't notice but the structure does.
+    if (!bodies_.world || bodies_.structure != scene.structure() || bodies_.reloads != MeshLibrary::reloads() || !bodies_.scene.matches(scene)) {
+        bodies_.world.reset();
+        bodies_.scene     = SceneSnapshot(scene, bodies_.scene);
+        bodies_.structure = scene.structure();
+        bodies_.reloads   = MeshLibrary::reloads();
+        bodies_.world     = std::make_unique<PhysicsWorld>(scene);
+    }
+    bodies_.used = std::chrono::steady_clock::now();
+    return *bodies_.world;
+}
 
 void AgentTools::call(const std::string& name, const json& args, const Respond& respond) {
     std::string summary;
     json        result;
     try {
-        const json tools = definitions();
+        const json& tools = definitions();
         const auto def   = std::find_if(tools.begin(), tools.end(), [&](const json& t) { return t["name"] == name; });
         if (def == tools.end()) throw std::runtime_error("unknown tool \"" + name + "\"");
         if (readOnly && !(*def)["annotations"]["readOnlyHint"].get<bool>()) {
@@ -717,6 +769,15 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         summary = "started a new scene";
         return state();
     }
+    if (name == "recover_scene") {
+        requireNoUnsavedChanges(args);
+        std::string message;
+        if (!host_.recoverScene(message)) throw std::runtime_error("the scene could not be recovered: " + message);
+        summary     = "recovered unsaved changes";
+        json result = getScene();
+        if (!message.empty()) result["warning"] = message;
+        return result;
+    }
     if (name == "open_scene") {
         const std::string path = args.at("path").get<std::string>();
         requireNoUnsavedChanges(args);
@@ -732,11 +793,14 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     throw std::runtime_error("unknown tool \"" + name + "\"");
 }
 
+static json cameraJson(const Camera& cam);
+
 json AgentTools::state() const {
     json j       = {{"play", !host_.isPlaying() ? "stopped" : host_.isPaused() ? "paused" : "playing"}};
     j["file"]    = host_.sceneFile().empty() ? json() : json(host_.sceneFile());
     j["unsaved"] = host_.hasUnsavedChanges();
     if (const Project* p = host_.project()) j["project"] = p->name;
+    if (const auto lost = host_.recoverable()) j["recoverable"] = lost->empty() ? "an untitled scene" : *lost;
     j["entityCount"] = host_.scene().entities().size();
     return j;
 }
@@ -748,8 +812,7 @@ json AgentTools::getScene(const json& args) const {
     j["selected"]       = scene.selected != entt::null ? json(scene.name(scene.selected)) : json();
     const entt::entity viewed = host_.viewedCamera();
     j["viewedCamera"]   = viewed != entt::null ? json(scene.name(viewed)) : json();
-    j["camera"]         = {{"target", SceneJson::toJson(cam.target)}, {"yaw", glm::degrees(cam.yaw)},
-                           {"pitch", glm::degrees(cam.pitch)},        {"distance", cam.distance}};
+    j["camera"]         = cameraJson(cam);
     j["environment"]    = SceneJson::toJson(scene.environment);
     json actions        = json::array();
     for (const InputAction& a : scene.environment.input.actions) actions.push_back(a.name);
@@ -930,7 +993,8 @@ void apply(Scene& scene, entt::entity e, json item, const std::filesystem::path&
 
 entt::entity AgentTools::makeEntity(const json& description, const std::filesystem::path& dir) {
     Scene& scene = host_.scene();
-    checkKeys(description, {{"properties", entityProperties()}});
+    static const json schema = {{"properties", entityProperties()}};
+    checkKeys(description, schema);
     json       item  = resolveTarget(description);
     auto       given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
 
@@ -1060,12 +1124,17 @@ json AgentTools::deleteEntities(const json& args, std::string& summary) {
     return {{"deleted", names}};
 }
 
+static json cameraJson(const Camera& cam) {
+    return {{"target", SceneJson::toJson(cam.target)}, {"position", SceneJson::toJson(cam.position())}, {"yaw", glm::degrees(cam.yaw)},
+            {"pitch", glm::degrees(cam.pitch)},        {"distance", cam.distance}};
+}
+
 json AgentTools::setCamera(const json& args, std::string& summary) {
     const entt::entity viewed = host_.viewedCamera();
     if (viewed != entt::null) {
         const bool look = host_.isPlaying() && CameraDirector::mouseLook(host_.scene(), host_.scene().id(viewed));
         if (!look) throw std::runtime_error("the view belongs to the camera \"" + host_.scene().name(viewed) + "\"; change that entity, or call view_camera without a camera first");
-        for (const char* key : {"focus", "target", "distance"}) if (args.contains(key)) throw std::runtime_error("only yaw and pitch can be set while the player's camera is in use");
+        for (const char* key : {"focus", "target", "position", "distance"}) if (args.contains(key)) throw std::runtime_error("only yaw and pitch can be set while the player's camera is in use");
     }
     Camera cam = host_.camera();
     if (args.contains("focus")) {
@@ -1079,9 +1148,18 @@ json AgentTools::setCamera(const json& args, std::string& summary) {
     SceneJson::read(args, "pitch", pitch, -89.0f, 89.0f);
     cam.yaw        = glm::radians(yaw);
     cam.pitch      = glm::radians(pitch);
+    if (args.contains("position")) {
+        const bool aimed = args.contains("focus") || args.contains("target");
+        if (args.contains("distance")) throw std::runtime_error("\"distance\" follows from \"position\"; give only one of them");
+        if (aimed && (args.contains("yaw") || args.contains("pitch"))) throw std::runtime_error("with \"position\", give either what to look at, or yaw and pitch");
+        glm::vec3 position(0.0f);
+        SceneJson::read(args, "position", position);
+        if (aimed) cam.lookFrom(position, cam.target);
+        else cam.moveTo(position);
+    }
     host_.camera() = cam;
     summary        = "moved the camera";
-    return {{"target", SceneJson::toJson(cam.target)}, {"yaw", yaw}, {"pitch", pitch}, {"distance", cam.distance}};
+    return cameraJson(cam);
 }
 
 json AgentTools::stepSimulation(const json& args, std::string& summary) {
@@ -1320,7 +1398,7 @@ json AgentTools::raycast(const json& args, std::string& summary) const {
         const auto h = runtime->game().raycast(from, direction, distance, ignore == entt::null ? oryn::Entity() : runtime->game().entity(scene.id(ignore)), layers);
         if (h) hit = RayHit{h->entity ? scene.findById(h->entity.id()) : entt::entity{entt::null}, h->point, h->normal, h->distance};
     } else {
-        hit = PhysicsWorld(scene).raycast(scene, from, direction, distance, ignore, layers);
+        hit = bodies().raycast(scene, from, direction, distance, ignore, layers);
     }
     summary = "cast a ray";
     if (!hit) return {{"hit", false}};
@@ -1739,6 +1817,7 @@ void AgentTools::buildGame(const json& args, const Respond& respond) {
 }
 
 void AgentTools::update() {
+    if (bodies_.world && (host_.isPlaying() || std::chrono::steady_clock::now() - bodies_.used > std::chrono::seconds(10))) bodies_ = {};
     if (waiting_.empty()) return;
     const GameBuild      b = host_.gameBuild();
     std::vector<Waiting> now;

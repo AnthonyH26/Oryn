@@ -14,6 +14,7 @@ void Editor::updateInBackground() {
     updateBuild();
     plugins_->update();
     updateSound();
+    updateRecovery();
 }
 
 void Editor::commitEdit() {

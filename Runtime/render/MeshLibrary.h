@@ -39,6 +39,7 @@ int          count();
 // Imports the models again that use one of these files. Returns the names of those that were updated. If a file
 // cannot be read, the old model stays and `error` is set.
 std::vector<std::string> reload(const std::vector<std::string>& changedFiles, std::string& error);
+uint64_t                 reloads();  // how often models have changed in that way
 
 // The rig of a model together with the clips of other files, adapted to its skeleton. A clip is called like its file, or if
 // that has several, like the file and the clip: "moves/Walk".

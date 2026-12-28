@@ -238,6 +238,11 @@ static void testAnimationTools() {
         call("update_entities", {{"updates", {{{"entity", "Robo"}, {"animation", bad}}}}});
         CHECK(call.failed && scene.state() == before);
     }
+    // Misspelt within lists, with the place.
+    call("update_entities", {{"updates", {{{"entity", "Robo"}, {"animation", {{"layers", {{{"states", {{{"name", "A"}, {"clip", "Idle"}}, {{"name", "B"}, {"clp", "Jump"}}}}}}}}}}}}});
+    CHECK(call.failed && scene.state() == before && call.text.find("layers[0].states[1].clp") != std::string::npos);
+    call("update_entities", {{"updates", {{{"entity", "Robo"}, {"animation", {{"events", {{{"clip", "Idle"}, {"when", 1}}}}}}}}}});
+    CHECK(call.failed && call.text.find("events[0].when") != std::string::npos);
     call("update_entities", {{"updates", {{{"entity", "Sword"}, {"attachment", {{"bone", "Tail"}}}}}}});
     CHECK(call.failed && scene.state() == before);
     call("preview_animation", {{"entity", "Robo"}, {"name", "Jump"}, {"time", 0.5}});
@@ -583,6 +588,21 @@ void testBlockTools() {
     CHECK(r["hit"] == false);
     call("control_play", {{"action", "stop"}});
 
+    // Rays into the scene that is edited: always as it is now, although the bodies are kept for the next ray.
+    const json   ray  = {{"from", {200, 5, 0}}, {"to", {200, -5, 0}}};
+    const auto   hits = [&] { const json h = call("raycast", ray); return h["hit"] == true && h.contains("entity") ? h["entity"].dump() : std::string(); };
+    CHECK(hits().find("Shelf") == std::string::npos);
+    call("create_entities", {{"entities", {{{"name", "Shelf"}, {"mesh", {{"shape", "Cube"}}}, {"rigidBody", {{"type", "static"}}}, {"position", {200, 1, 0}}}}}});
+    CHECK(hits().find("Shelf") != std::string::npos && hits() == hits());
+    call("update_entities", {{"updates", {{{"entity", "Shelf"}, {"position", {210, 1, 0}}}}}});
+    CHECK(hits().find("Shelf") == std::string::npos);
+    call("undo", json::object());
+    CHECK(hits().find("Shelf") != std::string::npos);
+    r = call("raycast", {{"from", {200, 5, 0}}, {"to", {200, -5, 0}}, {"ignore", "Shelf"}});
+    CHECK(r.is_object() && r.dump().find("Shelf") == std::string::npos);
+    call("delete_entities", {{"entities", {"Shelf"}}});
+    CHECK(hits().find("Shelf") == std::string::npos);
+
     // A menu.
     r = call("create_entities", {{"entities", {{{"name", "Menu"}, {"ui", {{"kind", "panel"}, {"anchor", {0, 0.5}}}}},
                                                {{"name", "Title"}, {"parent", "Menu"}, {"ui", {{"kind", "text"}, {"text", "My Game"}, {"fontSize", 80}}}},
@@ -709,6 +729,16 @@ void testTools() {
     CHECK(!call.failed && r["fps"] == 60.0 && r["objectsDrawn"] == 7);
     call("set_camera", {{"focus", "Ball"}, {"yaw", 90}, {"pitch", 200}});
     CHECK(!call.failed && host.theCamera.target.y == 4.0f && host.theCamera.pitch < 1.56f);
+    r = call("set_camera", {{"position", {0, 2, 10}}, {"yaw", 0}, {"pitch", 0}});
+    CHECK(!call.failed && r["position"][2] == 10.0 && glm::distance(host.theCamera.position(), glm::vec3(0, 2, 10)) < 1e-3f && host.theCamera.target.y == 2.0f);
+    call("set_camera", {{"position", {3, 4, 0}}, {"target", {0, 4, 0}}});
+    CHECK(!call.failed && std::abs(glm::degrees(host.theCamera.yaw) - 90.0f) < 1e-3f && std::abs(host.theCamera.distance - 3.0f) < 1e-3f);
+    call("set_camera", {{"position", {3, 4, 0}}, {"distance", 2}});
+    CHECK(call.failed);
+    call("set_camera", {{"position", {3, 4, 0}}, {"focus", "Ball"}, {"yaw", 2}});
+    CHECK(call.failed);
+    call("recover_scene", {{"discard_changes", true}});
+    CHECK(call.failed && call.text.find("nothing to recover") != std::string::npos);
     call("select_entity", {{"entity", "Ball"}});
     CHECK(host.theScene.selectedId() == ids[0]);
     call("screenshot");

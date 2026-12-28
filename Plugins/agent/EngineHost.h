@@ -57,6 +57,10 @@ public:
     virtual bool        openSceneFile(const std::string& path, std::string& message) = 0;
     virtual bool        saveSceneFile(const std::string& path, std::string& message) = 0;
 
+    // Unsaved changes that an editor left behind when it crashed, if any; "" is an untitled scene.
+    virtual std::optional<std::string> recoverable() const { return std::nullopt; }
+    virtual bool                       recoverScene(std::string& message) { message = "there is nothing to recover"; return false; }
+
     virtual AssetDatabase& assets() = 0;
     virtual bool           setAssetFolder(const std::string& path, std::string& message) = 0;
 
