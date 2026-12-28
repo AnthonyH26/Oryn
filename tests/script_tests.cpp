@@ -501,6 +501,8 @@ class Ghost(Script):
         game.on("log", self.broken)
         game.on("collisionBegin", lambda e: None, self.entity)
         game.after(2, self.entity.destroy)
+    def update(self, dt):
+        assert self.entity.exists  # also in the frame in which the timer destroys it
     def heard(self, event):
         assert self.entity.exists
     def broken(self, event):

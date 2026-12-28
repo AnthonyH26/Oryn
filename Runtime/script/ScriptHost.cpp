@@ -440,7 +440,8 @@ void ScriptHost::update(float deltaSeconds) {
         const nb::float_ dt(static_cast<double>(deltaSeconds));
         for (size_t n = 0; n < instances_.size(); ++n) {  // scripts may add some
             Instance& i = *instances_[n];
-            if (!i.gone && i.callbacks[Update].is_valid()) call(i, Update, dt);
+            // Its entity may have been removed in this frame, by a timer or another script; on_destroy() comes later.
+            if (!i.gone && i.callbacks[Update].is_valid() && runtime_.scene().findById(i.entity) != entt::null) call(i, Update, dt);
         }
     }
     sweep();

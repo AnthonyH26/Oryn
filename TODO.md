@@ -197,6 +197,8 @@ used, prepared for fast loading; going from scene to scene.
 
 Done: flying, orbiting, a speed for each project, placing the camera as an agent, keeping unsaved changes, an error log, and a new start after a lost graphics device.
 
+- [ ] **Joint motors** work as if a body turned around its middle: a door, which is held at its edge, reaches its place only half as fast, and swings past it
+      with the default damping. The strength should follow from the inertia around the axis. Very small doors (25 cm) are slower still; the cause is not known yet.
 - [ ] **Undo steps after a crash**: only the scene comes back, not what could be undone.
 - [ ] **Finished games** close with a message when the graphics device is lost; they could start again as well.
 

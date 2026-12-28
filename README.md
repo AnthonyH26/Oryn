@@ -2,6 +2,8 @@
 
 C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
+**[Documentation](https://oryn-docs.github.io)**: getting started, a tutorial, scripting and guides. Its source is [here](https://github.com/oryn-docs/oryn-docs.github.io); after changes to `Runtime/script/oryn.pyi`, copy that file to its `tools/`.
+
 ## Build (Windows, Visual Studio 2022 + Vulkan SDK)
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
