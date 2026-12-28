@@ -14,6 +14,11 @@ std::vector<std::function<void(oryn::Game&)>>& starters() {
     return list;
 }
 
+std::function<std::unique_ptr<ScriptRunner>(Runtime&)>& scriptMaker() {
+    static std::function<std::unique_ptr<ScriptRunner>(Runtime&)> f;
+    return f;
+}
+
 // New entities get selected, which a running game should not do to the user.
 struct KeepSelection {
     Scene&   scene;
@@ -29,7 +34,7 @@ bool oryn::onGameStart(std::function<void(Game&)> f) {
 }
 
 const char* oryn::eventTypeName(Event::Type type) {
-    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "log"};
+    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "log", "error"};
     return kNames[static_cast<int>(type)];
 }
 
@@ -38,8 +43,14 @@ Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output) : scene_(sce
     animate(0.0f);
     director_.start(scene_, camera_);
     for (const auto& f : starters()) f(game_);
+    if (scriptMaker()) {
+        scripts_ = scriptMaker()(*this);
+        scripts_->start();
+    }
     deliver();
 }
+
+void Runtime::useScripts(std::function<std::unique_ptr<ScriptRunner>(Runtime&)> make) { scriptMaker() = std::move(make); }
 
 Runtime::~Runtime() { camera_.arm = Camera{}.arm; }
 
@@ -82,6 +93,7 @@ void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldM
     }
     runTimers();
     for (size_t i = 0; i < updates_.size(); ++i) updates_[i]();
+    if (scripts_) scripts_->update(deltaSeconds);
 
     PlayerInput player;
     if (worldMove) player.move = {worldMove->x, 0.0f, worldMove->y};
@@ -204,6 +216,7 @@ void Runtime::deliver() {
             }
             if (e.type == T::TriggerEnter) audio_.happened(scene_, e.entity, AudioSource::Start::Enter, "", 1.0f);
             if (e.type == T::Animation) audio_.happened(scene_, e.entity, AudioSource::Start::Animation, e.text, 1.0f);
+            if (scripts_) scripts_->event(e);
             for (size_t i = 0; i < listeners_.size(); ++i) {
                 const Listener& l = listeners_[i];
                 if (l.type == e.type && (l.entity == 0 || l.entity == e.entity || l.entity == e.other)) l.f(e);
@@ -227,7 +240,10 @@ void Runtime::added(entt::entity e) {
     }
 }
 
-void Runtime::changed(entt::entity e) { physics_.refresh(scene_, e); }
+void Runtime::changed(entt::entity e) {
+    physics_.refresh(scene_, e);
+    if (scripts_) scripts_->changed(scene_.id(e));
+}
 
 void Runtime::destroy(entt::entity e) {
     const entt::entity carrier = physics_.remove(scene_, e);
@@ -389,6 +405,7 @@ void Entity::set(const C& component) {
         if constexpr (std::is_same_v<C, PlayerController>) {
             if (added) runtime_->physics_.refresh(scene, e);
         } else if constexpr (kPhysical<C>) runtime_->physics_.refresh(scene, e);
+        if constexpr (std::is_same_v<C, Scripts>) if (runtime_->scripts_) runtime_->scripts_->changed(id_);
     }
 }
 template <typename C>
@@ -396,6 +413,7 @@ void Entity::remove() {
     ORYN_ENTITY();
     if (scene.registry().remove<C>(e) == 0) return;
     if constexpr (kPhysical<C>) runtime_->physics_.refresh(scene, e);
+    if constexpr (std::is_same_v<C, Scripts>) if (runtime_->scripts_) runtime_->scripts_->changed(id_);
 }
 #define ORYN_COMPONENT(C)                                \
     template std::optional<C> Entity::get<C>() const;    \
@@ -411,6 +429,7 @@ ORYN_COMPONENT(Animator);
 ORYN_COMPONENT(BoneAttachment);
 ORYN_COMPONENT(AudioSource);
 ORYN_COMPONENT(AudioListener);
+ORYN_COMPONENT(Scripts);
 #undef ORYN_COMPONENT
 
 glm::vec3 Entity::velocity() const {

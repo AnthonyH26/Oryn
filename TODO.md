@@ -9,7 +9,7 @@ and be saved in scenes, covered by undo and tested.
 | 2 | [Animation](#2-animation) | Done, except for refinements |
 | 3 | [Audio](#3-audio) | Done, except for refinements |
 | 4 | [Character controller](#4-character-controller) | Done, except for refinements |
-| 5 | [Python scripting](#5-python-scripting) | Exposes the API of 1, which by then has been proven by 2 to 4 |
+| 5 | [Python scripting](#5-python-scripting) | Done, except for refinements |
 | 6 | [Projects and standalone builds](#6-projects-and-standalone-builds) | Needs the separate runtime (1), and to know what scripts have to be shipped (5) |
 | 7 | [Building blocks for games](#7-building-blocks-for-games) | What most games need next; menus before the first game is released |
 | 8 | [Picture quality](#8-picture-quality) | Improves every game, but blocks none |
@@ -57,11 +57,13 @@ inversion of cameras, which stay in front of walls. Left over:
 
 ## 5. Python scripting
 
-- [ ] **Decide how to embed it**: binding library, size of what has to be shipped, and what it costs per frame with many scripts.
-- [ ] **Script component** with start, update and event functions, and values that can be edited in the Inspector.
-- [ ] **Bindings of the gameplay API only**, with type hints, so that people and agents get completion and checks.
-- [ ] **Reloading** changed scripts; errors with file and line in the editor and for agents, without stopping the engine.
-- [ ] **Safety**: a script can do anything its user can. Ask before running those of a project from someone else.
+Done: Python 3.14 with nanobind, a component with values in the Inspector, the gameplay API with type hints, reloading while playing, errors with file
+and line, a time limit, asking before scripts from elsewhere run, and tools for agents behind a permission of their own. Left over:
+
+- [ ] **Physics steps**: `update` runs once per frame; there is no function for each step of the physics.
+- [ ] **Debugger**: stopping at a line and looking at values, from a code editor.
+- [ ] **Editor tools in Python**: scripts only run in games so far.
+- [ ] **Less to ship**: leave out parts of Python that a game does not use (with 6).
 
 ## 6. Projects and standalone builds
 

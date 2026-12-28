@@ -14,4 +14,8 @@ CLAUDE.local.md
 
 # Asset previews and settings
 editor_assets.json
+editor_trust.json
+
+# Copies for code editors; the original is src/script/oryn.pyi
+/assets/**/oryn.pyi
 editor_cache/

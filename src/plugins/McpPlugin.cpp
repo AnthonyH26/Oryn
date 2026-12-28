@@ -24,12 +24,14 @@ void McpPlugin::setPort(int port) {
 
 void McpPlugin::load(const json& j) {
     setPort(j.value("port", kDefaultPort));
-    tools_.readOnly = j.value("readOnly", false);
+    tools_.readOnly     = j.value("readOnly", false);
+    tools_.writeScripts = j.value("writeScripts", false);
 }
 
 void McpPlugin::save(json& j) const {
     j["port"]     = port_;
     j["readOnly"] = tools_.readOnly;
+    j["writeScripts"] = tools_.writeScripts;
 }
 
 void McpPlugin::update() {
@@ -74,10 +76,14 @@ void McpPlugin::drawRibbon() {
     ImGui::TextDisabled("%s", status.c_str());
 
     ImGui::SameLine(0.0f, ui::px(16));
-    ImGui::SetNextItemWidth(ui::px(120));
-    int access = tools_.readOnly ? 1 : 0;
-    if (ImGui::Combo("##access", &access, "Can edit\0Read-only\0")) tools_.readOnly = access == 1;
-    ImGui::SetItemTooltip("Read-only: the agent can look at the scene and take screenshots, but not change anything");
+    ImGui::SetNextItemWidth(ui::px(210));
+    int access = tools_.readOnly ? 0 : tools_.writeScripts ? 2 : 1;
+    if (ImGui::Combo("##access", &access, "Read-only\0Can edit\0Can edit and write scripts\0")) {
+        tools_.readOnly     = access == 0;
+        tools_.writeScripts = access == 2;
+    }
+    ImGui::SetItemTooltip("Read-only: the agent can look at the scene and take screenshots, but not change anything.\n"
+                          "Scripts can do anything on this computer that you can, so only allow agents that you trust to write them.");
 
     ImGui::SameLine();
     if (ImGui::Button("Connect...")) ImGui::OpenPopup("connect");

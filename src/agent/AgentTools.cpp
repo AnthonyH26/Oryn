@@ -10,6 +10,7 @@
 #include "scene/CameraDirector.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
+#include "script/Scripting.h"
 
 #include <stb_image_write.h>
 
@@ -17,6 +18,7 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <vector>
 
@@ -229,6 +231,11 @@ json entityProperties() {
                  {"spatial", flag("Default true: comes from the entity and fades with the distance. false: heard everywhere, such as music")},
                  {"fullDistance", number("Metres up to which it has its full volume, default 2", 0.01, 10000)},
                  {"range", number("Metres from which on it cannot be heard, default 30", 0.1, 100000)}})},
+            {"scripts", component("Game code in Python that the entity runs while playing; see get_script_api",
+                {{"files", {{"type", "array"}, {"maxItems", 100}, {"description", "Replaces the whole list"},
+                            {"items", {{"type", "object"}, {"required", {"file"}}, {"additionalProperties", false},
+                                       {"properties", {{"file", text(".py, absolute or relative to the scene file; see list_assets")},
+                                                       {"values", {{"type", "object"}, {"description", "Properties of the script (see read_script) that differ from its defaults: numbers, texts, true/false, [x, y, z], or {\"entity\": name or id}"}}}}}}}}}})},
             {"listener", component("The game is heard from here, instead of from the camera", json::object())},
             {"attachment", component("Follows a bone of its parent, such as a sword a hand. position, rotation and scale are then relative to the bone", {{"bone", text("Name from get_model")}})},
             {"rigidBody", component("Collides while playing, in the shape of the mesh; without a mesh, as an invisible box of size `scale`",
@@ -303,12 +310,14 @@ std::string lowerCase(std::string s) {
 
 const char* AgentTools::instructions() {
     return "Controls a running 3D game engine whose editor a person may be using at the same time; they see every change live.\n"
-           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, animation, light, rigidBody, player, camera, sound, listener, attachment), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
+           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, animation, light, rigidBody, player, camera, sound, listener, attachment, scripts), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
            "\"stop\" to restore the scene. The scene cannot be edited while playing, but change_game acts on the running game.\n"
            "Use list_assets to find models, textures and sounds, and preview_asset to look at one before using it.\n"
-           "Nothing is written to disk until save_scene is called.";
+           "Game logic is written in Python: read get_script_api, then use write_script, give the file to an entity with its scripts component, and try it with "
+           "step_simulation, which reports what scripts print and their errors. Changed scripts take effect at once, even while playing.\n"
+           "Nothing is written to disk until save_scene is called, except by write_script.";
 }
 
 json AgentTools::definitions() {
@@ -330,10 +339,16 @@ json AgentTools::definitions() {
              {{"full_window", flag("Include the editor's panels")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
              none, true),
         tool("list_assets", "List assets",
-             "Returns the models, textures and sounds in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
-             {{"search", text("Only names that contain this")}, {"type", choice("Default all", {"model", "texture", "sound"})},
+             "Returns the models, textures, sounds and scripts in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
+             {{"search", text("Only names that contain this")}, {"type", choice("Default all", {"model", "texture", "sound", "script"})},
               {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 200"}}}}, none, true),
         tool("preview_asset", "Preview asset", "Returns the thumbnail of an asset; for a sound, its loudness from start to end.", {{"asset", text("Name or path from list_assets")}}, {"asset"}, true),
+        tool("get_script_api", "Get script API", "Returns everything that scripts in Python can use, as a stub file with explanations and an example. Read this before writing scripts.", {}, none, true),
+        tool("read_script", "Read script", "Returns the text of a script, the properties that can be set for each entity, and mistakes in its syntax.", {{"file", text("Name or path from list_assets")}}, {"file"}, true),
+        tool("write_script", "Write script",
+             "Writes a script in the asset folder and checks its syntax. If the game is running, it goes on with the new code, and entities keep the values of their scripts. "
+             "Needs the permission of the user, as scripts can do anything on this computer that the user can.",
+             {{"file", text("Relative to the asset folder, such as scripts/door.py")}, {"source", text("The whole file")}, {"overwrite", flag("Required to replace a file that exists; read it first")}}, {"file", "source"}),
         tool("set_asset_folder", "Set asset folder", "Changes the folder that list_assets and the editor's asset browser show. Remembered for the next start.",
              {{"path", text("Existing folder")}}, {"path"}),
         tool("create_entities", "Create entities",
@@ -452,6 +467,16 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
                 {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations}}}};
     }
     if (name == "list_assets") return listAssets(args, summary);
+    if (name == "get_script_api") {
+        summary = "read the script API";
+        return scripting::api();
+    }
+    if (name == "read_script") {
+        const std::string path = scriptPath(args.at("file").get<std::string>());
+        summary                = "read " + files::fileName(path);
+        return readScript(path);
+    }
+    if (name == "write_script") return writeScript(args, summary);
     if (name == "set_asset_folder") {
         std::string message;
         if (!host_.setAssetFolder(args.at("path").get<std::string>(), message)) throw std::runtime_error(message);
@@ -660,6 +685,16 @@ json AgentTools::resolveTarget(json item) const {
     if (const auto animator = item.find("animation"); animator != item.end() && animator->is_object()) {
         if (const auto ik = animator->find("ik"); ik != animator->end() && ik->is_array()) for (json& x : *ik) resolve(x);
     }
+    if (const auto scripts = item.find("scripts"); scripts != item.end() && scripts->is_object() && scripts->contains("files") && (*scripts)["files"].is_array()) {
+        for (json& file : (*scripts)["files"]) {
+            if (!file.is_object()) continue;
+            for (const auto& [key, unused] : file.items()) if (key != "file" && key != "values") throw std::runtime_error("unknown property \"" + key + "\" of a script; allowed: file, values");
+            if (!file.contains("values") || !file["values"].is_object()) continue;
+            for (auto& [key, value] : file["values"].items()) {
+                if (value.is_object() && value.contains("entity") && !value["entity"].is_null()) value["entity"] = host_.scene().id(findEntity(value["entity"]));
+            }
+        }
+    }
     return item;
 }
 
@@ -740,6 +775,21 @@ void change(Scene& scene, entt::entity e, const json& item, const std::filesyste
     const Rig* rig = animation::rigOf(scene.find<MeshRenderer>(e), scene.find<Animator>(e));
     if (const Animator* animator = scene.find<Animator>(e); animator && item.contains("animation")) {
         if (const std::string problem = animation::problem(*animator, rig); !problem.empty()) throw std::runtime_error(problem + "; see get_model");
+    }
+    // So do scripts to their properties.
+    if (const Scripts* scripts = scene.find<Scripts>(e); scripts && item.contains("scripts")) {
+        for (const ScriptFile& file : scripts->files) {
+            const scripting::ScriptInfo& info = scripting::describe(file.path);
+            if (!info.error.empty()) throw std::runtime_error(files::fileName(file.path) + ": " + info.error);
+            for (const auto& [name, value] : file.values) {
+                const scripting::Property* p = info.find(name);
+                if (p && p->value.index() == value.index()) continue;
+                std::string names;
+                for (const auto& x : info.properties) names += (names.empty() ? "" : ", ") + x.name;
+                if (p) throw std::runtime_error("\"" + name + "\" of " + files::fileName(file.path) + " must be like " + SceneJson::toJson(p->value).dump());
+                throw std::runtime_error(files::fileName(file.path) + " has no property \"" + name + "\"; it has: " + (names.empty() ? "none" : names));
+            }
+        }
     }
     if (const BoneAttachment* attachment = scene.find<BoneAttachment>(e); attachment && item.contains("attachment")) {
         const entt::entity parent = scene.parent(e);
@@ -979,6 +1029,15 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     summary = buffer;
     const entt::entity viewed = host_.viewedCamera();
     json result = {{"play", "paused"}, {"viewedCamera", viewed == entt::null ? json() : json(scene.name(viewed))}, {"moved", moved}, {"players", players}, {"events", gameEvents(eventsBefore, 50)}};
+    if (ScriptRunner* scripts = host_.runtime()->scripts()) {
+        json stopped = json::array();
+        for (const ScriptRunner::Status& s : scripts->status()) {
+            if (s.error.empty() || stopped.size() >= 20) continue;
+            const entt::entity e = scene.findById(s.entity);
+            stopped.push_back({{"file", files::fileName(s.path)}, {"entity", e == entt::null ? json() : json(scene.name(e))}, {"error", s.details}});
+        }
+        if (!stopped.empty()) result["stoppedScripts"] = std::move(stopped);
+    }
     if (!scene.registry().view<const AudioSource>().empty() || host_.runtime()->audio().count()) {
         const json heard = audio(20);
         result["sounds"] = {{"playing", heard["playing"]}, {"count", heard["count"]}, {"loudness", heard["loudness"]}};
@@ -1012,8 +1071,9 @@ json AgentTools::gameEvents(uint64_t since, size_t limit) const {
         auto               who = [](EntityId id, const std::string& name) { return id == 0 ? json("floor") : json{{"id", id}, {"name", name}}; };
         if (e.type == T::Animation) j["text"] = e.text;
         if (e.type == T::SoundStart || e.type == T::SoundEnd) j["file"] = e.text;
-        if (e.type == T::Log) j["text"] = e.text;
-        else if (e.entity || (e.type != T::SoundStart && e.type != T::SoundEnd)) j["entity"] = who(e.entity, e.name);
+        if (e.type == T::Log || e.type == T::Error) j["text"] = e.text;
+        const bool general = e.type == T::Log || (e.type == T::Error && !e.entity);  // not about an entity
+        if (!general && (e.entity || (e.type != T::SoundStart && e.type != T::SoundEnd))) j["entity"] = who(e.entity, e.name);
         if (e.type == T::CollisionBegin || e.type == T::CollisionEnd || e.type == T::TriggerEnter || e.type == T::TriggerExit) j["other"] = who(e.other, e.otherName);
         if (e.type == T::CollisionBegin) {
             j["point"] = SceneJson::toJson(e.point);
@@ -1271,12 +1331,12 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
     const std::string    type   = args.value("type", "");
     const int            limit  = std::clamp(args.value("limit", 200), 1, 1000);
     const std::string    search = lowerCase(args.value("search", ""));
-    if (!type.empty() && type != "model" && type != "texture" && type != "sound") throw std::runtime_error("\"type\" must be model, texture or sound");
+    if (!type.empty() && type != "model" && type != "texture" && type != "sound" && type != "script") throw std::runtime_error("\"type\" must be model, texture, sound or script");
 
     json list  = json::array();
     int  total = 0;
     for (const AssetInfo& a : db.assets()) {
-        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : "texture";
+        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : a.type == AssetType::Script ? "script" : "texture";
         if (!type.empty() && type != kind) continue;
         if (!search.empty() && lowerCase(a.name).find(search) == std::string::npos) continue;
         if (++total > limit) continue;
@@ -1288,6 +1348,11 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
             j["channels"]  = a.preview.channels;
             j["peakDb"]    = a.preview.peakDb;
             j["averageDb"] = a.preview.averageDb;
+        } else if (a.type == AssetType::Script) {
+            const scripting::ScriptInfo& info = scripting::describe(a.path);
+            if (!info.error.empty()) j["error"] = info.error;
+            else j["class"] = info.className;
+            if (!info.description.empty()) j["description"] = info.description;
         } else if (a.type == AssetType::Texture) j["pixels"] = {a.preview.width, a.preview.height};
         else {
             j["size"]      = SceneJson::toJson(a.preview.size);
@@ -1308,12 +1373,72 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
     return result;
 }
 
+std::string AgentTools::scriptPath(const std::string& name) const {
+    const std::filesystem::path path = files::toPath(name), folder = files::toPath(host_.assets().folder());
+    const std::string           full = files::normalized(files::toUtf8(path.is_absolute() ? path : folder / path));
+    if (files::extension(full) != ".py") throw std::runtime_error("the file must end in .py");
+    return full;
+}
+
+json AgentTools::readScript(const std::string& path) const {
+    std::error_code ec;
+    if (!std::filesystem::exists(files::toPath(path), ec)) throw std::runtime_error("there is no file " + path);
+    const std::vector<uint8_t>   data = files::read(path);
+    const scripting::ScriptInfo& info = scripting::describe(path);
+    json j = {{"path", path}, {"class", info.className}, {"description", info.description}, {"callbacks", info.callbacks}, {"properties", json::array()}};
+    for (const scripting::Property& p : info.properties) {
+        json item = {{"name", p.name}, {"default", SceneJson::toJson(p.value)}};
+        if (p.integer) item["wholeNumber"] = true;
+        if (!p.hint.empty()) item["hint"] = p.hint;
+        j["properties"].push_back(std::move(item));
+    }
+    if (!info.error.empty()) j["error"] = info.error;
+    if (!scripting::trusted(path)) j["note"] = "it does not run until the user has allowed the scripts of its folder, which the editor asks when they press Play";
+    j["source"] = std::string(data.begin(), data.end());
+    return j;
+}
+
+json AgentTools::writeScript(const json& args, std::string& summary) {
+    if (!writeScripts) {
+        host_.notify("An agent wants to write a script. You can allow it in the agent bar: \"Can edit and write scripts\"", true);
+        throw std::runtime_error("the user has not allowed agents to write scripts; ask them to choose \"Can edit and write scripts\" in the editor's agent bar");
+    }
+    const std::string path     = scriptPath(args.at("file").get<std::string>());
+    const auto        relative = files::toPath(path).lexically_relative(files::toPath(host_.assets().folder()));
+    if (relative.empty() || *relative.begin() == "..") throw std::runtime_error("scripts can only be written in the asset folder, " + host_.assets().folder());
+    if (!scripting::trusted(path)) throw std::runtime_error("the user has not allowed the scripts of this folder to run; the editor asks them when they press Play in a scene that has some");
+    const std::string source = args.at("source").get<std::string>();
+    if (source.size() > 1000000) throw std::runtime_error("the text is too long");
+    std::error_code ec;
+    const bool      existed = std::filesystem::exists(files::toPath(path), ec);
+    if (existed && !args.value("overwrite", false)) throw std::runtime_error("the file exists already; read it, then set overwrite to replace it");
+    std::filesystem::create_directories(files::toPath(path).parent_path(), ec);
+    std::ofstream out(files::toPath(path), std::ios::binary);
+    out << source;
+    if (!out.flush()) throw std::runtime_error("the file could not be written");
+    out.close();
+    summary = (existed ? "changed " : "wrote ") + files::fileName(path);
+
+    scripting::forget(path);
+    json result = readScript(path);
+    result.erase("source");
+    if (Runtime* runtime = host_.runtime(); runtime && runtime->scripts()) {
+        const uint64_t before = runtime->eventCount();
+        runtime->scripts()->reload();
+        runtime->flush();
+        result["reloaded"] = true;
+        result["events"]   = gameEvents(before, 20);
+    }
+    return result;
+}
+
 void AgentTools::previewAsset(const json& args, const Respond& respond) {
     const std::string name = args.at("asset").get<std::string>();
     const AssetInfo*  a    = host_.assets().find(name);
     if (!a) throw std::runtime_error("there is no asset \"" + name + "\"");
     if (a->state == AssetInfo::State::Failed) throw std::runtime_error("the asset cannot be used: " + a->error);
     if (a->state == AssetInfo::State::Pending) throw std::runtime_error("the preview is not ready yet; try again in a moment");
+    if (a->type == AssetType::Script) throw std::runtime_error("scripts have no picture; use read_script");
     if (a->preview.onlyClips()) throw std::runtime_error("the file has no mesh to look at, only animations for `clipFiles`");
     const std::vector<uint8_t> png = encodePng(host_.assets().thumbnail(*a));
     respond({{"content", json::array({{{"type", "image"}, {"data", base64(png)}, {"mimeType", "image/png"}}})}}, "looked at " + a->name);

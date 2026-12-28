@@ -161,11 +161,17 @@ void Editor::drawEvents() {
                     case T::SoundStart: text = (e.entity ? a + " plays " : "Plays ") + e.text; break;
                     case T::SoundEnd: text = e.text + " has ended"; break;
                     case T::Destroyed: text = a + " was destroyed"; break;
+                    case T::Error: text = (e.entity ? e.name + ": " : std::string()) + e.text; break;
                     default: text = e.text;
                 }
                 ImGui::TextDisabled("%7.2f", static_cast<double>(e.time));
                 ImGui::SameLine();
+                if (e.type == T::Error) ImGui::PushStyleColor(ImGuiCol_Text, ui::color::kDanger);
                 ImGui::TextUnformatted(text.c_str());
+                if (e.type == T::Error) {
+                    ImGui::PopStyleColor();
+                    ImGui::SetItemTooltip("%s", e.text.c_str());
+                }
             }
             if (atEnd) ImGui::SetScrollHereY(1.0f);
             ImGui::EndChild();

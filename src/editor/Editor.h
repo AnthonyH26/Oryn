@@ -74,6 +74,7 @@ private:
     void updateAnimation(float deltaSeconds);  // while not playing
     void drawCamera(entt::entity e);
     void drawSound(entt::entity e);
+    void drawScripts(entt::entity e);
     void drawSoundRange(const AudioSource& source, const glm::vec3& at);
     void drawMixer();  // volumes, and what is playing
     void updateSound();
@@ -111,6 +112,17 @@ private:
     void      drawAssetTile(const AssetInfo& asset, ImVec2 size);
     void      drawAssetThumbnail(const AssetInfo& asset, ImVec2 position, float size);
     void      drawTextureSlot(Surface& surface, TextureSlot slot, const char* label);
+
+    // Scripts.
+    void initScripts();
+    void updateScripts(const std::vector<std::string>& changed);  // takes over changed files, and shows errors
+    bool addScript(entt::entity entity, const std::string& path);
+    void createScript(entt::entity entity, std::string name);
+    void openScript(const std::string& path);  // in another program
+    void writeScriptHints(const std::string& folder) const;
+    std::vector<std::string> untrustedFolders() const;  // of scripts in the scene that the user has not allowed to run
+    void playOrAsk();
+    void drawTrustPrompt();
 
     // EngineHost.
     AssetDatabase& assets() override { return *assets_; }
@@ -237,8 +249,14 @@ private:
     std::unique_ptr<AssetDatabase>  assets_;
     std::unique_ptr<ThumbnailAtlas> thumbnails_;
     std::string                     assetSearch_;
-    int                             assetFilter_ = 0;  // all, models, textures, sounds
+    int                             assetFilter_ = 0;  // all, models, textures, sounds, scripts
     bool                            showAssets_  = true;
+
+    std::vector<std::string>            trustedFolders_, askTrust_;
+    std::map<std::string, files::Stamp> scriptStamps_;  // of those outside of the asset folder
+    double                              nextScriptCheck_ = 0.0;
+    uint64_t                            errorsSeen_ = 0;
+    std::string                         newScript_;
 
     // The hierarchy.
     int                          rowWithMenu_ = -1;

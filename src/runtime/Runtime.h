@@ -7,7 +7,28 @@
 #include "scene/CameraDirector.h"
 
 #include <deque>
+#include <functional>
 #include <map>
+#include <memory>
+
+// Runs the Scripts components of a game. Implemented by src/script, so that the runtime itself does not need Python.
+class ScriptRunner {
+public:
+    virtual ~ScriptRunner() = default;
+
+    virtual void start()                      = 0;
+    virtual void update(float deltaSeconds)   = 0;
+    virtual void event(const oryn::Event& e)  = 0;
+    virtual void changed(EntityId entity)     = 0;  // it was created, or its component has changed
+    virtual void reload()                     = 0;  // after files have changed; running scripts keep their values
+
+    struct Status {
+        EntityId    entity = 0;
+        std::string path;
+        std::string error, details;  // why it has stopped; "" while it runs
+    };
+    virtual std::vector<Status> status() const = 0;
+};
 
 // A running game: brings input, game code, physics and cameras together. It works on a scene and needs neither an editor
 // nor a window. Restoring the scene afterwards is up to the caller.
@@ -24,6 +45,13 @@ public:
     // Advances by an exact time in steps of 1/60 s, as if these actions were held all the time.
     void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove = {});
 
+    // How scripts are run from now on, in every game. Without this, they are ignored.
+    static void   useScripts(std::function<std::unique_ptr<ScriptRunner>(Runtime&)> make);
+    ScriptRunner* scripts() { return scripts_.get(); }  // may be null
+
+    Scene&                scene() { return scene_; }
+    void                  emit(oryn::Event event);  // delivered at the end of the frame
+    void                  flush() { deliver(); }    // or now, between frames
     oryn::Game&           game() { return game_; }
     GameAudio&            audio() { return audio_; }
     const GameAudio&      audio() const { return audio_; }
@@ -62,7 +90,6 @@ private:
 
     void advance(float deltaSeconds, const std::optional<glm::vec2>& worldMove);
     void runTimers();
-    void emit(oryn::Event event);
     void deliver();
     void animate(float deltaSeconds);
     void updateAudio(float deltaSeconds);
@@ -83,4 +110,5 @@ private:
     std::vector<oryn::Event>           pending_;
     std::deque<oryn::Event>            events_;
     uint64_t                           eventCount_ = 0;
+    std::unique_ptr<ScriptRunner>      scripts_;  // the first to go
 };

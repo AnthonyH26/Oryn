@@ -1,0 +1,263 @@
+#include "script/Scripting.h"
+
+#include "assets/Files.h"
+#include "script/ScriptHost.h"
+
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/pair.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <set>
+#include <thread>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+#endif
+
+extern "C" PyObject* PyInit_oryn();  // Bindings.cpp
+
+namespace scripting {
+namespace {
+
+using json = SceneJson::json;
+
+enum class State { Off, On, Failed };
+State       state = State::Off;
+std::string startError;
+
+std::function<bool(const std::string&)>& trust() {
+    static std::function<bool(const std::string&)> f;
+    return f;
+}
+std::unordered_map<std::string, ScriptInfo>& infos() {
+    static std::unordered_map<std::string, ScriptInfo> map;
+    return map;
+}
+
+std::filesystem::path home() {
+#ifdef _WIN32
+    std::wstring path(32768, L'\0');
+    path.resize(GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size())));
+    return std::filesystem::path(path).parent_path() / "python";
+#else
+    return std::filesystem::read_symlink("/proc/self/exe").parent_path() / "python";
+#endif
+}
+
+// ---- Stops code that takes too long: a thread asks Python to raise an error in the main thread ----
+
+using Clock = std::chrono::steady_clock;
+std::atomic<int64_t>  limitMs{3000};
+std::atomic<int64_t>  callStart{0};  // 0: nothing is running
+std::atomic<uint32_t> callNumber{0};
+
+int64_t nowMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
+
+int interrupt(void* number) {
+    if (callStart == 0 || callNumber != static_cast<uint32_t>(reinterpret_cast<uintptr_t>(number))) return 0;  // it has ended by itself
+    PyErr_Format(PyExc_TimeoutError, "the script kept the game waiting for more than %d ms", static_cast<int>(limitMs));
+    return -1;
+}
+
+void watch() {
+    int64_t next = 0;
+    for (uint32_t last = 0;;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const int64_t  start  = callStart;
+        const uint32_t number = callNumber;
+        if (start == 0 || nowMs() - start < limitMs) continue;
+        if (number == last && nowMs() < next) continue;
+        last = number;
+        next = nowMs() + 500;  // again if the script ignores it
+        Py_AddPendingCall(interrupt, reinterpret_cast<void*>(static_cast<uintptr_t>(number)));
+    }
+}
+
+ScriptHost*           host = nullptr;
+std::filesystem::path folder;
+int                   calls = 0;
+
+}  // namespace
+
+Call::Call(ScriptHost* h, const std::filesystem::path& f) : host_(host), folder_(std::move(folder)) {
+    host   = h;
+    folder = f;
+    if (calls++ == 0) {
+        ++callNumber;
+        callStart = nowMs();
+    }
+}
+Call::~Call() {
+    if (--calls == 0) callStart = 0;
+    host   = host_;
+    folder = std::move(folder_);
+}
+ScriptHost*                  currentHost() { return host; }
+const std::filesystem::path& currentFolder() { return folder; }
+
+bool start(std::string& error) {
+    if (state == State::On) return true;
+    if (state == State::Failed) {
+        error = startError;
+        return false;
+    }
+    state      = State::Failed;
+    startError = "Python is missing: the folder \"python\" beside the program is not complete";
+    auto fail  = [&](const std::string& why) {
+        error = startError = why;
+        return false;
+    };
+    const std::filesystem::path dir = home();
+    std::error_code             ec;
+    if (!std::filesystem::exists(dir / PYTHON_ZIP, ec) || !std::filesystem::exists(dir / "oryn.pyi", ec)) return fail(startError);
+
+    // Independent of any Python that the user may have installed, and of its settings.
+    if (PyImport_AppendInittab("oryn", PyInit_oryn) != 0) return fail("Python could not be started");
+    PyPreConfig before;
+    PyPreConfig_InitIsolatedConfig(&before);
+    before.utf8_mode = 1;
+    PyConfig config;
+    PyConfig_InitIsolatedConfig(&config);
+    config.site_import             = 0;
+    config.write_bytecode          = 0;
+    config.install_signal_handlers = 0;
+    config.module_search_paths_set = 1;
+    PyStatus status = Py_PreInitialize(&before);
+    auto     check  = [&](PyStatus s) { if (!PyStatus_Exception(status)) status = s; };
+    check(PyConfig_SetString(&config, &config.home, dir.wstring().c_str()));
+    check(PyConfig_SetString(&config, &config.program_name, L"oryn"));
+    check(PyWideStringList_Append(&config.module_search_paths, (dir / PYTHON_ZIP).wstring().c_str()));
+    check(PyWideStringList_Append(&config.module_search_paths, dir.wstring().c_str()));
+    if (!PyStatus_Exception(status)) check(Py_InitializeFromConfig(&config));
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status)) return fail(std::string("Python could not be started: ") + (status.err_msg ? status.err_msg : ""));
+
+    PyObject* module = PyImport_ImportModule("oryn");
+    if (!module) return fail("Python could not be started: " + std::string(nb::python_error().what()));
+    std::thread(watch).detach();
+    state = State::On;
+    return true;
+}
+
+bool available(std::string& error) { return start(error); }
+
+nb::handle helper(const char* name) {
+    static PyObject* const module = PyImport_ImportModule("oryn");
+    // The functions live as long as the module.
+    nb::object f = nb::steal(PyObject_GetAttrString(module, name));
+    if (!f.is_valid()) nb::raise_python_error();
+    return f;
+}
+
+Problem takeProblem() {
+    nb::object error = nb::steal(PyErr_GetRaisedException());
+    if (!error.is_valid()) return {"unknown error", "unknown error"};
+    try {
+        const auto [summary, details] = nb::cast<std::pair<std::string, std::string>>(helper("_problem")(error));
+        return {summary, details};
+    } catch (const std::exception& e) {
+        return {"error without a readable message", e.what()};
+    }
+}
+
+void print(const std::string& text) {
+    if (host) host->runtime().game().log(text);
+    else std::cout << text << "\n";
+}
+
+void setTimeLimit(float seconds) { limitMs = static_cast<int64_t>(seconds * 1000.0f); }
+
+void setTrust(std::function<bool(const std::string&)> trusted) { trust() = std::move(trusted); }
+bool trusted(const std::string& path) { return !trust() || trust()(files::normalized(path)); }
+
+void install() {
+    Runtime::useScripts([](Runtime& runtime) -> std::unique_ptr<ScriptRunner> { return std::make_unique<ScriptHost>(runtime); });
+}
+
+// ---- What a file contains ----
+
+const Property* ScriptInfo::find(const std::string& name) const {
+    const auto it = std::find_if(properties.begin(), properties.end(), [&](const Property& p) { return p.name == name; });
+    return it == properties.end() ? nullptr : &*it;
+}
+
+void forget(const std::string& path) { infos().erase(files::normalized(path)); }
+
+const ScriptInfo& describe(const std::string& requested) {
+    const std::string path = files::normalized(requested);
+    const auto [it, added] = infos().try_emplace(path);
+    ScriptInfo& info       = it->second;
+    if (!added) return info;
+    if (!start(info.error)) return info;
+    try {
+        const std::vector<uint8_t> data = files::read(path);
+        std::string                source(data.begin(), data.end());
+        if (source.starts_with("\xEF\xBB\xBF")) source.erase(0, 3);
+        nb::object text = nb::steal(PyUnicode_DecodeUTF8(source.data(), static_cast<Py_ssize_t>(source.size()), "strict"));
+        if (!text.is_valid()) {
+            PyErr_Clear();
+            throw std::runtime_error("the file is not UTF-8 text");
+        }
+        const Call call(nullptr, {});
+        const json j = json::parse(nb::cast<std::string>(helper("_describe")(text, path)));
+        info.className   = j.at("class");
+        info.description = j.at("description");
+        info.error       = j.at("error");
+        info.callbacks   = j.at("callbacks").get<std::vector<std::string>>();
+        for (const json& p : j.at("properties")) {
+            Property          out{.name = p.at("name")};
+            const std::string kind = p.at("kind");
+            const json&       v    = p.at("value");
+            out.hint               = p.at("hint");
+            out.integer            = kind == "int";
+            if (kind == "bool") out.value = v.get<bool>();
+            else if (kind == "int" || kind == "float") out.value = v.get<double>();
+            else if (kind == "text") out.value = v.get<std::string>();
+            else if (kind == "vector") out.value = glm::vec3(v[0], v[1], v[2]);
+            else out.value = EntityRef{};
+            info.properties.push_back(std::move(out));
+        }
+    } catch (nb::python_error& e) {
+        e.restore();
+        info.error = takeProblem().summary;
+    } catch (const std::exception& e) {
+        info.error = e.what();
+    }
+    return info;
+}
+
+std::string api() {
+    try {
+        const std::vector<uint8_t> data = files::read(files::toUtf8(home() / "oryn.pyi"));
+        std::string                text(data.begin(), data.end());
+        std::erase(text, '\r');
+        return text;
+    } catch (const std::exception& e) {
+        return std::string("# ") + e.what();
+    }
+}
+
+std::string starter(const std::string& fileName) {
+    std::string name;
+    bool        upper = true;
+    for (const char c : fileName.substr(0, fileName.rfind('.'))) {  // my_door.py -> MyDoor
+        if (!std::isalnum(static_cast<unsigned char>(c)) || static_cast<unsigned char>(c) > 127) {
+            upper = true;
+            continue;
+        }
+        name += upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+        upper = false;
+    }
+    if (name.empty() || std::isdigit(static_cast<unsigned char>(name[0]))) name = "Script" + name;
+    if (name == "Script") name = "MyScript";
+    return "from oryn import Script, Vec3, game, input\n\n\nclass " + name +
+           "(Script):\n    speed = 90.0  # degrees per second\n\n    def start(self):\n        pass\n\n"
+           "    def update(self, dt):\n        self.entity.rotate((0, 1, 0), self.speed * dt)\n";
+}
+
+}  // namespace scripting

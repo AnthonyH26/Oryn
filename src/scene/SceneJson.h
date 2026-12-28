@@ -10,6 +10,10 @@
 #include <filesystem>
 #include <string>
 
+namespace oryn {
+class Entity;
+}
+
 namespace SceneJson {
 
 using json = nlohmann::ordered_json;
@@ -26,6 +30,14 @@ void read(const json& j, const char* key, float& out, float min, float max);
 // "parent" is left to the caller. A component that the entity doesn't have yet is added with defaults; null removes it.
 // Sets `warning` if a model or texture cannot be loaded.
 void read(const json& j, EntityData& e, const std::filesystem::path& baseDir, std::string& warning);
+// Single components of live entities, by their key.
+bool has(const Scene& scene, entt::entity e, const std::string& key);
+json component(const Scene& scene, entt::entity e, const std::string& key, const std::filesystem::path& baseDir);  // null if it has none
+void setComponent(oryn::Entity entity, const std::string& key, const json& j, const std::filesystem::path& baseDir, std::string& warning);
+
+json toJson(const ScriptValue& value);  // a bool, number, text or list of 3 numbers; {"entity": id or null}
+void read(const json& j, ScriptValue& value);
+
 void read(const json& j, Environment& env);  // without the input
 void read(const json& j, AudioSettings& audio);  // adds or changes the given groups; null removes one
 

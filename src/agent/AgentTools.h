@@ -24,7 +24,8 @@ public:
     // Responds exactly once, possibly after this returns (screenshots need a rendered frame).
     void call(const std::string& name, const json& args, const Respond& respond);
 
-    bool readOnly = false;  // only looking is allowed
+    bool readOnly     = false;  // only looking is allowed
+    bool writeScripts = false;  // the user allows agents to write code, which can do whatever the user can
 
 private:
     json run(const std::string& name, const json& args, std::string& summary);
@@ -41,6 +42,9 @@ private:
     json gameEvents(uint64_t since, size_t limit) const;
     json saveScene(const json& args, std::string& summary);
     json listAssets(const json& args, std::string& summary) const;
+    json readScript(const std::string& path) const;
+    json writeScript(const json& args, std::string& summary);
+    std::string scriptPath(const std::string& name) const;  // a name in the asset folder, or a path
     void previewAsset(const json& args, const Respond& respond);
     void screenshot(const json& args, const Respond& respond);
 

@@ -1,6 +1,7 @@
 #include "scene/SceneIO.h"
 
 #include "audio/SoundLibrary.h"
+#include "game/Game.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 #include "scene/Camera.h"
@@ -105,6 +106,7 @@ template <> constexpr const char* kKey<Animator>         = "animation";
 template <> constexpr const char* kKey<BoneAttachment>   = "attachment";
 template <> constexpr const char* kKey<AudioSource>      = "sound";
 template <> constexpr const char* kKey<AudioListener>    = "listener";
+template <> constexpr const char* kKey<Scripts>          = "scripts";
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
     if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
@@ -298,6 +300,34 @@ void read(const json& j, AudioSource& c, Context& ctx) {
 
 json toJson(const AudioListener&, const std::filesystem::path&) { return json::object(); }
 void read(const json&, AudioListener&, Context&) {}
+
+json toJson(const Scripts& c, const std::filesystem::path& dir) {
+    json files = json::array();
+    for (const ScriptFile& f : c.files) {
+        json j = {{"file", f.path.empty() ? std::string() : relativePath(f.path, dir)}};
+        for (const auto& [name, value] : f.values) j["values"][name] = SceneJson::toJson(value);
+        files.push_back(std::move(j));
+    }
+    return {{"files", std::move(files)}};
+}
+
+void read(const json& j, Scripts& c, Context& ctx) {
+    const auto files = j.find("files");
+    if (files == j.end()) return;
+    if (!files->is_array() || files->size() > 100) throw std::runtime_error("\"files\" must be a list of at most 100 scripts");
+    c.files.clear();
+    for (const json& item : *files) {
+        const std::string file = item.is_string() ? item.get<std::string>() : item.at("file").get<std::string>();  // short form
+        ScriptFile        f;
+        std::error_code   ec;
+        if (!file.empty()) f.path = absolutePath(file, ctx.dir);
+        if (!file.empty() && files::extension(f.path) != ".py") throw std::runtime_error("\"" + file + "\" is not a .py file");
+        if (!file.empty() && !std::filesystem::exists(files::toPath(f.path), ec)) ctx.warning = "Script \"" + file + "\" is missing";
+        if (item.is_object() && item.contains("values")) for (const auto& [name, value] : item["values"].items()) SceneJson::read(value, f.values[name]);
+        if (std::any_of(c.files.begin(), c.files.end(), [&](const ScriptFile& other) { return other.path == f.path; })) throw std::runtime_error("\"" + file + "\" is there twice");
+        c.files.push_back(std::move(f));
+    }
+}
 
 json toJson(const BoneAttachment& c, const std::filesystem::path&) { return {{"bone", c.bone}}; }
 void read(const json& j, BoneAttachment& c, Context&) { read(j, "bone", c.bone); }
@@ -584,6 +614,67 @@ void SceneJson::read(const json& j, EntityData& e, const std::filesystem::path& 
         }
         ::read(*it, *c, ctx);
     });
+}
+
+bool SceneJson::has(const Scene& scene, entt::entity e, const std::string& key) {
+    bool found = false;
+    Components::forEach([&]<typename C>() { if (key == kKey<C>) found = scene.has<C>(e); });
+    return found;
+}
+
+json SceneJson::component(const Scene& scene, entt::entity e, const std::string& key, const std::filesystem::path& dir) {
+    json j;
+    Components::forEach([&]<typename C>() {
+        if (key != kKey<C>) return;
+        if (const C* c = scene.find<C>(e)) j = ::toJson(*c, dir);
+    });
+    return j;
+}
+
+void SceneJson::setComponent(oryn::Entity entity, const std::string& key, const json& j, const std::filesystem::path& dir, std::string& warning) {
+    Components::forEach([&]<typename C>() {
+        if (key != kKey<C>) return;
+        if (j.is_null()) return entity.remove<C>();
+        if (!j.is_object()) throw std::runtime_error("\"" + key + "\" must be an object, or null to remove it");
+        std::optional<C> c = entity.get<C>();
+        if (!c) {
+            c.emplace();
+            if constexpr (std::is_same_v<C, Surface>) {
+                const auto mesh = entity.get<MeshRenderer>();
+                *c              = defaultSurface(mesh ? &*mesh : nullptr);
+            }
+        }
+        Context ctx{dir, warning};
+        ::read(j, *c, ctx);
+        entity.set(*c);
+    });
+}
+
+json SceneJson::toJson(const ScriptValue& value) {
+    if (const bool* b = std::get_if<bool>(&value)) return *b;
+    if (const double* d = std::get_if<double>(&value)) {
+        if (*d == std::floor(*d) && std::abs(*d) < 1e15) return static_cast<int64_t>(*d);
+        return *d;
+    }
+    if (const std::string* s = std::get_if<std::string>(&value)) return *s;
+    if (const glm::vec3* v = std::get_if<glm::vec3>(&value)) return toJson(*v);
+    const EntityId id = std::get<EntityRef>(value).id;
+    return {{"entity", id ? json(id) : json()}};
+}
+
+void SceneJson::read(const json& j, ScriptValue& value) {
+    if (j.is_boolean()) value = j.get<bool>();
+    else if (j.is_number()) {
+        const double d = j.get<double>();
+        if (!std::isfinite(d)) throw std::runtime_error("number out of range");
+        value = d;
+    } else if (j.is_string()) value = j.get<std::string>();
+    else if (j.is_array()) {
+        glm::vec3 v(0.0f);
+        read(json{{"value", j}}, "value", v);
+        value = v;
+    } else if (j.is_object() && j.size() == 1 && j.contains("entity")) value = EntityRef{j["entity"].is_null() ? 0 : j["entity"].get<uint32_t>()};
+    else throw std::runtime_error("the value of a script must be true or false, a number, a text, 3 numbers or {\"entity\": id}");
 }
 
 json SceneJson::toJson(const AudioSettings& audio) {

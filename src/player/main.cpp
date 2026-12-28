@@ -8,6 +8,7 @@
 #include "runtime/Runtime.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
+#include "script/Scripting.h"
 
 #include <chrono>
 #include <exception>
@@ -21,6 +22,7 @@ int main(int argc, char** argv) {
     }
     try {
         const std::string path = MeshLibrary::toUtf8(argv[1]);  // argv is in the encoding of the system
+        scripting::install();  // whoever starts a game with this wants its scripts to run
         SceneState        state;
         Scene             scene;
         Camera            camera;

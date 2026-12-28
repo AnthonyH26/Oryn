@@ -8,7 +8,9 @@
 #include <string>
 #include <vector>
 
-enum class AssetType { Model, Texture, Sound };
+enum class AssetType { Model, Texture, Sound, Script };
+
+bool isScriptFile(const std::string& path);  // Python
 
 struct AssetInfo {
     enum class State { Pending, Ready, Failed };
@@ -23,7 +25,7 @@ struct AssetInfo {
     uint64_t     fileSize = 0;
 };
 
-// Watches a folder and its subfolders for models, textures and sounds, and makes previews of them. The work is done by a
+// Watches a folder and its subfolders for models, textures, sounds and scripts, and makes previews of them. The work is done by a
 // background thread; everything here is called on the main thread and returns immediately.
 class AssetDatabase {
 public:

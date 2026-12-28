@@ -125,7 +125,36 @@ declare_sparse(basisu https://github.com/BinomialLLC/basis_universal.git v2_1_0r
 # miniaudio - sound card and audio files; with stb_vorbis for .ogg
 declare_sparse(miniaudio https://github.com/mackron/miniaudio.git 0.11.26 "extras" SOURCE_SUBDIR _not_a_dir)
 
-FetchContent_MakeAvailable(vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio)
+# Python for the scripts of games: headers and import library from one package, what is shipped from the other. Nothing has to be installed.
+set(PYTHON_VERSION 3.14.11)
+set(PYTHON_NAME    python314)
+FetchContent_Declare(python_dev
+    URL           https://api.nuget.org/v3-flatcontainer/python/${PYTHON_VERSION}/python.${PYTHON_VERSION}.nupkg
+    URL_HASH      SHA256=8a4fa1ea5416120d30b6488ac4757cd0ccca3f132e3b7da22d696ccad30090ae
+    DOWNLOAD_NAME python_dev.zip
+    SOURCE_SUBDIR _not_a_dir)
+FetchContent_Declare(python_embed
+    URL           https://www.python.org/ftp/python/${PYTHON_VERSION}/python-${PYTHON_VERSION}-embed-amd64.zip
+    URL_HASH      SHA256=52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964
+    SOURCE_SUBDIR _not_a_dir)
+# nanobind - functions of the engine for Python
+FetchContent_Declare(nanobind
+    GIT_REPOSITORY https://github.com/wjakob/nanobind.git
+    GIT_TAG        v3.1.0
+    GIT_SHALLOW    TRUE
+    GIT_SUBMODULES ext/robin_map
+    SOURCE_SUBDIR  _not_a_dir)
+
+FetchContent_MakeAvailable(vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio python_dev python_embed nanobind)
+
+add_library(nanobind STATIC ${nanobind_SOURCE_DIR}/src/nb_combined.cpp)
+target_include_directories(nanobind SYSTEM PUBLIC ${nanobind_SOURCE_DIR}/include ${python_dev_SOURCE_DIR}/tools/include PRIVATE ${nanobind_SOURCE_DIR}/ext/robin_map/include)
+target_compile_definitions(nanobind PRIVATE NB_BUILD _CRT_SECURE_NO_WARNINGS $<$<NOT:$<CONFIG:Debug>>:NB_COMPACT_ASSERTIONS> PUBLIC Py_NO_LINK_LIB)
+target_link_directories(nanobind PUBLIC ${python_dev_SOURCE_DIR}/tools/libs)
+target_link_libraries(nanobind PUBLIC ${PYTHON_NAME})
+if(MSVC)
+    target_compile_options(nanobind PRIVATE /w /utf-8)
+endif()
 
 add_library(miniaudio STATIC src/audio/Miniaudio.c)
 target_include_directories(miniaudio SYSTEM PUBLIC ${miniaudio_SOURCE_DIR})
@@ -274,8 +303,37 @@ if(WIN32)
 endif()
 add_dependencies(graphics shaders)
 
+# Scripts in Python. The programs that run them need use_python().
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/script/Helpers.py)
+file(READ src/script/Helpers.py HELPERS HEX)
+string(REGEX REPLACE "0d0a" "0a" HELPERS "${HELPERS}")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," HELPERS "${HELPERS}")
+string(REGEX REPLACE ",$" "" HELPERS "${HELPERS}")
+file(CONFIGURE OUTPUT generated/script/Helpers.inc CONTENT "${HELPERS}" @ONLY)
+add_library(scripting STATIC
+    src/script/Scripting.cpp
+    src/script/ScriptHost.cpp
+    src/script/Bindings.cpp)
+engine_settings(scripting)
+target_include_directories(scripting PRIVATE ${CMAKE_BINARY_DIR}/generated)
+target_compile_definitions(scripting PRIVATE PYTHON_ZIP="${PYTHON_NAME}.zip")
+target_link_libraries(scripting PUBLIC runtime PRIVATE nanobind)
+
+# Puts Python beside a program: its library, and the folder python/ with everything else.
+set(PYTHON_FILES ${CMAKE_BINARY_DIR}/python)
+file(GLOB PYTHON_PARTS ${python_embed_SOURCE_DIR}/*.pyd ${python_embed_SOURCE_DIR}/*.dll ${python_embed_SOURCE_DIR}/${PYTHON_NAME}.zip ${python_embed_SOURCE_DIR}/LICENSE.txt)
+list(FILTER PYTHON_PARTS EXCLUDE REGEX "/(python3[0-9]*|vcruntime[0-9_]*)\\.dll$|/_remote_debugging\\.pyd$")
+file(COPY ${PYTHON_PARTS} DESTINATION ${PYTHON_FILES})
+function(use_python target)
+    target_link_libraries(${target} PRIVATE scripting)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${python_embed_SOURCE_DIR}/${PYTHON_NAME}.dll ${python_embed_SOURCE_DIR}/python3.dll $<TARGET_FILE_DIR:${target}>
+        COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different ${PYTHON_FILES} $<TARGET_FILE_DIR:${target}>/python
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/src/script/oryn.pyi $<TARGET_FILE_DIR:${target}>/python/oryn.pyi)
+endfunction()
+
 # The agent tools work on the running game, too.
-target_link_libraries(agent PUBLIC runtime)
+target_link_libraries(agent PUBLIC runtime PRIVATE scripting)
 
 # ---------------------------------------------------------------------------
 # The editor, and a player for scenes
@@ -295,12 +353,14 @@ add_executable(VulkanEngine
     src/editor/EditorHost.cpp
     src/editor/EditorAssets.cpp
     src/editor/EditorSound.cpp
+    src/editor/EditorScripts.cpp
     src/editor/ThumbnailAtlas.cpp
     src/plugins/PluginManager.cpp
     src/plugins/McpPlugin.cpp
     src/editor/Theme.cpp)
 engine_settings(VulkanEngine)
 target_link_libraries(VulkanEngine PRIVATE graphics agent)
+use_python(VulkanEngine)
 target_compile_definitions(VulkanEngine PRIVATE ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 if(WIN32)
     target_link_libraries(VulkanEngine PRIVATE comdlg32 ole32)  # file dialogs
@@ -309,6 +369,7 @@ endif()
 add_executable(OrynPlayer src/player/main.cpp ${GAME_SOURCES})
 engine_settings(OrynPlayer)
 target_link_libraries(OrynPlayer PRIVATE graphics)
+use_python(OrynPlayer)
 
 if(MSVC)
     set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT VulkanEngine)
@@ -327,15 +388,17 @@ add_executable(engine_tests
     tests/character_tests.cpp
     tests/animation_tests.cpp
     tests/animation_bench.cpp
-    tests/audio_tests.cpp)
+    tests/audio_tests.cpp
+    tests/script_tests.cpp)
 target_include_directories(engine_tests PRIVATE src)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(engine_tests PRIVATE runtime agent
     meshoptimizer draco::draco)  # to make compressed test files
+use_python(engine_tests)
 target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs hierarchy cameras obj io physics character game animation audio tools mcp gltf assets compression)
+foreach(suite jobs memory history ecs hierarchy cameras obj io physics character game animation audio scripts tools mcp gltf assets compression)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

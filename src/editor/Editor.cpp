@@ -100,6 +100,7 @@ Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& sc
     output_.attach(preview_);
     sceneReplaced("");
     initAssets();
+    initScripts();
     EngineHost& host = *this;  // a private base, so it has to be converted here
     plugins_         = std::make_unique<PluginManager>(host);
 }
@@ -143,6 +144,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawAssets();
     drawToolbar();
     drawUnsavedPrompt();
+    drawTrustPrompt();
     drawPerformance();
     drawInput();
     drawEvents();
@@ -593,6 +595,7 @@ void Editor::drawInspector() {
     if (componentSection<PlayerController>(e, "Player")) drawPlayer(*scene_.find<PlayerController>(e));
     if (componentSection<GameCamera>(e, "Camera")) drawCamera(e);
     if (componentSection<AudioSource>(e, "Sound")) drawSound(e);
+    if (componentSection<Scripts>(e, "Scripts")) drawScripts(e);
     if (componentSection<AudioListener>(e, "Listener")) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("The game is heard from here instead of from the camera.");
@@ -680,6 +683,7 @@ void Editor::drawAddComponent(entt::entity e) {
     item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode");
     item.operator()<GameCamera>("Camera", "Shows the game in play mode: fixed, following, or in first or third person");
     item.operator()<AudioSource>("Sound", "Plays a sound file");
+    item.operator()<Scripts>("Scripts", "Game code in Python");
     item.operator()<AudioListener>("Listener", "Where the game is heard from; otherwise that is the camera");
     if (animation::rigOf(scene_.find<MeshRenderer>(e))) item.operator()<Animator>("Animation", "Plays the clips of the model");
     const entt::entity parent = scene_.parent(e);
@@ -1369,7 +1373,7 @@ void Editor::handleShortcuts() {
 
     if (io.KeyCtrl) {
         // Each of these returns: request() and save() may show a dialog or replace the scene.
-        if (ImGui::IsKeyPressed(ImGuiKey_P, false)) return playing() ? stopPlaying() : startPlaying();
+        if (ImGui::IsKeyPressed(ImGuiKey_P, false)) return playing() ? stopPlaying() : playOrAsk();
         if (ImGui::IsKeyPressed(ImGuiKey_N, false)) return request(FileAction::New);
         if (ImGui::IsKeyPressed(ImGuiKey_O, false)) return request(FileAction::Open);
         if (playing()) return;

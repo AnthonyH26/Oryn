@@ -11,6 +11,7 @@
 #include "editor/ThumbnailAtlas.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
+#include "script/Scripting.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -45,6 +46,10 @@ std::string details(const AssetInfo& a) {
         return buffer;
     }
     if (a.preview.onlyClips()) return "Animations for models with the same bones";
+    if (a.type == AssetType::Script) {
+        const scripting::ScriptInfo& info = scripting::describe(a.path);
+        return !info.error.empty() ? info.error : info.description.empty() ? "Script" : info.description;
+    }
     if (a.type == AssetType::Texture) {
         std::snprintf(buffer, sizeof(buffer), "%d x %d pixels", a.preview.width, a.preview.height);
     } else {
@@ -99,6 +104,7 @@ std::string Editor::playerModel() const {
 // Picks up finished previews, and imports assets again that were changed by another program.
 void Editor::updateAssets() {
     const std::vector<std::string> changed = assets_->update();
+    updateScripts(changed);
     if (changed.empty()) return;
     std::string              error;
     std::vector<std::string> updated = MeshLibrary::reload(changed, error);
@@ -217,13 +223,18 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
     } else if (isSoundFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
         addSoundFile(path, &p);
+    } else if (isScriptFile(path)) {
+        const entt::entity entity = pickMesh(mouse, nullptr);
+        if (entity == entt::null) return notify("Drop scripts onto an object", true);
+        scene_.selected = entity;
+        addScript(entity, path);
     } else if (isTextureFile(path)) {
         const entt::entity entity = pickMesh(mouse, nullptr);
         if (entity == entt::null) return notify("Drop textures onto an object", true);
         scene_.selected = entity;
         applyTexture(entity, guessTextureSlot(path), path);
     } else {
-        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .tga, .bmp, .ktx2) and sounds (.wav, .ogg, .mp3, .flac) can be dropped here", true);
+        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .tga, .bmp, .ktx2), sounds (.wav, .ogg, .mp3, .flac) and scripts (.py) can be dropped here", true);
     }
 }
 
@@ -238,7 +249,7 @@ void Editor::handleDrops() {
         if (inside(at)) dropAsset(path, at);
         else if (!playing() && isModelFile(path)) addModelFile(path, nullptr);
         else if (!playing() && isSoundFile(path)) addSoundFile(path, nullptr);
-        else notify("Drop textures onto an object in the viewport", true);
+        else notify("Drop textures and scripts onto an object in the viewport", true);
     }
 
     const ImGuiPayload* payload = ImGui::GetDragDropPayload();
@@ -277,7 +288,7 @@ void Editor::drawAssets() {
 
     ImGui::SetNextItemWidth(std::min(ui::px(200), ImGui::GetContentRegionAvail().x * 0.4f));
     ImGui::InputTextWithHint("##search", "Search", &assetSearch_);
-    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds"};
+    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds", "Scripts"};
     for (int i = 0; i < IM_ARRAYSIZE(kFilters); ++i) {
         ImGui::SameLine(0.0f, i ? ui::px(4) : ui::px(10));
         const bool active = assetFilter_ == i;
@@ -306,6 +317,7 @@ void Editor::drawAssets() {
         if (assetFilter_ == 1 && a.type != AssetType::Model) continue;
         if (assetFilter_ == 2 && a.type != AssetType::Texture) continue;
         if (assetFilter_ == 3 && a.type != AssetType::Sound) continue;
+        if (assetFilter_ == 4 && a.type != AssetType::Script) continue;
         if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
         shown.push_back(&a);
     }
@@ -342,7 +354,9 @@ void Editor::drawAssets() {
 
 void Editor::drawAssetThumbnail(const AssetInfo& a, ImVec2 p, float size) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (a.preview.onlyClips()) {
+    if (a.type == AssetType::Script) {
+        ui::drawIcon(dl, ui::Icon::Script, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, scripting::describe(a.path).error.empty() ? ui::color::kTextDim : ui::color::kDanger);
+    } else if (a.preview.onlyClips()) {
         ui::drawIcon(dl, ui::Icon::Play, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, ui::color::kTextDim);
     } else if (const ThumbnailAtlas::Ref t = thumbnails_->get(a); t.texture) {
         dl->AddImageRounded(t.texture, p, ImVec2(p.x + size, p.y + size), t.uv0, t.uv1, IM_COL32_WHITE, ui::px(4));
@@ -372,9 +386,10 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
-    const bool sound = a.type == AssetType::Sound;
+    const bool sound = a.type == AssetType::Sound, script = a.type == AssetType::Script;
     if (sound && listenVoice_ && listenPath_ == a.path) ui::drawIcon(dl, ui::Icon::Sound, ImVec2(p.x + size.x - ui::px(14), p.y + ui::px(14)), ui::px(16), ui::color::kAccent);
     if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && sound) listen(a.path);
+    else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && script) openScript(a.path);
     else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !playing()) {
         if (a.type == AssetType::Model) addModelFile(a.path, nullptr);
         else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyTexture(scene_.selected, guessTextureSlot(a.path), a.path);
@@ -394,7 +409,7 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         else if (a.state == AssetInfo::State::Ready) ImGui::TextDisabled("%s", details(a).c_str());
         if (!a.preview.clips.empty()) ImGui::TextDisabled("%s", (std::to_string(a.preview.clips.size()) + (a.preview.clips.size() == 1 ? " animation: " : " animations: ") + a.preview.clips[0] + (a.preview.clips.size() > 1 ? ", ..." : "")).c_str());
         for (const std::string& note : a.preview.notes) ImGui::TextDisabled("Note: %s", note.c_str());
-        ImGui::TextDisabled("%s", sound ? "Double-click to listen, or drag into the scene" : a.preview.onlyClips() ? "Drag onto a model, or double-click to use them for the selected one" : a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
+        ImGui::TextDisabled("%s", sound ? "Double-click to listen, or drag into the scene" : script ? "Drag onto an object, or double-click to edit" : a.preview.onlyClips() ? "Drag onto a model, or double-click to use them for the selected one" : a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
         ImGui::EndTooltip();
     }
     if (ImGui::BeginPopupContextItem("##assetMenu")) {
@@ -403,6 +418,9 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
             if (ImGui::MenuItem(listenVoice_ && listenPath_ == a.path ? "Stop" : "Listen")) listen(a.path);
             if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addSoundFile(a.path, nullptr);
             if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) useSound(scene_.selected, a.path);
+        } else if (script) {
+            if (ImGui::MenuItem("Edit")) openScript(a.path);
+            if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) addScript(scene_.selected, a.path);
         } else if (a.type == AssetType::Model) {
             if (!a.preview.onlyClips() && ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
             if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) addClipFile(scene_.selected, a.path);

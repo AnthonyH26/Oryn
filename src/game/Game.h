@@ -1,6 +1,6 @@
 #pragma once
 
-// What a game can do. This is the interface for game code in C++, and later for scripts. It shows nothing of the renderer,
+// What a game can do. This is the interface for game code in C++; scripts in Python use it through src/script/. It shows nothing of the renderer,
 // of the entity registry or of the physics engine, so that these can change. All of it is for the main thread.
 //
 //     // game/my_game.cpp
@@ -59,8 +59,8 @@ public:
     // Stays where it is in the world. False if it would end up beneath itself.
     bool setParent(const Entity& parent);  // Entity() for none
 
-    // MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource
-    // or AudioListener. set() adds or replaces it.
+    // MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource,
+    // AudioListener or Scripts. set() adds or replaces it.
     template <typename C> std::optional<C> get() const;
     template <typename C> void             set(const C& component);
     template <typename C> void             remove();
@@ -100,7 +100,7 @@ private:
 };
 
 struct Event {
-    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, Log, Count };
+    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, Log, Error, Count };
 
     Type        type = Type::Log;
     float       time = 0.0f;  // seconds since the start of the game
@@ -109,7 +109,7 @@ struct Event {
     std::string name, otherName;  // of both, which may be gone by now
     glm::vec3   point{0.0f}, normal{0.0f};  // of a collision: where, and the direction from `entity` to `other`
     float       speed = 0.0f;               // of a collision, in m/s
-    std::string text;                       // of a log message; name of an animation event; file name of a sound
+    std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound
 };
 const char* eventTypeName(Event::Type type);
 

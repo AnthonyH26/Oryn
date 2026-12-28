@@ -221,7 +221,7 @@ void Editor::drawPlayControls() {
     ImGui::SetCursorPos(ImVec2(x, y));
     if (ui::iconButton("##play", ui::Icon::Play, nullptr, size, playing() && !paused_)) {
         if (playing()) paused_ = false;
-        else startPlaying();
+        else playOrAsk();
     }
     ImGui::SetItemTooltip(playing() ? "Resume" : "Play (Ctrl+P)");
     ImGui::BeginDisabled(!playing());

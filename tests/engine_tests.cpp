@@ -725,6 +725,8 @@ void testCharacter();   // character_tests.cpp
 void benchCharacters();
 void testAudio();  // audio_tests.cpp
 void benchAudio();
+void testScripts();  // script_tests.cpp
+void benchScripts();
 
 int main(int argc, char** argv) {
     const std::string only = argc > 1 ? argv[1] : "";
@@ -752,6 +754,8 @@ int main(int argc, char** argv) {
         if (only == "bench") benchAnimation();
         if (only.empty() || only == "audio") testAudio();
         if (only == "benchAudio") benchAudio();
+        if (only.empty() || only == "scripts") testScripts();
+        if (only == "benchScripts") benchScripts();
         if (only.empty() || only == "tools") testTools();
         if (only.empty() || only == "mcp") testMcp();
         if (only.empty() || only == "gltf") testGltf();

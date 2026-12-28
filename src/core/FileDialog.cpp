@@ -6,6 +6,7 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 
 #include <algorithm>
@@ -16,6 +17,7 @@ namespace {
 const wchar_t kSceneFilter[] = L"Scenes (*.scene)\0*.scene\0All files\0*.*\0";
 const wchar_t kModelFilter[] = L"Models (*.glb, *.gltf, *.obj)\0*.glb;*.gltf;*.obj\0";
 const wchar_t kSoundFilter[] = L"Sounds (*.wav, *.ogg, *.mp3, *.flac)\0*.wav;*.ogg;*.mp3;*.flac\0";
+const wchar_t kScriptFilter[] = L"Scripts (*.py)\0*.py\0";
 const wchar_t kTextureFilter[] = L"Images (*.png, *.jpg, *.tga, *.bmp, *.ktx2)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.ktx2\0";
 
 std::wstring widen(const std::string& s) {
@@ -49,11 +51,28 @@ std::string run(GLFWwindow* owner, const wchar_t* filter, const std::string& ini
 }  // namespace
 
 std::string FileDialog::open(GLFWwindow* owner, Type type) {
-    return run(owner, type == Type::Scene ? kSceneFilter : type == Type::Model ? kModelFilter : type == Type::Sound ? kSoundFilter : kTextureFilter, "", false);
+    return run(owner, type == Type::Scene ? kSceneFilter : type == Type::Model ? kModelFilter : type == Type::Sound ? kSoundFilter : type == Type::Script ? kScriptFilter : kTextureFilter, "", false);
 }
 
 std::string FileDialog::saveScene(GLFWwindow* owner, const std::string& currentPath) {
     return run(owner, kSceneFilter, currentPath.empty() ? "Untitled.scene" : currentPath, true);
+}
+
+bool FileDialog::openTextEditor(GLFWwindow* owner, const std::string& path) {
+    std::wstring file = widen(path);
+    std::replace(file.begin(), file.end(), L'/', L'\\');
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask  = SEE_MASK_FLAG_NO_UI;
+    info.hwnd   = glfwGetWin32Window(owner);
+    info.lpVerb = L"edit";  // "open" would run a script
+    info.lpFile = file.c_str();
+    info.nShow  = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&info)) return true;
+    info.fMask  = SEE_MASK_FLAG_NO_UI | SEE_MASK_CLASSNAME;  // with what opens text files
+    info.lpVerb = L"open";
+    info.lpClass = L".txt";
+    return ShellExecuteExW(&info);
 }
 
 std::string FileDialog::pickFolder(GLFWwindow* owner, const std::string& current) {
@@ -85,4 +104,5 @@ std::string FileDialog::pickFolder(GLFWwindow* owner, const std::string& current
 std::string FileDialog::open(GLFWwindow*, Type) { return {}; }
 std::string FileDialog::saveScene(GLFWwindow*, const std::string&) { return {}; }
 std::string FileDialog::pickFolder(GLFWwindow*, const std::string&) { return {}; }
+bool        FileDialog::openTextEditor(GLFWwindow*, const std::string&) { return false; }
 #endif

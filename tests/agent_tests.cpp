@@ -11,6 +11,7 @@
 #include "runtime/Runtime.h"
 #include "scene/History.h"
 #include "scene/SceneIO.h"
+#include "script/Scripting.h"
 
 #include "check.h"
 
@@ -433,7 +434,76 @@ static void testSoundTools() {
     CHECK(host.theScene.environment.audio.volume == 1.0f);
 }
 
+void testScriptTools() {
+    const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "script_tools";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    scripting::install();
+    FakeHost host;
+    host.assetFolder = files::normalized(dir.string());
+    AgentTools  tools(host);
+    Caller      call{tools};
+    const char* code = "from oryn import Script, Entity\nclass Lift(Script):\n    \"\"\"Goes up.\"\"\"\n    speed = 1.0  # m/s\n    count = 2\n    goal: Entity | None = None\n"
+                       "    def update(self, dt):\n        self.entity.position += (0, self.speed * dt, 0)\n";
+    call("get_script_api");
+    CHECK(!call.failed && call.text.find("class Script") != std::string::npos);
+
+    // Only with permission, only in the asset folder, only where scripts may run, and nothing is replaced by accident.
+    call("write_script", {{"file", "scripts/lift.py"}, {"source", code}});
+    CHECK(call.failed && !std::filesystem::exists(dir / "scripts"));
+    tools.writeScripts = true;
+    for (const char* bad : {"../lift.py", "scripts/../../lift.py", "lift.txt", "C:/lift.py"}) {
+        call("write_script", {{"file", bad}, {"source", code}});
+        CHECK(call.failed && !std::filesystem::exists(dir.parent_path() / "lift.py"));
+    }
+    scripting::setTrust([](const std::string&) { return false; });
+    call("write_script", {{"file", "scripts/lift.py"}, {"source", code}});
+    CHECK(call.failed);
+    scripting::setTrust({});
+    json r = call("write_script", {{"file", "scripts/lift.py"}, {"source", code}});
+    CHECK(!call.failed && r["class"] == "Lift" && r["properties"].size() == 3 && r["properties"][0]["hint"] == "m/s" && r["properties"][1]["wholeNumber"] == true && !r.contains("source"));
+    call("write_script", {{"file", "scripts/lift.py"}, {"source", code}});
+    CHECK(call.failed && call.text.find("overwrite") != std::string::npos);
+    tools.readOnly = true;
+    call("write_script", {{"file", "scripts/other.py"}, {"source", code}});
+    CHECK(call.failed);
+    CHECK(call("read_script", {{"file", "scripts/lift.py"}})["source"] == code && !call.failed);
+    tools.readOnly = false;
+
+    for (int i = 0; i < 200 && call("list_assets", {{"type", "script"}})["assets"].empty(); ++i) {
+        host.assets().update();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    r = call("list_assets", {{"type", "script"}});
+    CHECK(!call.failed && r["assets"].size() == 1 && r["assets"][0]["class"] == "Lift" && r["assets"][0]["description"] == "Goes up.");
+
+    // On entities: values are checked, entities are given by name.
+    const std::string path  = files::normalized((dir / "scripts" / "lift.py").string());
+    auto              files = [&](const json& values) { return json{{"files", {{{"file", path}, {"values", values}}}}}; };
+    call("create_entities", {{"entities", {{{"name", "Goal"}}, {{"name", "Lift"}, {"position", {0, 0, 0}}, {"scripts", files({{"speed", 2}, {"goal", {{"entity", "Goal"}}}})}}}}});
+    Scene& scene = host.theScene;
+    CHECK(!call.failed && scene.entities().size() == 2);
+    auto lift = [&] { return scene.entities()[1]; };  // a refused change restores the scene, with new handles
+    CHECK(std::get<EntityRef>(scene.find<Scripts>(lift())->files[0].values.at("goal")).id == scene.id(scene.entities()[0]));
+    for (const json& bad : {json{{"sped", 1}}, json{{"speed", "fast"}}, json{{"goal", {{"entity", "Nobody"}}}}}) {
+        call("update_entities", {{"updates", {{{"entity", "Lift"}, {"scripts", files(bad)}}}}});
+        CHECK(call.failed && scene.find<Scripts>(lift())->files[0].values.size() == 2);
+    }
+
+    // Changes and errors in the running game.
+    call("step_simulation", {{"seconds", 0.5}});
+    CHECK(!call.failed && std::abs(scene.world(lift()).position.y - 1.0f) < 0.05f && call.text.find("stoppedScripts") == std::string::npos);
+    r = call("write_script", {{"file", "scripts/lift.py"}, {"source", "from oryn import Script\nclass Lift(Script):\n    def update(self, dt):\n        self.fly()\n"}, {"overwrite", true}});
+    CHECK(!call.failed && r["reloaded"] == true);
+    r = call("step_simulation", {{"seconds", 0.5}});
+    CHECK(r["stoppedScripts"].size() == 1 && r["stoppedScripts"][0]["entity"] == "Lift" && r["events"]["list"].dump().find("lift.py, line 4, in update: AttributeError") != std::string::npos);
+    r = call("write_script", {{"file", "scripts/lift.py"}, {"source", "class Lift(\n"}, {"overwrite", true}});
+    CHECK(!call.failed && r["error"].get<std::string>().find("line") == 0 && r["events"]["list"].dump().find("SyntaxError") != std::string::npos);
+    call("control_play", {{"action", "stop"}});
+}
+
 void testTools() {
+    testScriptTools();
     testSoundTools();
     testAssetTools();
     testHierarchyTools();

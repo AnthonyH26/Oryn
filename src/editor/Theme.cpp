@@ -309,6 +309,13 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 col) {
             dl->PathArcTo(P(0, 0), 0.85f * r, -0.8f, 0.8f, 16);
             dl->PathStroke(col, 0, w);
             break;
+        case Icon::Script:  // </>
+            line(-0.4f, -0.5f, -0.9f, 0.0f);
+            line(-0.9f, 0.0f, -0.4f, 0.5f);
+            line(0.4f, -0.5f, 0.9f, 0.0f);
+            line(0.9f, 0.0f, 0.4f, 0.5f);
+            line(0.15f, -0.7f, -0.15f, 0.7f);
+            break;
         case Icon::Agent:  // robot head
             rect(-0.78f, -0.4f, 0.78f, 0.8f);
             line(0, -0.4f, 0, -0.75f);

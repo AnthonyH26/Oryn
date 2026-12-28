@@ -13,9 +13,11 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 // Every entity has a name and a transform, which is relative to its parent if it has one; see WorldTransform.
@@ -325,6 +327,28 @@ struct AudioListener {
     bool operator==(const AudioListener&) const = default;
 };
 
+// ---- Scripts ---------------------------------------------------------------------------------------------------------
+
+struct EntityRef {
+    uint32_t id = 0;  // EntityId; 0 = none
+
+    bool operator==(const EntityRef&) const = default;
+};
+using ScriptValue = std::variant<bool, double, std::string, glm::vec3, EntityRef>;
+
+struct ScriptFile {
+    std::string                        path;    // absolute, UTF-8
+    std::map<std::string, ScriptValue> values;  // of its properties, where they differ from what the file says
+
+    bool operator==(const ScriptFile&) const = default;
+};
+// Game code in Python that belongs to the entity; see src/script/Scripting.h.
+struct Scripts {
+    std::vector<ScriptFile> files;  // each one at most once
+
+    bool operator==(const Scripts&) const = default;
+};
+
 template <typename... C>
 struct ComponentList {
     using Optionals = std::tuple<std::optional<C>...>;
@@ -335,7 +359,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, Scripts>;
 
 // Identifies an entity for as long as the program runs: survives undo, redo and play mode, and is never reused.
 using EntityId = uint32_t;
@@ -358,6 +382,9 @@ struct EntityData {
 template <typename F>
 void forEachReference(EntityData& e, F&& f) {
     if (auto& camera = e.get<GameCamera>(); camera && camera->target) f(camera->target);
+    if (auto& scripts = e.get<Scripts>()) {
+        for (ScriptFile& file : scripts->files) for (auto& [name, value] : file.values) if (auto* ref = std::get_if<EntityRef>(&value); ref && ref->id) f(ref->id);
+    }
     if (auto& animator = e.get<Animator>()) for (AnimationIk& ik : animator->ik) if (ik.target) f(ik.target);
 }
 
