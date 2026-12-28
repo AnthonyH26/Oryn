@@ -1,0 +1,5 @@
+{
+  "name": "Oryn Demo",
+  "startScene": "scenes/character.scene",
+  "assets": "assets"
+}

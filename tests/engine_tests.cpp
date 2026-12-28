@@ -36,6 +36,8 @@ void testMcp();
 void testGltf();
 void testAssets();
 void testCompression();
+void testProject();
+void benchLoading();
 
 std::filesystem::path tempDir(const char* name) {
     const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / name;
@@ -761,6 +763,8 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "gltf") testGltf();
         if (only.empty() || only == "assets") testAssets();
         if (only.empty() || only == "compression") testCompression();
+        if (only.empty() || only == "project") testProject();
+        if (only == "benchLoading") benchLoading();
     } catch (const std::exception& e) {
         std::cerr << "Exception: " << e.what() << "\n";
         return 1;

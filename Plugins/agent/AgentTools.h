@@ -1,0 +1,74 @@
+#pragma once
+
+#include <entt/entity/fwd.hpp>
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+class EngineHost;
+
+// The engine's functions as MCP tools. Main thread only.
+class AgentTools {
+public:
+    using json = nlohmann::ordered_json;
+    // Receives an MCP tool result ({"content": [...], "isError": bool}) and a one-line summary for the activity log.
+    using Respond = std::function<void(const json& result, const std::string& summary)>;
+
+    explicit AgentTools(EngineHost& host) : host_(host) {}
+
+    static json        definitions();   // for tools/list
+    static const char* instructions();  // for initialize
+
+    // Responds exactly once, possibly after this returns (screenshots need a rendered frame, finished games take a while).
+    void call(const std::string& name, const json& args, const Respond& respond);
+    void update();  // regularly, for the answers that come later
+
+    bool readOnly     = false;  // only looking is allowed
+    bool writeScripts = false;  // the user allows agents to write code, which can do whatever the user can
+
+private:
+    json run(const std::string& name, const json& args, std::string& summary);
+    json getScene(const json& args = json::object()) const;
+    json createEntities(const json& args, std::string& summary);
+    json updateEntities(const json& args, std::string& summary);
+    json deleteEntities(const json& args, std::string& summary);
+    json setCamera(const json& args, std::string& summary);
+    json stepSimulation(const json& args, std::string& summary);
+    json raycast(const json& args, std::string& summary) const;
+    json setInput(const json& args, std::string& summary);
+    json changeGame(const json& args, std::string& summary);
+    json audio(size_t limit) const;  // what the running game sounds like
+    json gameEvents(uint64_t since, size_t limit) const;
+    json saveScene(const json& args, std::string& summary);
+    json listAssets(const json& args, std::string& summary) const;
+    json readScript(const std::string& path) const;
+    json writeScript(const json& args, std::string& summary);
+    std::string scriptPath(const std::string& name) const;  // a name in the asset folder, or a path
+    void previewAsset(const json& args, const Respond& respond);
+    void screenshot(const json& args, const Respond& respond);
+    json project() const;
+    json setProject(const json& args, std::string& summary);
+    void buildGame(const json& args, const Respond& respond);
+
+    json state() const;
+    // Adds an entity made as described; throws if something is wrong with it.
+    entt::entity makeEntity(const json& description, const std::filesystem::path& dir);
+    // Handles "parent", "before" and "space" of an entity's properties, and removes what is then done.
+    void place(entt::entity e, json& item, bool created) const;
+    json resolveTarget(json item) const;  // the target of a camera from name to id
+    entt::entity findEntity(const json& ref) const;
+    void requireEditable() const;
+    void requireNoUnsavedChanges(const json& args) const;
+
+    EngineHost& host_;
+    struct Waiting {
+        uint64_t                              build;
+        std::chrono::steady_clock::time_point until;
+        Respond                               respond;
+    };
+    std::vector<Waiting> waiting_;  // for a finished game
+};

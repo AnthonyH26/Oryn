@@ -1,0 +1,58 @@
+#pragma once
+
+#include "game/Input.h"
+
+#include <optional>
+#include <string>
+#include <vector>
+
+// A game: the file <name>.oryn, which is what one opens, and beside it assets/ and scenes/. Finished games contain one, too.
+// All paths in it are relative to the folder and use forward slashes, so that the folder can be moved.
+struct Project {
+    static constexpr const char* kExtension = ".oryn";
+    static constexpr const char* kFinished  = "game.oryn";  // in finished games, whatever their name is
+    static constexpr const char* kScenes    = "scenes";
+
+    std::string folder;  // absolute; "" = no project
+    std::string file;    // name of the project file in it
+    std::string name;    // of the finished program and its window. The file keeps its name when this changes
+    std::string startScene;
+    std::string assets = "assets";  // folder that the asset browser shows
+
+    struct Window {
+        int  width = 1280, height = 720;  // at 100 % display scaling
+        bool fullscreen = false;
+
+        bool operator==(const Window&) const = default;
+    } window;
+
+    std::vector<std::string>                include;   // files and folders for the finished game that nothing refers to
+    std::vector<std::string>                leaveOut;  // scenes that are not for the finished game
+    std::optional<std::vector<InputAction>> input;     // of all scenes that have none of their own
+
+    bool operator==(const Project&) const = default;
+    explicit operator bool() const { return !folder.empty(); }
+
+    std::string              path(const std::string& relative) const;  // absolute
+    std::string              filePath() const { return folder.empty() ? "" : path(file); }
+    std::string              relative(const std::string& path) const;  // "" if it is not inside of the folder
+    std::vector<std::string> scenes() const;                           // all .scene files in scenes/, and the start scene
+
+    void use() const;  // makes its input mapping the default; Project{}.use() goes back to that of the engine
+};
+
+// Both throw std::exception with a readable message. `path` is the .oryn file.
+Project loadProject(const std::string& path);
+void    saveProject(const Project& project);
+
+// The project file that a scene belongs to: in its folder or one above it. "" if there is none. Among several in the same
+// folder, the one with the name of the folder comes first, then by the alphabet.
+std::string findProject(const std::string& path);
+
+// Makes the folder `parent`/`name` with `name`.oryn and no scenes. Throws if there is something in it already.
+Project createProject(const std::string& parent, const std::string& name);
+
+// "" if it can be used as the name of a project, and so of a file; otherwise why not.
+std::string projectNameProblem(const std::string& name);
+// "" if the settings make sense; otherwise what is wrong.
+std::string projectProblem(const Project& project);

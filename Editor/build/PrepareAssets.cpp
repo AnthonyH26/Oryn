@@ -1,0 +1,141 @@
+#include "build/PrepareAssets.h"
+
+#include "assets/Lods.h"
+#include "assets/ModelImporter.h"
+#include "assets/Prepared.h"
+#include "core/Jobs.h"
+
+#include <bc7enc.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+
+namespace prepare {
+namespace {
+
+// Colours are averaged as light, like the GPU does it when it makes the smaller sizes of a texture itself.
+const std::array<float, 256>& toLinear() {
+    static const std::array<float, 256> table = [] {
+        std::array<float, 256> t{};
+        for (size_t i = 0; i < t.size(); ++i) {
+            const float c = static_cast<float>(i) / 255.0f;
+            t[i]          = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        return t;
+    }();
+    return table;
+}
+
+uint8_t fromLinear(float l) {
+    static const std::array<uint8_t, 4096> table = [] {
+        std::array<uint8_t, 4096> t{};
+        for (size_t i = 0; i < t.size(); ++i) {
+            const float v = static_cast<float>(i) / 4095.0f;
+            t[i]          = static_cast<uint8_t>(std::lround((v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f) * 255.0f));
+        }
+        return t;
+    }();
+    // The table is too coarse for the darkest ones.
+    if (l < 0.02f) return static_cast<uint8_t>(std::lround((l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f) * 255.0f));
+    return table[static_cast<size_t>(std::clamp(l, 0.0f, 1.0f) * 4095.0f + 0.5f)];
+}
+
+Image half(const Image& in, bool srgb) {
+    const auto& linear = toLinear();
+    Image       out{std::max(in.width / 2, 1), std::max(in.height / 2, 1), {}, {}};
+    out.rgba.resize(size_t(out.width) * size_t(out.height) * 4);
+    jobs::parallelFor(static_cast<size_t>(out.height), 32, [&](size_t begin, size_t end) {
+        for (size_t row = begin; row < end; ++row) {
+            const int y  = static_cast<int>(row);
+            const int y0 = static_cast<int>(int64_t(y) * in.height / out.height), y1 = std::max(y0 + 1, static_cast<int>(int64_t(y + 1) * in.height / out.height));
+            for (int x = 0; x < out.width; ++x) {
+                const int x0 = static_cast<int>(int64_t(x) * in.width / out.width), x1 = std::max(x0 + 1, static_cast<int>(int64_t(x + 1) * in.width / out.width));
+                float     sum[4] = {};
+                for (int sy = y0; sy < y1; ++sy) for (int sx = x0; sx < x1; ++sx) {
+                    const uint8_t* p = &in.rgba[(size_t(sy) * size_t(in.width) + size_t(sx)) * 4];
+                    for (int c = 0; c < 4; ++c) sum[c] += srgb && c < 3 ? linear[p[c]] : static_cast<float>(p[c]);
+                }
+                const float n = static_cast<float>((y1 - y0) * (x1 - x0));
+                uint8_t*    q = &out.rgba[(size_t(y) * size_t(out.width) + size_t(x)) * 4];
+                for (int c = 0; c < 4; ++c) q[c] = srgb && c < 3 ? fromLinear(sum[c] / n) : static_cast<uint8_t>(sum[c] / n + 0.5f);
+            }
+        }
+    });
+    return out;
+}
+
+void encode(const Image& image, bool srgb, uint8_t* out) {
+    static std::once_flag once;
+    std::call_once(once, bc7enc_compress_block_init);
+    bc7enc_compress_block_params params;
+    bc7enc_compress_block_params_init(&params);
+    if (!srgb) bc7enc_compress_block_params_init_linear_weights(&params);  // normals and the like: all channels matter
+    const int columns = (image.width + 3) / 4, rows = (image.height + 3) / 4;
+    jobs::parallelFor(static_cast<size_t>(rows), 4, [&](size_t begin, size_t end) {
+        uint8_t block[64];
+        for (size_t row = begin; row < end; ++row) for (int column = 0; column < columns; ++column) {
+            for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {  // the edge continues beyond the picture
+                const int      sx = std::min(column * 4 + x, image.width - 1), sy = std::min(static_cast<int>(row) * 4 + y, image.height - 1);
+                const uint8_t* p  = &image.rgba[(size_t(sy) * size_t(image.width) + size_t(sx)) * 4];
+                std::copy(p, p + 4, block + (y * 4 + x) * 4);
+            }
+            bc7enc_compress_block(out + (row * size_t(columns) + size_t(column)) * 16, block, &params);
+        }
+    });
+}
+
+}  // namespace
+
+void compress(Image& image, bool srgb) {
+    if (image.rgba.size() != size_t(image.width) * size_t(image.height) * 4 || image.rgba.empty()) throw std::runtime_error("the image is empty");
+    std::vector<uint8_t> blocks(Image::blockBytes(image.width, image.height));
+    size_t               at = 0;
+    Image                level;
+    for (const Image* now = &image;;) {
+        encode(*now, srgb, blocks.data() + at);
+        at += size_t((now->width + 3) / 4) * size_t((now->height + 3) / 4) * 16;
+        if (now->width == 1 && now->height == 1) break;
+        level = half(*now, srgb);
+        now   = &level;
+    }
+    image.blocks = std::move(blocks);
+    image.rgba   = {};
+}
+
+std::vector<uint8_t> texture(const std::string& path, bool srgb) {
+    Image image = loadImage(path);
+    if (image.blocks.empty()) compress(image, srgb);
+    return prepared::write(image);
+}
+
+Model model(const std::string& path, bool mesh, bool clips) {
+    std::optional<ImportedModel> m, c;
+    std::string                  error;
+    if (mesh) {
+        try {
+            m = importModel(path);
+            if (!m->prepared) buildLods(m->data);
+            for (ImportedTexture& t : m->textures) if (t.image.blocks.empty()) compress(t.image, t.srgb);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+    }
+    if (clips) {
+        try {
+            c = importClips(path);
+        } catch (const std::exception& e) {
+            if (error.empty()) error = e.what();
+        }
+    }
+    if (!m && !c) throw std::runtime_error(error);
+    Model result;
+    result.data = prepared::write(m ? &*m : nullptr, c ? &*c : nullptr);
+    for (const files::Stamp& s : (m ? *m : *c).sources) result.sources.push_back(s.path);
+    return result;
+}
+
+}  // namespace prepare

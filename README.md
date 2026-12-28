@@ -6,7 +6,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer, Basis Universal, miniaudio, nanobind, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
+meshoptimizer, Basis Universal, miniaudio, nanobind, bc7enc, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
 Python does not have to be installed; what scripts need is copied beside the programs (16 MB in `python/`, and two DLLs).
 
 ```powershell
@@ -37,13 +37,14 @@ Debug builds enable the validation layer automatically.
 | Ctrl+D / Del / Esc | Duplicate / Delete (both with children) / Deselect |
 
 The Inspector edits the name, the transform and the components of the selected entity; *Add component* adds more, and
-the bin beside a component removes it. Panels are dockable; the layout is saved to `editor_layout_v2.ini`.
+the bin beside a component removes it. Panels are dockable; the layout and all other settings of the editor are kept in `%LOCALAPPDATA%\Oryn Editor`.
 
 ## Features
 
 - **Entity component system**: a scene is an [EnTT](https://github.com/skypjack/entt) registry. Every entity has a name and
   a transform, and any combination of *Mesh*, *Material*, *Light*, *Physics*, *Player*, *Camera*, *Sound* and *Scripts*; see [below](#entities-and-components).
 - **Hierarchy**: entities can have a parent, whose movement, rotation and scale they follow; see [below](#parents-and-children).
+- **Projects**: a folder with everything that belongs to a game, from which *Build Game* makes a program of its own; see [below](#projects-and-finished-games).
 - **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
   `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 to 4) still open;
   saving writes version 5, which older builds of the engine cannot read.
@@ -52,10 +53,11 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 - **Player**: any entity with a *Player* component is moved with WASD, jumps with Space, sprints with Shift, crouches with C and walks slowly with Alt, or with a
   gamepad. It climbs stairs and slopes; see [below](#players). Without a camera in the scene, the view orbits it.
   A new player is a human character that turns to where it goes. `scenes\character.scene` shows it, with stairs, a ramp and a low passage.
-- **Input mapping**: *View > Input Mapping* sets which keys, mouse buttons and gamepad controls trigger which actions. It is saved in the scene.
+- **Input mapping**: *View > Input Mapping* sets which keys, mouse buttons and gamepad controls trigger which actions. It is saved in the scene, or for
+  the whole project with *Use for all scenes of the project*.
 - **Triggers**: a *Physics* component of type *Trigger* is an area that reports what enters and leaves it. *View > Game Events* lists that and
   all collisions while playing.
-- **Player program**: `OrynPlayer.exe my.scene` plays a scene without the editor. Esc frees the mouse, a click catches it again.
+- **Player program**: `OrynPlayer.exe my.scene` or `OrynPlayer.exe "My Game.oryn"` plays without the editor, straight from the files that you edit. Esc frees the mouse, a click catches it again.
 - **Cameras**: *Fixed*, *Follow*, *First person* or *Third person*. Add one with *Camera* in the Hierarchy, and *Look through* it in the
   Inspector. In first and third person, click into the game to look around with the mouse; Esc frees it. See [below](#cameras-and-cutscenes).
 - **Lighting**: every new scene has a *Sun*, a directional light that can be moved, changed and deleted like anything else (also under
@@ -75,9 +77,36 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
   transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, KTX2 with Basis Universal).
   Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up.
-- **Assets panel**: finds all models, textures, sounds and scripts in the asset folder (`assets/`, change it with *Folder...*) and its
+- **Assets panel**: finds all models, textures, sounds and scripts in the asset folder (`assets/`, or that of the project; change it with *Folder...*) and its
   subfolders, with thumbnails. Changes on disk show up within seconds, also in the scene. Thumbnails and details are
-  cached in `editor_cache/`, which can be deleted at any time; models themselves are read again at each start.
+  cached in `%LOCALAPPDATA%\Oryn Editor\editor_cache`, which can be deleted at any time; models themselves are read again at each start.
+
+## Projects and finished games
+
+A project is one file, such as `My Game.oryn`, like a `.sln` in Visual Studio or a `.uproject` in Unreal. It has the settings (name, first scene, window,
+input mapping); `assets/` and `scenes/` are beside it and are loaded along with it. *File > New Project* makes them, with a first scene to play at once.
+
+Open it with *File > Open Project*, by dragging it into the editor, with `VulkanEngine.exe "My Game.oryn"`, or by double-clicking it in Windows, once
+*File > Open .oryn Files by Double-Click* is ticked. The editor opens the last project when it starts, and remembers the recent projects and the scenes of each. This repository is
+a project, too: `Oryn Demo.oryn`. Without a project, everything works on single scenes as before.
+
+*File > Build Game* shows the settings and makes the **finished game**, in `build/<name>` of the project. The folder can be copied to another
+computer with Windows and a graphics card for Vulkan 1.3; nothing has to be installed, and neither the editor nor the server for agents is in it.
+
+- **What is in it**: all scenes in `scenes/` (those that you untick stay out), and the models, textures, sounds and scripts that they use. Files that scripts name,
+  such as `game.play_sound("../sounds/chime.wav")`, are found, too. If a script puts a name together, add the folder under *Also in the game*.
+- **Prepared assets**: models are stored the way the engine needs them, with their levels of detail, and textures as BC7 with all smaller sizes, which take a quarter
+  of the GPU memory. The mannequin loads in 3 ms instead of 35, a picture of 2048 x 2048 in 6 ms instead of 83 (`engine_tests benchLoading`). Results are kept
+  in the same cache, so the next build only does what has changed.
+- **Size**: about 14 MB, or 30 MB with scripts because of Python, plus the assets.
+- **From scene to scene**: `game.load_scene("Level 2")` in scripts, `Game::loadScene` in C++. `game.quit()` ends the game. In the editor, stopping
+  brings back the scene that you were editing.
+- **Licences** of the libraries are in `licences.txt`. Texts such as `mannequin_license.txt` beside an asset come along with it. The scripts are in the game as readable files.
+- **Errors** of a finished game are written to `%LOCALAPPDATA%\<name>\errors.txt`.
+- **Safe to repeat**: a build only replaces files that an earlier one has made, and refuses folders with other things in them.
+
+A project file never switches on plugins, such as the server for agents: that stays a choice of the person at the computer. Files outside of the project folder can be
+used, but a build points them out, because they get lost when the folder is moved.
 
 ## Performance
 
@@ -90,7 +119,7 @@ the bin beside a component removes it. Panels are dockable; the layout is saved 
   difference is below one pixel.
 - **Lights** are sorted into 16 x 9 x 24 cells of the view, so a pixel only computes those that reach it. A shadow map is drawn again only if
   something in it has changed.
-- **All CPU cores** (`src/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews
+- **All CPU cores** (`Runtime/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews
   (half of them) and physics. Use `jobs::parallelFor` for new work on many items.
 - **Memory**: undo steps share all entities that did not change. Opening another scene frees the models and textures that it does not use.
   Only 256 thumbnails are kept in RAM. GPU memory that is still allocated when the engine closes is reported as a leak.
@@ -121,7 +150,7 @@ Scene files and the agent tools use the same JSON: `{"name": "Lantern", "positio
 Systems (renderer, physics, picking) read the registry through EnTT views. Entities are created and destroyed only through
 `Scene`, which also keeps their order. Undo, play mode and files work on `EntityData`, a plain copy of an entity. `entt::entity`
 handles change when a scene is restored; the `id` that agents see does not, and is never reused while the program runs.
-The steps for adding a component are at the top of `src/scene/Components.h`.
+The steps for adding a component are at the top of `Runtime/scene/Components.h`.
 
 ## Parents and children
 
@@ -161,7 +190,7 @@ playing; *View > Animation* shows the rest. To try it out, there are `assets/cha
   which the hips go down if a leg is too short. Hands and feet need
   two bones above them. Models are expected to look along +Z, as glTF asks for.
 - **Bones**: a child with a *Bone* component follows that bone, such as a sword a hand. Triggers can do so, too; solid bodies stay behind.
-- **How it works**: `src/animation` works out all poses on all cores. The vertex shader applies them, so characters with the same model are
+- **How it works**: `Runtime/animation` works out all poses on all cores. The vertex shader applies them, so characters with the same model are
   drawn together, and distant ones only cost as much as their simpler mesh. Up to 4 bones for each vertex.
   Clips are shared by all characters. `engine_tests bench` measures the speed.
 
@@ -183,7 +212,7 @@ a file plays it. `scenes/character.scene` has music, footsteps and crates that k
   events `SoundStart` and `SoundEnd`.
 - **Agents** cannot hear, but `get_audio` and `step_simulation` tell them what is playing, how loud it is for the listener, and the measured loudness
   of the whole. `preview_asset` shows a file's loudness from start to end.
-- **How it works**: `src/audio` mixes on the thread of the sound card. Sounds of up to 10 seconds are decoded when they are loaded; longer ones stay
+- **How it works**: `Runtime/audio` mixes on the thread of the sound card. Sounds of up to 10 seconds are decoded when they are loaded; longer ones stay
   compressed in memory and are decoded while they play. The 64 loudest are mixed, and time goes on for the others. The sound card is only used while
   there is something to hear. Without one, and in `step_simulation`, the sounds are mixed all the same, so tests can measure them.
   `engine_tests benchAudio` measures the speed.
@@ -211,7 +240,7 @@ class Spinner(Script):
 ```
 
 - **Make one** with *Add component > Scripts > New script...*. It opens in the program that you edit such files with. The file `oryn.pyi` that is
-  put beside it describes [everything that scripts can use](src/script/oryn.pyi), for completion and checks in code editors.
+  put beside it describes [everything that scripts can use](Runtime/script/oryn.pyi), for completion and checks in code editors.
 - **Values** at the top of the class that are numbers, texts, true/false, `Vec3` or entities can be set for each object in the Inspector. The comment
   behind one is its tooltip. Names that start with `_` or are all capitals are left out. The editor reads them without running the file.
 - **Functions** that are called if they exist: `start`, `update`, `on_collision`, `on_collision_end`, `on_trigger_enter`, `on_trigger_exit`,
@@ -219,8 +248,8 @@ class Spinner(Script):
 - **Changes** take effect when the file is saved, also while playing: running scripts get the new functions and keep their values.
 - **Errors** stop only the script that made them. They are shown with file and line in the status bar, in the Inspector and in *View > Game Events*,
   where `print` writes to as well. A script that keeps the game waiting for 3 seconds is stopped, unless it is stuck inside of a library, such as in `time.sleep`.
-- **Safety**: scripts can do anything that you can. Those in the engine's own `assets/` run at once. For any other folder, the editor asks when you
-  press Play, and remembers it in `editor_trust.json` for everything beneath that folder. `OrynPlayer` does not ask.
+- **Safety**: scripts can do anything that you can. Those in the engine's own `assets/` and in projects that you have made with *New Project* run at once. For any other project or folder, the editor asks when you
+  press Play, and remembers it for everything beneath that folder. `OrynPlayer` does not ask.
 - **Agents** can use scripts that are there. To let them write some, choose *Can edit and write scripts* in the ribbon; they can only do so in an
   asset folder that you have allowed.
 - **Speed**: 1,000 scripts take about 0.1 ms per frame if they do nothing, and 0.7 to 1.2 ms if each turns, moves or changes a light
@@ -231,8 +260,8 @@ class Spinner(Script):
 
 ## Game code in C++
 
-What needs the most speed can be written in C++ against [`src/game/Game.h`](src/game/Game.h), which scripts are based on, too. It has an example at the top. Put your `.cpp` files into a folder `game/`
-beside `src/`: they become part of the editor's play mode and of `OrynPlayer`. The API offers entities, components, input actions, timers,
+What needs the most speed can be written in C++ against [`Runtime/game/Game.h`](Runtime/game/Game.h), which scripts are based on, too. It has an example at the top. Put your `.cpp` files into a folder `game/`
+beside `Runtime/`: they become part of the editor's play mode and of `OrynPlayer`. The API offers entities, components, input actions, timers,
 events, forces, ray casts, sounds and cameras, and shows nothing of Vulkan, EnTT or Jolt.
 
 - **Libraries**: `runtime` (scene, physics, input, game API) needs no window or GPU; `graphics` (window, renderer) shows it. The editor, the player
@@ -243,7 +272,7 @@ events, forces, ray casts, sounds and cameras, and shows nothing of Vulkan, EnTT
 
 ## Players
 
-Players are not pushed around as rigid bodies. A controller (`src/physics/Character.*`, on top of Jolt's `CharacterVirtual`) looks at what is in
+Players are not pushed around as rigid bodies. A controller (`Runtime/physics/Character.*`, on top of Jolt's `CharacterVirtual`) looks at what is in
 their way and moves them, 60 times per second. All of it can be set in the Inspector, by agents and with `Entity::set`, and takes effect at once.
 
 - **Ground**: walks up steps of up to *Steps* and slopes of up to *Slopes*, and slides down steeper ones. It stays on the ground when going down, and
@@ -274,12 +303,12 @@ the time to glide to it from the previous camera (0 = cut). When one has run out
 | Shot 2 | Fixed | 3 | 4 | 2 |
 
 This opens on *Shot 1*, moves over to *Shot 2*, and glides into the eyes of the player after 7 seconds. The list at the top of the
-viewport switches cameras by hand while playing. The player can already move during a cutscene. The logic is in `src/scene/CameraDirector.*`.
+viewport switches cameras by hand while playing. The player can already move during a cutscene. The logic is in `Runtime/scene/CameraDirector.*`.
 
 ## Plugins and AI agents
 
 The engine is meant to be used by people and AI agents alike. The **plugin ribbon** below the menu bar holds optional
-parts of the editor, each with a switch (*Plugins > Show Ribbon* hides it). Settings are kept in `editor_plugins.json`.
+parts of the editor, each with a switch (*Plugins > Show Ribbon* hides it).
 
 **AI Agent** is an [MCP](https://modelcontextprotocol.io) server built into the editor. It is off until you turn it on.
 Agents then work in the same live scene as you: every change they make is visible at once and is one undo step.
@@ -296,17 +325,18 @@ Agents then work in the same live scene as you: every change they make is visibl
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
 | `set_asset_folder` | Choose where to look for assets |
+| `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
 | `undo`, `redo`, `new_scene`, `open_scene`, `save_scene` | History and files |
 
 The server accepts connections only from this computer and refuses requests made by web pages. It has no password, so any
 program you run can use it while it is on. Agents cannot discard unsaved changes or replace another file without saying so
-explicitly. **When adding an engine feature, add it to `src/agent/AgentTools.cpp` too.**
+explicitly. **When adding an engine feature, add it to `Plugins/agent/AgentTools.cpp` too.**
 
-To add a plugin, derive from `Plugin` (`src/plugins/Plugin.h`) and register it in `PluginManager`'s constructor.
+To add a plugin, derive from `Plugin` (`Plugins/plugins/Plugin.h`) and register it in `PluginManager`'s constructor.
 
 ## Tests
 
-Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, sound, scripts, the agent tools and the MCP server:
+Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, sound, scripts, projects and finished games, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -315,33 +345,40 @@ ctest --test-dir build -C Debug -j4
 
 ## Layout
 
+`Runtime/` is what a finished game consists of, `Editor/` what is needed to make one, and `Plugins/` the optional parts of the editor.
+
 | Path | Purpose |
 |---|---|
-| `src/core/Window.*` | GLFW window, resize/minimize handling |
-| `src/core/Jobs.*` | One thread per core for work that can be split up |
-| `src/render/VulkanContext.*` | Instance, validation, surface, GPU selection, device/queue, MSAA level |
-| `src/render/GpuMemory.cpp` | Buffers and images in GPU memory, leak report |
-| `src/render/GpuScene.*` | All meshes and textures on the GPU, following the libraries below |
-| `src/render/Swapchain.*` | Swapchain, MSAA colour + depth targets, recreation on resize |
-| `src/render/Mesh.*` | Procedural primitives and grid |
-| `src/assets/` | glTF / OBJ / image import, decompression, levels of detail, previews and their cache, `AssetDatabase` (watches the asset folder) |
-| `src/render/MeshLibrary.*`, `TextureLibrary.*` | Models and textures in use, loaded once each, freed when no longer needed |
-| `src/render/GpuTextures.*` | Texture upload, mipmaps |
-| `src/render/Renderer.*` | Pipelines, instances, lights and shadow maps of each frame, indirect draws, UI, statistics |
-| `src/scene/Components.*` | The components, and `EntityData`, an entity as a plain value |
-| `src/scene/Scene.*`, `Camera.*` | Registry, entity order, environment, orbit camera, picking rays |
-| `src/scene/CameraDirector.*` | Which camera shows the game, and how it moves |
-| `src/scene/SceneIO.*`, `Snapshot.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
-| `src/audio/` | Sounds in use, the mixer, the sound card, and `GameAudio`, which plays the sounds of a game |
-| `src/script/` | Python: starting it, the module `oryn`, running the scripts of a game |
-| `src/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
-| `src/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |
-| `src/editor/EditorSession.cpp` | Scene file handling, play mode |
-| `src/editor/EditorAssets.cpp`, `ThumbnailAtlas.*` | Assets panel, drag and drop, texture slots |
-| `src/editor/EditorSound.cpp` | Sound component, listening to files, Sound Mixer |
-| `src/editor/EditorScripts.cpp` | Scripts component, making and reloading scripts, asking which may run |
-| `src/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
-| `src/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
-| `src/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |
+| `Runtime/project/Project.*` | Project folders and their settings |
+| `Runtime/player/main.cpp` | `OrynPlayer`, which finished games are a copy of |
+| `Runtime/assets/Prepared.*` | Models and textures as they are in finished games |
+| `Editor/build/` | Preparing assets, and putting finished games together |
+| `Editor/editor/EditorProject.cpp` | Project menu and window, recent files, *Build Game* |
+| `Runtime/core/Window.*` | GLFW window, resize/minimize handling |
+| `Runtime/core/Jobs.*` | One thread per core for work that can be split up |
+| `Runtime/render/VulkanContext.*` | Instance, validation, surface, GPU selection, device/queue, MSAA level |
+| `Runtime/render/GpuMemory.cpp` | Buffers and images in GPU memory, leak report |
+| `Runtime/render/GpuScene.*` | All meshes and textures on the GPU, following the libraries below |
+| `Runtime/render/Swapchain.*` | Swapchain, MSAA colour + depth targets, recreation on resize |
+| `Runtime/render/Mesh.*` | Procedural primitives and grid |
+| `Runtime/assets/` | glTF / OBJ / image import, decompression, levels of detail, previews and their cache, `AssetDatabase` (watches the asset folder) |
+| `Runtime/render/MeshLibrary.*`, `TextureLibrary.*` | Models and textures in use, loaded once each, freed when no longer needed |
+| `Runtime/render/GpuTextures.*` | Texture upload, mipmaps |
+| `Runtime/render/Renderer.*` | Pipelines, instances, lights and shadow maps of each frame, indirect draws, UI, statistics |
+| `Runtime/scene/Components.*` | The components, and `EntityData`, an entity as a plain value |
+| `Runtime/scene/Scene.*`, `Camera.*` | Registry, entity order, environment, orbit camera, picking rays |
+| `Runtime/scene/CameraDirector.*` | Which camera shows the game, and how it moves |
+| `Runtime/scene/SceneIO.*`, `Snapshot.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
+| `Runtime/audio/` | Sounds in use, the mixer, the sound card, and `GameAudio`, which plays the sounds of a game |
+| `Runtime/script/` | Python: starting it, the module `oryn`, running the scripts of a game |
+| `Runtime/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
+| `Editor/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |
+| `Editor/editor/EditorSession.cpp` | Scene file handling, play mode |
+| `Editor/editor/EditorAssets.cpp`, `ThumbnailAtlas.*` | Assets panel, drag and drop, texture slots |
+| `Editor/editor/EditorSound.cpp` | Sound component, listening to files, Sound Mixer |
+| `Editor/editor/EditorScripts.cpp` | Scripts component, making and reloading scripts, asking which may run |
+| `Editor/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
+| `Plugins/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
+| `Plugins/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |
 | `shaders/cull.comp`, `lights.comp` | Which objects are visible, which lights reach which cell |
 | `shaders/mesh.vert/.frag` | Lit / rainbow-gradient / unlit shading, normal maps |

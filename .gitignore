@@ -16,6 +16,6 @@ CLAUDE.local.md
 editor_assets.json
 editor_trust.json
 
-# Copies for code editors; the original is src/script/oryn.pyi
+# Copies for code editors; the original is Runtime/script/oryn.pyi
 /assets/**/oryn.pyi
 editor_cache/

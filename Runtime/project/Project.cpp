@@ -1,0 +1,156 @@
+#include "project/Project.h"
+
+#include "assets/Files.h"
+#include "scene/SceneJson.h"
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <stdexcept>
+
+namespace {
+
+using json = SceneJson::json;
+namespace fs = std::filesystem;
+
+constexpr int kVersion = 1;
+
+std::string generic(const fs::path& path) {
+    const std::u8string s = path.generic_u8string();
+    return std::string(s.begin(), s.end());
+}
+
+// "assets/../assets/x" -> "assets/x". Throws if it leads out of the project.
+std::string inside(const std::string& path) {
+    const fs::path p = files::toPath(path).lexically_normal();
+    if (p.empty() || p.is_absolute() || p.has_root_name() || p.has_root_directory() || *p.begin() == "..") throw std::runtime_error("\"" + path + "\" is not a path inside of the project folder");
+    std::string s = generic(p);
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
+
+}  // namespace
+
+std::string Project::path(const std::string& relative) const { return files::normalized(files::toUtf8(files::toPath(folder) / files::toPath(relative))); }
+
+std::string Project::relative(const std::string& path) const {
+    if (folder.empty()) return "";
+    const fs::path r = files::toPath(files::normalized(path)).lexically_relative(files::toPath(folder));
+    return r.empty() || *r.begin() == ".." || r.is_absolute() ? "" : generic(r);
+}
+
+std::vector<std::string> Project::scenes() const {
+    std::vector<std::string> list;
+    std::error_code          ec;
+    for (fs::recursive_directory_iterator it(files::toPath(path(kScenes)), fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == ".scene" && it->is_regular_file(ec)) list.push_back(relative(files::toUtf8(it->path())));
+    }
+    if (!startScene.empty() && std::find(list.begin(), list.end(), startScene) == list.end() && fs::exists(files::toPath(path(startScene)), ec)) list.push_back(startScene);
+    std::sort(list.begin(), list.end());
+    return list;
+}
+
+void Project::use() const { InputMap::setDefaults(input ? *input : InputMap::builtIn()); }
+
+std::string projectNameProblem(const std::string& name) {
+    if (name.empty()) return "the project needs a name";
+    if (name.size() > 60) return "the name is too long";
+    if (name.find_first_of("<>:\"/\\|?*") != std::string::npos || std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32; })) return "the name cannot have any of < > : \" / \\ | ? *";
+    if (name.front() == ' ' || name.back() == ' ' || name.front() == '.' || name.back() == '.') return "the name cannot begin or end with a space or a full stop";
+    std::string base = name.substr(0, name.find('.'));
+    std::transform(base.begin(), base.end(), base.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    const bool numbered = base.size() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && std::isdigit(static_cast<unsigned char>(base[3]));
+    if (numbered || base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") return "Windows does not allow files with this name";
+    return "";
+}
+
+std::string projectProblem(const Project& p) {
+    if (std::string problem = projectNameProblem(p.name); !problem.empty()) return problem;
+    if (p.window.width < 320 || p.window.height < 200 || p.window.width > 16384 || p.window.height > 16384) return "the window must be between 320 x 200 and 16384 x 16384";
+    if (p.file.find_first_of("/\\:") != std::string::npos || files::extension(p.file) != Project::kExtension) return "a project is a file that ends with .oryn";
+    try {
+        inside(p.assets);
+        if (!p.startScene.empty() && files::extension(inside(p.startScene)) != ".scene") return "the start scene must be a .scene file";
+        for (const auto* list : {&p.include, &p.leaveOut}) for (const std::string& f : *list) inside(f);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return "";
+}
+
+Project loadProject(const std::string& requested) {
+    const fs::path file = files::toPath(files::normalized(requested));
+    if (files::extension(requested) != Project::kExtension) throw std::runtime_error("a project is a file that ends with .oryn, not " + files::fileName(requested));
+    std::ifstream in(file, std::ios::binary);
+    if (!in) throw std::runtime_error("there is no project file " + files::toUtf8(file));
+    const json j = json::parse(in);
+    if (!j.is_object() || !j.contains("name")) throw std::runtime_error("this is not a project file");
+    if (j.value("version", 1) > kVersion) throw std::runtime_error("the project was made by a newer version");
+
+    Project p;
+    p.folder     = files::normalized(files::toUtf8(file.parent_path()));
+    p.file       = files::toUtf8(file.filename());
+    p.name       = j.at("name").get<std::string>();
+    p.startScene = j.value("startScene", "");
+    p.assets     = inside(j.value("assets", p.assets));
+    if (!p.startScene.empty()) p.startScene = inside(p.startScene);
+    if (const auto w = j.find("window"); w != j.end()) p.window = {w->value("width", p.window.width), w->value("height", p.window.height), w->value("fullscreen", false)};
+    for (const auto& [key, list] : {std::pair{"include", &p.include}, {"leaveOut", &p.leaveOut}}) {
+        if (const auto it = j.find(key); it != j.end()) for (const json& f : *it) list->push_back(inside(f.get<std::string>()));
+    }
+    if (const auto it = j.find("input"); it != j.end()) {
+        InputMap map;
+        SceneJson::read(*it, map);
+        p.input = std::move(map.actions);
+    }
+    if (const std::string problem = projectProblem(p); !problem.empty()) throw std::runtime_error(problem);
+    return p;
+}
+
+void saveProject(const Project& p) {
+    if (const std::string problem = projectProblem(p); !problem.empty()) throw std::runtime_error(problem);
+    json j = {{"version", kVersion}, {"name", p.name}, {"startScene", p.startScene}, {"assets", p.assets},
+              {"window", {{"width", p.window.width}, {"height", p.window.height}, {"fullscreen", p.window.fullscreen}}}};
+    if (!p.include.empty()) j["include"] = p.include;
+    if (!p.leaveOut.empty()) j["leaveOut"] = p.leaveOut;
+    if (p.input) {
+        InputMap map;
+        map.actions = *p.input;
+        j["input"]  = SceneJson::toJson(map);
+    }
+    files::write(p.filePath(), j.dump(2) + "\n");
+}
+
+std::string findProject(const std::string& path) {
+    std::error_code ec;
+    fs::path        dir = files::toPath(files::normalized(path));
+    if (!fs::is_directory(dir, ec)) dir = dir.parent_path();
+    for (;; dir = dir.parent_path()) {
+        std::vector<fs::path> found;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (files::extension(files::toUtf8(it->path())) == Project::kExtension && it->is_regular_file(ec)) found.push_back(it->path());
+        }
+        std::sort(found.begin(), found.end());
+        const auto same = std::find_if(found.begin(), found.end(), [&](const fs::path& f) { return f.stem() == dir.filename(); });
+        if (!found.empty()) return files::toUtf8(same != found.end() ? *same : found.front());
+        if (!dir.has_relative_path()) return "";
+    }
+}
+
+Project createProject(const std::string& parent, const std::string& name) {
+    if (const std::string problem = projectNameProblem(name); !problem.empty()) throw std::runtime_error(problem);
+    std::error_code ec;
+    if (!fs::is_directory(files::toPath(files::normalized(parent)), ec)) throw std::runtime_error("the folder does not exist: " + files::normalized(parent));
+    Project p;
+    p.name   = name;
+    p.file   = name + Project::kExtension;
+    p.folder = files::normalized(files::toUtf8(files::toPath(parent) / files::toPath(name)));
+    const fs::path folder = files::toPath(p.folder);
+    if (fs::exists(folder, ec) && !(fs::is_directory(folder, ec) && fs::is_empty(folder, ec))) throw std::runtime_error("there is something in the folder already: " + p.folder);
+    fs::create_directories(folder / p.assets / "scripts", ec);
+    if (!ec) fs::create_directories(folder / Project::kScenes, ec);
+    if (ec) throw std::runtime_error("the folder could not be made: " + p.folder);
+    files::write(p.path(".gitignore"), "# Finished games, and copies for code editors\n/build/\noryn.pyi\n");
+    saveProject(p);
+    return p;
+}

@@ -1,0 +1,1594 @@
+#include "editor/Editor.h"
+
+#include "animation/Animation.h"
+#include "core/Window.h"
+#include "editor/Theme.h"
+#include "editor/ThumbnailAtlas.h"
+#include "plugins/PluginManager.h"
+#include "render/Mesh.h"
+#include "core/Jobs.h"
+#include "core/ProcessMemory.h"
+#include "render/MeshLibrary.h"
+#include "render/Renderer.h"
+#include "render/VulkanContext.h"
+#include "scene/Camera.h"
+#include "scene/Scene.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>  // DockBuilder API
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+#include <imgui_stdlib.h>
+#include <ImGuizmo.h>
+
+#include <glm/gtc/type_ptr.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <iostream>
+#include <limits>
+#include <string>
+
+namespace {
+
+void checkVk(VkResult r) {
+    if (r != VK_SUCCESS) std::cerr << "[ImGui Vulkan] VkResult " << r << "\n";
+}
+
+// Möller–Trumbore ray/triangle intersection. Returns distance along the ray or -1.
+constexpr float kLightIconRadius = 13.0f;
+
+float intersectTriangle(const glm::vec3& o, const glm::vec3& d, const glm::vec3& v0, const glm::vec3& v1,
+                        const glm::vec3& v2) {
+    const glm::vec3 e1 = v1 - v0, e2 = v2 - v0;
+    const glm::vec3 p   = glm::cross(d, e2);
+    const float     det = glm::dot(e1, p);
+    if (std::abs(det) < 1e-9f) return -1.0f;
+    const float     inv = 1.0f / det;
+    const glm::vec3 s   = o - v0;
+    const float     u   = glm::dot(s, p) * inv;
+    if (u < 0.0f || u > 1.0f) return -1.0f;
+    const glm::vec3 q = glm::cross(s, e1);
+    const float     v = glm::dot(d, q) * inv;
+    if (v < 0.0f || u + v > 1.0f) return -1.0f;
+    const float t = glm::dot(e2, q) * inv;
+    return t > 0.0f ? t : -1.0f;
+}
+
+}  // namespace
+
+Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& scene, Camera& camera)
+    : ctx_(ctx), window_(window), renderer_(renderer), scene_(scene), camera_(camera), devices_(window) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    static const std::string layout = files::toUtf8(files::settingsFile("editor_layout_v2.ini"));  // v2: DPI-aware panel sizes
+    io.IniFilename = layout.c_str();
+    ui::applyTheme(window_.contentScale());
+
+    ImGui_ImplGlfw_InitForVulkan(window_.handle(), true);
+
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pi.maxSets       = 32;
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes    = &poolSize;
+    VK_CHECK(vkCreateDescriptorPool(ctx_.device, &pi, nullptr, &imguiPool_));
+
+    colorFormat_ = renderer_.colorFormat();
+
+    ImGui_ImplVulkan_InitInfo info{};
+    info.Instance            = ctx_.instance;
+    info.PhysicalDevice      = ctx_.physicalDevice;
+    info.Device              = ctx_.device;
+    info.QueueFamily         = ctx_.queueFamily;
+    info.Queue               = ctx_.queue;
+    info.DescriptorPool      = imguiPool_;
+    info.MinImageCount       = 2;
+    info.ImageCount          = std::max(renderer_.imageCount(), 2u);
+    info.MSAASamples         = renderer_.sampleCount();
+    info.UseDynamicRendering = true;
+    info.PipelineRenderingCreateInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    info.PipelineRenderingCreateInfo.colorAttachmentCount    = 1;
+    info.PipelineRenderingCreateInfo.pColorAttachmentFormats = &colorFormat_;
+    info.PipelineRenderingCreateInfo.depthAttachmentFormat   = renderer_.depthFormat();
+    info.CheckVkResultFn     = checkVk;
+    if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("Failed to initialize ImGui Vulkan backend");
+
+    output_.attach(preview_);
+    sceneReplaced("");
+    initAssets();
+    initScripts();
+    initProjects();
+    EngineHost& host = *this;  // a private base, so it has to be converted here
+    plugins_         = std::make_unique<PluginManager>(host);
+}
+
+Editor::~Editor() {
+    plugins_.reset();  // stops background threads first
+    buildJob_.reset();
+    output_.detach(preview_);
+    assets_.reset();
+    vkDeviceWaitIdle(ctx_.device);
+    thumbnails_.reset();
+    ImGui_ImplVulkan_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+    vkDestroyDescriptorPool(ctx_.device, imguiPool_, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Frame
+// ---------------------------------------------------------------------------
+
+ImDrawData* Editor::frame(float deltaSeconds) {
+    ImGui_ImplVulkan_NewFrame();
+    ImGui_ImplGlfw_NewFrame();
+    ImGui::NewFrame();
+    ImGuizmo::BeginFrame();  // creates the gizmo's background window first, so panels draw over it
+
+    updatePerformance(deltaSeconds);
+    updateAssets();
+    updateBuild();
+    plugins_->update();  // before anything holds on to scene objects
+    updatePlay(deltaSeconds);
+    updateSound();
+    updateAnimation(deltaSeconds);
+    updateView();
+    drawMenuBar();
+    plugins_->drawRibbon();
+    drawStatusBar(deltaSeconds);  // before the dockspace, which fills the remaining area
+    setupDockspace();
+    drawHierarchy();
+    drawEnvironment();
+    drawInspector();
+    drawAssets();
+    drawToolbar();
+    drawUnsavedPrompt();
+    drawTrustPrompt();
+    drawNewProject();
+    drawProject();
+    drawPerformance();
+    drawInput();
+    drawEvents();
+    drawAnimationWindow();
+    drawMixer();
+    if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
+
+    handleShortcuts();
+    drawViewportOverlay();
+    drawGizmo();            // before picking so ImGuizmo::IsOver() is current
+    handleViewportInput();
+    handleDrops();
+    thumbnails_->endFrame(*assets_);
+
+    // Anything that changed becomes an undo step as soon as the edit is finished.
+    if (!playing() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing()) history_.commit(scene_);
+    updateTitle();
+
+    ImGui::Render();
+    return ImGui::GetDrawData();
+}
+
+void Editor::setupDockspace() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGuiID dockId = ImGui::DockSpaceOverViewport(0, vp, ImGuiDockNodeFlags_PassthruCentralNode);
+
+    // Default layout the first time (skipped if editor_layout.ini already has one).
+    if (!layoutInit_) {
+        layoutInit_ = true;
+        ImGuiDockNode* node = ImGui::DockBuilderGetNode(dockId);
+        if (node && !node->IsSplitNode()) {
+            ImGui::DockBuilderRemoveNode(dockId);
+            ImGui::DockBuilderAddNode(dockId, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace) |
+                                                  ImGuiDockNodeFlags_PassthruCentralNode);
+            ImGui::DockBuilderSetNodeSize(dockId, vp->WorkSize);
+            ImGuiID center = dockId;
+            const float leftW  = std::min(ui::px(270), vp->WorkSize.x * 0.28f);
+            const float rightW = std::min(ui::px(340), vp->WorkSize.x * 0.34f);
+            ImGuiID left   = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, leftW / vp->WorkSize.x, nullptr, &center);
+            ImGuiID right  = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, rightW / (vp->WorkSize.x - leftW), nullptr, &center);
+            ImGui::DockBuilderDockWindow("Hierarchy", left);
+            ImGui::DockBuilderDockWindow("Inspector", right);
+            ImGui::DockBuilderDockWindow("Environment", right);
+            ImGui::DockBuilderFinish(dockId);
+        }
+    }
+
+    // Put the asset browser below the viewport, also in layouts saved before it existed.
+    static bool assetsDocked = ImGui::FindWindowSettingsByID(ImHashStr("Assets")) != nullptr;
+    if (!assetsDocked) {
+        if (ImGuiDockNode* node = ImGui::DockBuilderGetCentralNode(dockId); node && node->Size.y > 0.0f) {
+            assetsDocked       = true;
+            const float height = std::min(ui::px(210), node->Size.y * 0.35f);
+            ImGui::DockBuilderDockWindow("Assets", ImGui::DockBuilderSplitNode(node->ID, ImGuiDir_Down, height / node->Size.y, nullptr, nullptr));
+            ImGui::DockBuilderFinish(dockId);
+        }
+    }
+
+    if (ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dockId)) {
+        viewportPos_  = {central->Pos.x, central->Pos.y};
+        viewportSize_ = {central->Size.x, central->Size.y};
+    } else {
+        viewportPos_  = {vp->WorkPos.x, vp->WorkPos.y};
+        viewportSize_ = {vp->WorkSize.x, vp->WorkSize.y};
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Panels
+// ---------------------------------------------------------------------------
+
+void Editor::drawMenuBar() {
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui::px(9), ui::px(7)));  // taller bar
+    const bool open = ImGui::BeginMainMenuBar();
+    ImGui::PopStyleVar();
+    if (!open) return;
+
+    if (ImGui::BeginMenu("File")) {
+        drawProjectMenu();
+        ImGui::Separator();
+        if (ImGui::MenuItem("New Scene", "Ctrl+N")) request(FileAction::New);
+        if (ImGui::MenuItem("Open Scene...", "Ctrl+O")) request(FileAction::Open);
+        drawRecentScenes();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Save", "Ctrl+S", false, !playing())) save(false);
+        if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, !playing())) save(true);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Import Model...", nullptr, false, !playing())) importModel();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Exit", "Alt+F4")) glfwSetWindowShouldClose(window_.handle(), GLFW_TRUE);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !playing() && history_.canUndo())) history_.undo(scene_);
+        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !playing() && history_.canRedo())) history_.redo(scene_);
+        ImGui::Separator();
+        const bool hasSel = !playing() && scene_.selected != entt::null;
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, hasSel)) scene_.duplicate(scene_.selected);
+        if (ImGui::MenuItem("Delete", "Del", false, hasSel)) scene_.remove(scene_.selected);
+        if (ImGui::MenuItem("Deselect", "Esc", false, hasSel)) scene_.selected = entt::null;
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Add", !playing())) {
+        for (int i = 0; i < kPrimitiveCount; ++i) {
+            auto type = static_cast<PrimitiveType>(i);
+            if (ImGui::MenuItem(primitiveName(type))) addPrimitive(type);
+        }
+        ImGui::Separator();
+        if (ImGui::BeginMenu("Light")) {
+            drawAddLightMenu();
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Camera")) {
+            drawAddCameraMenu();
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Player")) addPlayer();
+        if (ImGui::MenuItem("Sound")) addSoundFile("", nullptr);
+        if (ImGui::MenuItem("Empty")) scene_.addEmpty({camera_.target.x, 0.5f, camera_.target.z});
+        ImGui::SetItemTooltip("An entity without components; add them in the Inspector");
+        if (ImGui::MenuItem("Import Model...")) importModel();
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+        ImGui::MenuItem("Assets", nullptr, &showAssets_);
+        ImGui::MenuItem("Project", nullptr, &showProject_, static_cast<bool>(project_));
+        ImGui::MenuItem("Performance", nullptr, &showPerformance_);
+        ImGui::MenuItem("Animation", nullptr, &showAnimation_);
+        ImGui::SetItemTooltip("States, transitions, layers and more of the selected object");
+        ImGui::MenuItem("Game Events", nullptr, &showEvents_);
+        ImGui::SetItemTooltip("Collisions, triggers and messages of the running game");
+        ImGui::MenuItem("Input Mapping", nullptr, &showInput_);
+        ImGui::SetItemTooltip("Which keys and buttons do what in the game");
+        ImGui::MenuItem("Sound Mixer", nullptr, &showMixer_);
+        ImGui::SetItemTooltip("Volumes of music, effects and more, and what is playing");
+        ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
+        ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Focus Selected", "F", false, scene_.selected != entt::null)) focusSelected();
+        if (ImGui::MenuItem("Reset Camera")) camera_.reset();
+        ImGui::Separator();
+        ImGui::MenuItem("ImGui Demo", nullptr, &showDemo_);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Plugins")) {
+        plugins_->drawMenu();
+        ImGui::EndMenu();
+    }
+    drawPlayControls();
+    ImGui::EndMainMenuBar();
+}
+
+void Editor::drawHierarchy() {
+    ImGui::Begin("Hierarchy");
+
+    ui::sectionHeader("Add");
+    ImGui::BeginDisabled(playing());
+    const float gap   = ui::px(6);
+    const float tileW = std::floor((ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
+    for (int i = 0; i < kPrimitiveCount; ++i) {
+        auto type = static_cast<PrimitiveType>(i);
+        if (i % 3 != 0) ImGui::SameLine();
+        if (ui::iconTile(ui::primitiveIcon(type), primitiveName(type), ImVec2(tileW, ui::px(56)))) addPrimitive(type);
+    }
+    if (ui::iconTile(ui::Icon::Light, "Light", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addLight");
+    ImGui::SameLine();
+    if (ui::iconTile(ui::Icon::Camera, "Camera", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addCamera");
+    ImGui::SameLine();
+    if (ui::iconTile(ui::Icon::Player, "Player", ImVec2(tileW, ui::px(56)))) addPlayer();
+    if (ui::iconTile(ui::Icon::Sound, "Sound", ImVec2(tileW, ui::px(56)))) addSoundFile("", nullptr);
+    ImGui::SameLine();
+    if (ui::iconTile(ui::Icon::Import, "Model...", ImVec2(tileW, ui::px(56)))) importModel();
+    ImGui::PopStyleVar();
+    if (ImGui::BeginPopup("##addLight")) {
+        drawAddLightMenu();
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopup("##addCamera")) {
+        drawAddCameraMenu();
+        ImGui::EndPopup();
+    }
+    ImGui::EndDisabled();
+
+    ImGui::Dummy(ImVec2(0, ui::px(4)));
+    ui::sectionHeader("Scene", std::to_string(scene_.entities().size()).c_str());
+
+    entt::entity pendingDelete = entt::null, pendingDuplicate = entt::null, pendingRoot = entt::null, pendingChild = entt::null;
+    if (!ImGui::GetDragDropPayload()) dragged_ = 0;
+    const float rowHeight = ui::px(28) + ui::px(2);
+    // Something that was selected elsewhere is brought into view.
+    bool reveal = false;
+    if (scene_.selectedId() != revealed_) {
+        revealed_ = scene_.selectedId();
+        reveal    = revealed_ != 0;
+        if (reveal) {
+            for (entt::entity p = scene_.parent(scene_.selected); p != entt::null; p = scene_.parent(p)) {
+                if (collapsed_.erase(scene_.id(p))) rowsStructure_ = 0;
+            }
+        }
+    }
+    updateRows();
+    if (ImGui::BeginChild("##entities")) {
+        if (reveal) {
+            const float y    = static_cast<float>(std::find_if(rows_.begin(), rows_.end(), [&](const Row& r) { return r.entity == scene_.selected; }) - rows_.begin()) * rowHeight;
+            const float view = ImGui::GetWindowHeight();
+            if (y < ImGui::GetScrollY() || y + rowHeight > ImGui::GetScrollY() + view) ImGui::SetScrollY(std::max(y - view * 0.4f, 0.0f));
+        }
+        if (dragged_ && ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {  // scroll at the edges
+            const float y = ImGui::GetMousePos().y - ImGui::GetWindowPos().y, edge = ui::px(24), speed = ui::px(600) * ImGui::GetIO().DeltaTime;
+            if (y < edge) ImGui::SetScrollY(ImGui::GetScrollY() - speed);
+            else if (y > ImGui::GetWindowHeight() - edge) ImGui::SetScrollY(ImGui::GetScrollY() + speed);
+        }
+        if (scene_.entities().empty()) {
+            ui::emptyState(ui::Icon::Cube, "Empty scene", "Add something above to get started.");
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+        // Only the rows that can be seen, and the one with an open menu.
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(rows_.size()));
+        if (rowWithMenu_ >= 0 && rowWithMenu_ < clipper.ItemsCount) clipper.IncludeItemByIndex(rowWithMenu_);
+        rowWithMenu_ = -1;
+        while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+            const auto [e, hasChildren] = rows_[static_cast<size_t>(row)];
+            ImGui::PushID(static_cast<int>(scene_.id(e)));
+            drawEntityRow(e, hasChildren);
+            // Style vars would otherwise leak into the context menu.
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ui::px(8), ui::px(7)));
+            if (ImGui::BeginPopupContextItem("##context")) {
+                scene_.selected = e;
+                rowWithMenu_    = row;
+                if (ImGui::MenuItem("Focus", "F")) focusSelected();
+                if (ImGui::MenuItem("Add empty child", nullptr, false, !playing())) pendingChild = e;
+                if (ImGui::MenuItem("Detach from parent", nullptr, false, !playing() && scene_.parent(e) != entt::null)) pendingRoot = e;
+                if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !playing())) pendingDuplicate = e;
+                if (ImGui::MenuItem("Delete", "Del", false, !playing())) pendingDelete = e;
+                ImGui::EndPopup();
+            }
+            ImGui::PopStyleVar();
+            ImGui::PopID();
+        }
+        ImGui::PopStyleVar();
+        if (dragged_) dropBelowRows();
+    }
+    ImGui::EndChild();
+    if (pendingRoot != entt::null) scene_.setParent(pendingRoot, entt::null);
+    if (pendingChild != entt::null) {
+        const entt::entity child = scene_.addEmpty(glm::vec3(0.0f));
+        scene_.setParent(child, pendingChild, entt::null, false);
+    }
+
+    scene_.duplicate(pendingDuplicate);
+    scene_.remove(pendingDelete);
+
+    ImGui::End();
+}
+
+void Editor::updateRows() {
+    if (rowsStructure_ == scene_.structure()) return;
+    rowsStructure_ = scene_.structure();
+    std::erase_if(collapsed_, [&](EntityId id) { return scene_.findById(id) == entt::null; });
+    rows_.clear();
+    const auto& order = scene_.entities();
+    int hiddenBelow = std::numeric_limits<int>::max();  // depth of the collapsed entity that we are beneath
+    for (size_t i = 0; i < order.size(); ++i) {
+        const entt::entity e     = order[i];
+        const int          depth = scene_.depth(e);
+        if (depth > hiddenBelow) continue;
+        rows_.push_back({e, i + 1 < order.size() && scene_.depth(order[i + 1]) > depth});
+        hiddenBelow = collapsed_.contains(scene_.id(e)) ? depth : std::numeric_limits<int>::max();
+    }
+}
+
+// The upper and lower quarter of a row put the dragged entity before or after it, the rest makes it a child.
+void Editor::dropOnRow(entt::entity e) {
+    if (playing() || !ImGui::BeginDragDropTarget()) return;
+    const entt::entity dragged = dragged_ ? scene_.findById(dragged_) : entt::entity{entt::null};
+    if (dragged != entt::null && !scene_.isWithin(e, dragged)) {
+        const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+        const float  at     = (ImGui::GetMousePos().y - low.y) / std::max(high.y - low.y, 1.0f);
+        const float  indent = ui::px(14) * static_cast<float>(scene_.depth(e));
+        entt::entity parent = e, before = entt::null;
+        float        left = low.x + indent;
+        const auto   all  = scene_.subtree(e);
+        if (at < 0.25f) {
+            parent = scene_.parent(e);
+            before = e;
+        } else if (at > 0.75f) {
+            if (all.size() > 1 && !collapsed_.contains(scene_.id(e))) {  // below it is its first child
+                before = all[1];
+                left += ui::px(14);
+            } else {
+                parent             = scene_.parent(e);
+                const auto&  order = scene_.entities();
+                const size_t next  = static_cast<size_t>(all.data() - order.data()) + all.size();
+                if (next < order.size() && scene_.parent(order[next]) == parent) before = order[next];
+            }
+        }
+        // Its own place: nothing to do, but it would otherwise look as if this wasn't allowed.
+        const bool here = before == dragged;
+        if (ImGui::AcceptDragDropPayload("ENTITY", ImGuiDragDropFlags_AcceptNoDrawDefaultRect | ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (at < 0.25f || at > 0.75f) {
+                const float y = at < 0.25f ? low.y : high.y;
+                dl->AddLine(ImVec2(left + ui::px(4), y), ImVec2(high.x, y), ui::color::kAccent, ui::px(2));
+            } else {
+                dl->AddRect(ImVec2(left, low.y), high, ui::color::kAccent, ImGui::GetStyle().FrameRounding, 0, ui::px(1.5f));
+            }
+            if (ImGui::GetDragDropPayload()->IsDelivery() && !here) {
+                scene_.setParent(dragged, parent, before);
+                if (parent != entt::null && collapsed_.erase(scene_.id(parent))) rowsStructure_ = 0;
+            }
+        }
+    }
+    ImGui::EndDragDropTarget();
+}
+
+void Editor::dropBelowRows() {
+    const ImVec2 space = ImGui::GetContentRegionAvail();
+    ImGui::InvisibleButton("##end", ImVec2(std::max(space.x, 1.0f), std::max(space.y, ui::px(28))));
+    if (playing() || !ImGui::BeginDragDropTarget()) return;
+    if (ImGui::AcceptDragDropPayload("ENTITY", ImGuiDragDropFlags_AcceptNoDrawDefaultRect | ImGuiDragDropFlags_AcceptBeforeDelivery)) {
+        const ImVec2 low = ImGui::GetItemRectMin();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(low.x + ui::px(4), low.y), ImVec2(ImGui::GetItemRectMax().x, low.y), ui::color::kAccent, ui::px(2));
+        if (ImGui::GetDragDropPayload()->IsDelivery()) scene_.setParent(scene_.findById(dragged_), entt::null);
+    }
+    ImGui::EndDragDropTarget();
+}
+
+// One hierarchy entry, indented by its depth: an arrow if it has children, an icon for its main component in the
+// object's colour, then its name.
+void Editor::drawEntityRow(entt::entity e, bool hasChildren) {
+    ImVec2        p = ImGui::GetCursorScreenPos();
+    const ImVec2  size(std::max(ImGui::GetContentRegionAvail().x, 1.0f), ui::px(28));
+    const ImVec2  q(p.x + size.x, p.y + size.y);
+    const float   rowLeft = p.x;
+    // Deep ones are indented less than they should be, rather than out of sight.
+    p.x += std::min(ui::px(14) * static_cast<float>(scene_.depth(e)), size.x * 0.5f);
+    const EntityId id      = scene_.id(e);
+    const bool     onArrow = hasChildren && ImGui::GetMousePos().x >= p.x && ImGui::GetMousePos().x < p.x + ui::px(18);
+
+    // With the gap below it, so that something can be dropped anywhere.
+    if (ImGui::InvisibleButton("##row", ImVec2(size.x, size.y + ui::px(2)))) {
+        if (onArrow) {
+            if (!collapsed_.erase(id)) collapsed_.insert(id);
+            rowsStructure_ = 0;
+        } else {
+            scene_.selected = e;
+            revealed_       = id;
+        }
+    }
+    const bool hovered = ImGui::IsItemHovered();
+    if (!playing() && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoDisableHover)) {
+        dragged_ = id;
+        ImGui::SetDragDropPayload("ENTITY", &id, sizeof(id));
+        ImGui::TextUnformatted(scene_.name(e).c_str());
+        ImGui::EndDragDropSource();
+    }
+    dropOnRow(e);
+    if (hovered && !onArrow && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        scene_.selected = e;
+        focusSelected();
+    }
+
+    const bool   selected = scene_.selected == e;
+    ImDrawList*  dl = ImGui::GetWindowDrawList();
+    if (selected || hovered) {
+        const ImU32 bg = selected ? ImGui::GetColorU32(ImGuiCol_Header) : ui::color::kFrame;
+        dl->AddRectFilled(ImVec2(rowLeft, p.y), q, bg, ImGui::GetStyle().FrameRounding);
+    }
+    if (hasChildren) {
+        const ImVec2 c(p.x + ui::px(9), p.y + size.y * 0.5f);
+        const float  a   = ui::px(3.5f);
+        const ImU32  col = hovered && onArrow ? ui::color::kText : ui::color::kTextDim;
+        if (collapsed_.contains(id)) dl->AddTriangleFilled(ImVec2(c.x - a * 0.6f, c.y - a), ImVec2(c.x + a * 0.8f, c.y), ImVec2(c.x - a * 0.6f, c.y + a), col);
+        else dl->AddTriangleFilled(ImVec2(c.x - a, c.y - a * 0.6f), ImVec2(c.x + a, c.y - a * 0.6f), ImVec2(c.x, c.y + a * 0.8f), col);
+    }
+
+    const MeshRenderer* mesh    = scene_.find<MeshRenderer>(e);
+    const Light*   light   = scene_.find<Light>(e);
+    const Surface*      surface = mesh ? scene_.find<Surface>(e) : nullptr;
+    const ui::Icon      icon    = scene_.has<PlayerController>(e) ? ui::Icon::Player
+                                : mesh                            ? ui::primitiveIcon(mesh->shape)
+                                : light                           ? ui::Icon::Light
+                                : scene_.has<GameCamera>(e)       ? ui::Icon::Camera
+                                : scene_.has<AudioSource>(e) || scene_.has<AudioListener>(e) ? ui::Icon::Sound
+                                                                  : ui::Icon::Move;  // only a place
+    const glm::vec3     color   = surface ? surface->color : light && !mesh ? light->color : glm::vec3(0.6f);
+    const ImVec2   iconCenter(p.x + ui::px(28), p.y + size.y * 0.5f);
+    if (surface && surface->gradient) ui::drawIconRainbow(dl, icon, iconCenter, ui::px(16));
+    else ui::drawIcon(dl, icon, iconCenter, ui::px(16), ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, 1.0f)));
+
+    const char*  name  = scene_.name(e).empty() ? "(unnamed)" : scene_.name(e).c_str();
+    const float  right = q.x - ui::px(6);
+    const ImVec2 textPos(p.x + ui::px(44), std::round(p.y + (size.y - ImGui::GetFontSize()) * 0.5f));
+    if (right > textPos.x) {
+        ImGui::RenderTextEllipsis(dl, textPos, ImVec2(right, q.y), right, right, name, nullptr, nullptr);
+    }
+}
+
+template <typename C>
+bool Editor::componentSection(entt::entity e, const char* title) {
+    if (!scene_.has<C>(e)) return false;
+    ImGui::PushID(title);
+    ImGui::Dummy(ImVec2(0, ui::px(4)));
+    const float width = ImGui::GetContentRegionAvail().x, size = ui::px(24);
+    const float left  = ImGui::GetCursorPosX();
+    ui::sectionHeader(title);
+    ImGui::SameLine(left + width - size);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ui::px(2));
+    const bool remove = ui::iconButton("##remove", ui::Icon::Trash, nullptr, ImVec2(size, size), false, ui::color::kTextDim);
+    ImGui::SetItemTooltip("Remove component");
+    ImGui::PopID();
+    if (remove) scene_.registry().remove<C>(e);
+    return !remove;
+}
+
+void Editor::drawInspector() {
+    ImGui::Begin("Inspector");
+    const entt::entity e = scene_.selected;
+    if (e == entt::null) {
+        ui::emptyState(ui::Icon::Focus, "Nothing selected", "Click an object in the viewport or the hierarchy to edit it.");
+        ImGui::End();
+        return;
+    }
+    ImGui::BeginDisabled(playing());  // changes would be lost when play mode stops
+
+    ui::sectionHeader("Object");
+    ui::propertyLabel("Name");
+    ImGui::InputText("##name", &scene_.name(e));
+
+    if (const entt::entity parent = scene_.parent(e); parent != entt::null) {
+        ui::propertyLabel("Parent");
+        const float  button = ui::px(28), gap = ui::px(6);
+        const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x - button - gap, 1.0f), 0);
+        const bool   select = ImGui::Button((scene_.name(parent) + "###parent").c_str(), size);
+        ImGui::SetItemTooltip("Select the parent");
+        ImGui::SameLine(0.0f, gap);
+        const bool detach = ui::iconButton("##detach", ui::Icon::Trash, nullptr, ImVec2(button, 0));
+        ImGui::SetItemTooltip("Detach from the parent; stays where it is");
+        if (detach) scene_.setParent(e, entt::null);
+        if (select) scene_.selected = parent;
+    }
+    drawTransform(e);
+
+    if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(*scene_.find<MeshRenderer>(e));
+    if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
+    if (componentSection<Animator>(e, "Animation")) drawAnimation(e);
+    if (componentSection<BoneAttachment>(e, "Bone")) drawAttachment(e);
+    if (componentSection<Light>(e, "Light")) drawLight(*scene_.find<Light>(e));
+    if (componentSection<RigidBody>(e, "Physics")) drawPhysics(*scene_.find<RigidBody>(e), scene_.has<PlayerController>(e));
+    if (componentSection<PlayerController>(e, "Player")) drawPlayer(*scene_.find<PlayerController>(e));
+    if (componentSection<GameCamera>(e, "Camera")) drawCamera(e);
+    if (componentSection<AudioSource>(e, "Sound")) drawSound(e);
+    if (componentSection<Scripts>(e, "Scripts")) drawScripts(e);
+    if (componentSection<AudioListener>(e, "Listener")) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("The game is heard from here instead of from the camera.");
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::Dummy(ImVec2(0, ui::px(6)));
+    drawAddComponent(e);
+
+    ImGui::Dummy(ImVec2(0, ui::px(4)));
+    ui::sectionHeader("Actions");
+    const float  gap = ui::px(6);
+    const ImVec2 size(std::floor((ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f), 0);
+    if (ui::iconButton("##focus", ui::Icon::Focus, "Focus", size)) focusSelected();
+    ImGui::SetItemTooltip("Focus (F)");
+    ImGui::SameLine(0.0f, gap);
+    if (ui::iconButton("##duplicate", ui::Icon::Duplicate, "Duplicate", size)) scene_.duplicate(e);
+    ImGui::SetItemTooltip("Duplicate (Ctrl+D)");
+    ImGui::SameLine(0.0f, gap);
+    if (ui::iconButton("##delete", ui::Icon::Trash, "Delete", size, false, ui::color::kDanger)) scene_.remove(e);
+    ImGui::SetItemTooltip("Delete (Del)");
+
+    ImGui::EndDisabled();
+    ImGui::End();
+}
+
+void Editor::drawTransform(entt::entity e) {
+    ImGui::Dummy(ImVec2(0, ui::px(4)));
+    ui::sectionHeader("Transform");
+    const bool child = scene_.parent(e) != entt::null;
+    if (child) {
+        ui::propertyLabel("Relative to");
+        const float  gap = ui::px(6);
+        const ImVec2 size(std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f), 0);
+        if (ui::iconButton("##local", ui::Icon::Local, "Parent", size, !showWorld_)) showWorld_ = false;
+        ImGui::SameLine(0.0f, gap);
+        if (ui::iconButton("##world", ui::Icon::World, "World", size, showWorld_)) showWorld_ = true;
+    }
+    const bool world = child && showWorld_;
+    if (world) {
+        // Keep the angles that were entered for as long as they still describe where the entity is.
+        const WorldTransform now   = scene_.world(e);
+        const bool           known = worldEditId_ == scene_.id(e) && std::abs(glm::dot(worldEdit_.orientation(), now.rotation)) > 0.999999f;
+        const glm::vec3      angles = worldEdit_.rotation;
+        worldEditId_ = scene_.id(e);
+        worldEdit_   = now.asTransform();
+        if (known) worldEdit_.rotation = angles;
+    }
+    Transform& transform = world ? worldEdit_ : scene_.transform(e);
+    bool       changed   = false;
+    ui::propertyLabel("Position");
+    changed |= ui::dragVec3("position", &transform.position.x, 0.02f, 0.0f, 0.0f, "%.2f");
+    if (hasDirection(e)) {
+        ui::propertyLabel("Rotation");
+        changed |= ui::dragVec3("rotation", &transform.rotation.x, 0.5f, 0.0f, 0.0f, "%.1f°");
+    }
+    if (hasExtent(e)) {
+        ui::propertyLabel("Scale");
+        const float lowest = child && !world ? kMinChildScale : kMinScale;
+        changed |= ui::dragVec3("scale", &transform.scale.x, 0.01f, lowest, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (world && changed) scene_.setWorld(e, transform);
+    ui::propertyLabel("");
+    if (ui::iconButton("##reset", ui::Icon::Reset, "Reset transform", ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
+        scene_.transform(e) = {glm::vec3(0.0f, child ? 0.0f : 0.5f, 0.0f), glm::vec3(0.0f), glm::vec3(1.0f)};
+    }
+}
+
+void Editor::drawAddComponent(entt::entity e) {
+    entt::registry& registry = scene_.registry();
+    if (ImGui::Button("Add component", ImVec2(-FLT_MIN, 0))) ImGui::OpenPopup("##components");
+    if (!ImGui::BeginPopup("##components")) return;
+    auto item = [&]<typename C>(const char* name, const char* tip) {
+        if (ImGui::MenuItem(name, nullptr, false, !scene_.has<C>(e))) {
+            if constexpr (std::is_same_v<C, Surface>) registry.emplace<C>(e, defaultSurface(scene_.find<MeshRenderer>(e)));
+            else registry.emplace<C>(e);
+            // A character walks at once, unless its animations have been set up already.
+            if constexpr (std::is_same_v<C, PlayerController>) if (const Animator* a = scene_.find<Animator>(e); a && a->simple()) animation::setUpPlayer(scene_, e);
+        }
+        ImGui::SetItemTooltip("%s", tip);
+    };
+    item.operator()<MeshRenderer>("Mesh", "A shape or model that can be seen");
+    item.operator()<Surface>("Material", "Colour, roughness, metal and textures of the mesh");
+    item.operator()<Light>("Light", "Point, spot or directional");
+    item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
+    item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode");
+    item.operator()<GameCamera>("Camera", "Shows the game in play mode: fixed, following, or in first or third person");
+    item.operator()<AudioSource>("Sound", "Plays a sound file");
+    item.operator()<Scripts>("Scripts", "Game code in Python");
+    item.operator()<AudioListener>("Listener", "Where the game is heard from; otherwise that is the camera");
+    if (animation::rigOf(scene_.find<MeshRenderer>(e))) item.operator()<Animator>("Animation", "Plays the clips of the model");
+    const entt::entity parent = scene_.parent(e);
+    if (parent != entt::null && animation::rigOf(scene_.find<MeshRenderer>(parent))) item.operator()<BoneAttachment>("Bone", "Follows a bone of the parent, such as a sword a hand");
+    ImGui::EndPopup();
+}
+
+void Editor::drawMesh(MeshRenderer& mesh) {
+    ui::propertyLabel("Shape");
+    const std::string model = mesh.modelPath.empty() ? std::string() : files::fileName(mesh.modelPath);
+    if (ImGui::BeginCombo("##shape", model.empty() ? primitiveName(mesh.shape) : model.c_str())) {
+        for (int i = 0; i < kPrimitiveCount; ++i) {
+            const auto type = static_cast<PrimitiveType>(i);
+            if (ImGui::Selectable(primitiveName(type), model.empty() && mesh.shape == type)) mesh.setShape(type);
+        }
+        ImGui::EndCombo();
+    }
+}
+
+void Editor::drawLight(Light& light) {
+    auto checkbox = [](const char* id, bool* value) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::Checkbox(id, value);
+        ImGui::PopStyleVar();
+    };
+    ui::propertyLabel("Type");
+    int type = static_cast<int>(light.type);
+    if (ImGui::Combo("##type", &type, "Point\0Spot\0Directional\0")) light.type = static_cast<Light::Type>(type);
+    ImGui::SetItemTooltip("Point lights shine in all directions, spot lights in a cone, directional lights evenly from far away.\nThe last two follow the rotation of the entity.");
+    ui::propertyLabel("Color");
+    ImGui::ColorEdit3("##lightColor", &light.color.x);
+    ui::propertyLabel("Intensity");
+    ImGui::DragFloat("##intensity", &light.intensity, 0.05f, 0.0f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    if (light.type != Light::Type::Directional) {
+        ui::propertyLabel("Range");
+        ImGui::DragFloat("##range", &light.range, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (light.type == Light::Type::Spot) {
+        ui::propertyLabel("Angle");
+        ImGui::SliderFloat("##angle", &light.angle, 1.0f, 170.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Softness");
+        ImGui::SliderFloat("##softness", &light.softness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
+    ui::propertyLabel("Shadows");
+    checkbox("##shadows", &light.shadows);
+    ImGui::SetItemTooltip("Shadows of 16 views at a time: a point light takes 6, the others 1");
+}
+
+void Editor::drawCamera(entt::entity e) {
+    using Mode    = GameCamera::Mode;
+    GameCamera& c = *scene_.find<GameCamera>(e);
+    ui::propertyLabel("View");
+    int mode = static_cast<int>(c.mode);
+    if (ImGui::Combo("##mode", &mode, "Fixed\0Follow\0First person\0Third person\0")) c.setMode(static_cast<Mode>(mode));
+    ImGui::SetItemTooltip("Fixed: stays where it is placed, for cutscenes\nFollow: keeps its distance and direction, such as from above\n"
+                          "First person: through the eyes of the target\nThird person: orbits the target");
+
+    const entt::entity target   = c.target ? scene_.findById(c.target) : entt::entity{entt::null};
+    const char* const  fallback = c.mode == Mode::Fixed ? "Nothing" : "The player";
+    ui::propertyLabel(c.mode == Mode::Fixed ? "Look at" : "Target");
+    if (ImGui::BeginCombo("##target", target == entt::null ? fallback : scene_.name(target).c_str())) {
+        if (ImGui::Selectable(fallback, target == entt::null)) c.target = 0;
+        for (const entt::entity other : scene_.entities()) {
+            if (other == e) continue;
+            ImGui::PushID(static_cast<int>(scene_.id(other)));
+            if (ImGui::Selectable(scene_.name(other).c_str(), other == target)) c.target = scene_.id(other);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (c.mode != Mode::Fixed) {
+        ui::propertyLabel("Offset");
+        ui::dragVec3("offset", &c.offset.x, 0.02f, 0.0f, 0.0f, "%.2f");
+    }
+    const auto checkbox = [](const char* id, bool* value) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::Checkbox(id, value);
+        ImGui::PopStyleVar();
+    };
+    if (c.mode == Mode::ThirdPerson) {
+        ui::propertyLabel("Distance");
+        ImGui::DragFloat("##distance", &c.distance, 0.05f, 0.1f, 1000.0f, "%.1f m", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Avoid walls");
+        checkbox("##avoidWalls", &c.avoidWalls);
+        ImGui::SetItemTooltip("Comes closer while a static object is in between");
+    }
+    if (c.mode == Mode::ThirdPerson || c.mode == Mode::FirstPerson) {
+        ui::propertyLabel("Sensitivity");
+        ImGui::DragFloat("##sensitivity", &c.sensitivity, 0.01f, 0.01f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How far the mouse or stick turns the view");
+        ui::propertyLabel("Invert");
+        checkbox("Left/right##invertX", &c.invertX);
+        ImGui::SameLine();
+        checkbox("Up/down##invertY", &c.invertY);
+    }
+    ui::propertyLabel("Zoom");
+    ImGui::SliderFloat("##fov", &c.fov, 10.0f, 120.0f, "%.0f° view", ImGuiSliderFlags_AlwaysClamp);
+
+    ui::propertyLabel("On its own");
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::Checkbox("##automatic", &c.automatic);
+    ImGui::PopStyleVar();
+    ImGui::SetItemTooltip("Takes over by itself at the given time. Otherwise it is only used when chosen while playing.");
+    if (c.automatic) {
+        ui::propertyLabel("Starts at");
+        ImGui::DragFloat("##start", &c.startTime, 0.05f, 0.0f, 100000.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Lasts");
+        ImGui::DragFloat("##duration", &c.duration, 0.05f, 0.0f, 100000.0f, c.duration > 0.0f ? "%.2f s" : "Until the next", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Afterwards the camera before it takes over again");
+    }
+    ui::propertyLabel("Glide");
+    ImGui::DragFloat("##blend", &c.blend, 0.02f, 0.0f, 1000.0f, c.blend > 0.0f ? "%.2f s" : "Cut", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Time to move here from the previous camera");
+
+    const bool looking = lookThrough_ != 0 && lookThrough_ == scene_.id(e);
+    ui::propertyLabel("");
+    if (ui::iconButton("##look", ui::Icon::Camera, looking ? "Stop looking through" : "Look through", ImVec2(ImGui::GetContentRegionAvail().x, 0), looking)) {
+        viewCamera(looking ? entt::entity{entt::null} : e, 0.0f);
+    }
+    if (c.mode == Mode::Fixed && !lookThrough_) {
+        ui::propertyLabel("");
+        if (ui::iconButton("##fromView", ui::Icon::Focus, "Place at my view", ImVec2(ImGui::GetContentRegionAvail().x, 0))) scene_.setWorld(e, viewTransform());
+    }
+}
+
+void Editor::drawAddLightMenu() {
+    if (ImGui::MenuItem("Point light")) addLight(Light::Type::Point);
+    ImGui::SetItemTooltip("Shines in all directions, like a bulb");
+    if (ImGui::MenuItem("Spot light")) addLight(Light::Type::Spot);
+    ImGui::SetItemTooltip("Shines in a cone, like a torch");
+    if (ImGui::MenuItem("Directional light")) addLight(Light::Type::Directional);
+    ImGui::SetItemTooltip("Shines evenly from far away, like a second sun");
+}
+
+void Editor::drawAddCameraMenu() {
+    if (ImGui::MenuItem("Fixed")) addCamera(GameCamera::Mode::Fixed);
+    ImGui::SetItemTooltip("Placed at your current view; several of them make a cutscene");
+    if (ImGui::MenuItem("Follow the player")) addCamera(GameCamera::Mode::Follow);
+    if (ImGui::MenuItem("First person")) addCamera(GameCamera::Mode::FirstPerson);
+    if (ImGui::MenuItem("Third person")) addCamera(GameCamera::Mode::ThirdPerson);
+}
+
+// Shows through which camera the scene is seen, and lets the user choose while playing.
+void Editor::drawCameraBar() {
+    const entt::entity viewed = viewedCamera();
+    if (scene_.registry().view<const GameCamera>().empty() || devices_.mouseCaptured() || viewportSize_.x < ui::px(240)) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + viewportSize_.x * 0.5f, viewportPos_.y + ui::px(10)), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::px(8), ui::px(5)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    const bool visible = ImGui::Begin("##cameraBar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleVar(2);
+    if (visible) {
+        const std::string name = viewed == entt::null ? "Orbit" : scene_.name(viewed);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Camera");
+        ImGui::SameLine();
+        if (playing()) {
+            ImGui::SetNextItemWidth(ui::px(210));
+            if (ImGui::BeginCombo("##camera", (runtime_->cameras().chosen() ? name : "Automatic: " + name).c_str())) {
+                if (ImGui::Selectable("Automatic", !runtime_->cameras().chosen())) viewCamera(entt::null, -1.0f);
+                for (const entt::entity e : scene_.entities()) {
+                    if (!scene_.has<GameCamera>(e)) continue;
+                    ImGui::PushID(static_cast<int>(scene_.id(e)));
+                    if (ImGui::Selectable(scene_.name(e).c_str(), runtime_->cameras().chosen() == scene_.id(e))) viewCamera(e, -1.0f);
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%.1f s", static_cast<double>(runtime_->cameras().time()));
+        } else {
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("Back to my view")) viewCamera(entt::null, 0.0f);
+            ImGui::SetItemTooltip("Esc");
+        }
+    }
+    ImGui::End();
+}
+
+void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
+    if (mesh && mesh->hasMaterials()) {
+        ui::propertyLabel("Source");
+        int source = s.imported ? 0 : 1;
+        if (ImGui::Combo("##source", &source, "From the model file\0Custom\0")) s.imported = source == 0;
+        ImGui::SetItemTooltip("The model file comes with its own materials. Custom replaces them with the settings here.");
+        if (s.imported) {
+            for (const Material& m : MeshLibrary::get(mesh->modelId).materials) {
+                ImGui::PushID(&m);
+                ui::propertyLabel("");
+                const int maps = (m.baseColorMap >= 0) + (m.metallicRoughnessMap >= 0) + (m.normalMap >= 0) + (m.occlusionMap >= 0) + (m.emissiveMap >= 0);
+                ImGui::TextUnformatted(m.name.c_str());
+                ImGui::SameLine();
+                ImGui::TextDisabled(maps == 1 ? "%d texture" : "%d textures", maps);
+                ImGui::PopID();
+            }
+            ui::propertyLabel("Tint");
+            ImGui::ColorEdit3("##color", &s.color.x);
+            ui::propertyLabel("Glow");
+            ImGui::SliderFloat("##emissive", &s.emissive, 0.0f, 3.0f, "%.2f");
+            return;
+        }
+    }
+    ui::propertyLabel("Rainbow");
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);  // keeps the empty box visible
+    ImGui::Checkbox("##gradient", &s.gradient);
+    ImGui::PopStyleVar();
+    ImGui::SetItemTooltip("Wrap-around rainbow gradient (overrides the colour)");
+    ImGui::BeginDisabled(s.gradient);
+    ui::propertyLabel("Color");
+    ImGui::ColorEdit3("##color", &s.color.x);
+    ImGui::EndDisabled();
+    ui::propertyLabel("Roughness");
+    ImGui::SliderFloat("##roughness", &s.roughness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Metallic");
+    ImGui::SliderFloat("##metallic", &s.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Glow");
+    ImGui::SliderFloat("##emissive", &s.emissive, 0.0f, 3.0f, "%.2f");
+    drawTextureSlot(s, TextureSlot::Color, "Color map");
+    drawTextureSlot(s, TextureSlot::Normal, "Normal map");
+    drawTextureSlot(s, TextureSlot::MetallicRoughness, "Metal/rough");
+    if (!s.colorMap.path.empty() || !s.normalMap.path.empty() || !s.metallicRoughnessMap.path.empty()) {
+        ui::propertyLabel("Tiling");
+        ImGui::DragFloat("##tiling", &s.tiling, 0.02f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
+}
+
+void Editor::drawPhysics(RigidBody& body, bool player) {
+    static const char* const kTypes[] = {"Static", "Dynamic", "Trigger"};
+    ImGui::BeginDisabled(player);
+    ui::propertyLabel("Body");
+    int type = static_cast<int>(player ? RigidBody::Type::Dynamic : body.type);
+    if (ImGui::Combo("##body", &type, kTypes, IM_ARRAYSIZE(kTypes))) body.type = static_cast<RigidBody::Type>(type);
+    ImGui::SetItemTooltip("Static objects never move; dynamic ones fall and collide in play mode.\nThings pass through a trigger, which reports what enters and leaves (View > Game Events).");
+    ImGui::EndDisabled();
+
+    if (player || body.type == RigidBody::Type::Dynamic) {
+        ui::propertyLabel("Mass");
+        ImGui::DragFloat("##mass", &body.mass, 0.05f, 0.01f, 100000.0f, "%.2f kg", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (player || body.type == RigidBody::Type::Trigger) return;  // slides along walls and doesn't bounce
+    ui::propertyLabel("Friction");
+    ImGui::SliderFloat("##friction", &body.friction, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Bounce");
+    ImGui::SliderFloat("##bounce", &body.bounciness, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+}
+
+void Editor::drawPlayer(PlayerController& player) {
+    const auto drag = [](const char* label, float* value, float step, float min, float max, const char* format, const char* tip) {
+        ui::propertyLabel(label);
+        ImGui::PushID(label);
+        ImGui::DragFloat("##value", value, step, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+        ImGui::PopID();
+        if (tip) ImGui::SetItemTooltip("%s", tip);
+    };
+    const auto percent = [](const char* label, float* value, float min, const char* tip) {
+        float shown = *value * 100.0f;
+        ui::propertyLabel(label);
+        ImGui::PushID(label);
+        if (ImGui::SliderFloat("##value", &shown, min * 100.0f, 100.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp)) *value = shown / 100.0f;
+        ImGui::PopID();
+        ImGui::SetItemTooltip("%s", tip);
+    };
+    drag("Speed", &player.moveSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", nullptr);
+    drag("Sprint", &player.sprintSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", "While the action Sprint is held: Shift, or a press on the left stick");
+    drag("Walk", &player.walkSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", "While the action Walk is held: Alt");
+    drag("Crouch", &player.crouchSpeed, 0.05f, 0.0f, 100.0f, "%.1f m/s", "While the action Crouch is held: C, or B on a gamepad");
+    percent("Crouched", &player.crouchHeight, 0.2f, "Part of its height that is left while it crouches, to fit under things");
+    drag("Acceleration", &player.acceleration, 0.5f, 0.1f, 10000.0f, "%.0f m/s²", "To start, to stop and to change direction. Low values feel like ice");
+    percent("In the air", &player.airControl, 0.0f, "Part of the acceleration with which it can steer while it jumps or falls");
+    drag("Turns", &player.turnSpeed, 2.0f, 0.0f, 100000.0f, player.turnSpeed > 0.0f ? "%.0f deg/s" : "No", "How fast it turns to look where it walks. 0: it keeps its direction");
+    drag("Jump", &player.jumpHeight, 0.02f, 0.0f, 100.0f, "%.2f m", nullptr);
+    drag("Early jump", &player.jumpBuffer, 0.005f, 0.0f, 1.0f, "%.2f s", "Pressed this long before it lands, it still jumps");
+    drag("Late jump", &player.coyoteTime, 0.005f, 0.0f, 1.0f, "%.2f s", "It can still jump this long after it walked over an edge");
+    drag("Steps", &player.stepHeight, 0.01f, 0.0f, 10.0f, "%.2f m", "Walks up stairs with steps of up to this height");
+    drag("Slopes", &player.maxSlope, 0.2f, 0.0f, 89.0f, "%.0f°", "The steepest one that it can stand on. It slides down others");
+    drag("Pushes", &player.pushForce, 2.0f, 0.0f, 1000000.0f, "%.0f N", "Force against dynamic objects in its way");
+}
+
+void Editor::drawEnvironment() {
+    // Joins the Inspector as a tab when an older saved layout doesn't know this panel yet.
+    if (const ImGuiWindow* inspector = ImGui::FindWindowByName("Inspector"); inspector && inspector->DockId) {
+        ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
+    }
+    const bool visible = ImGui::Begin("Environment");
+    if (visible) {
+        Environment& env = scene_.environment;
+        ImGui::BeginDisabled(playing());
+        auto checkbox = [](const char* id, bool* value) {
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+            ImGui::Checkbox(id, value);
+            ImGui::PopStyleVar();
+        };
+
+        ui::sectionHeader("Sun");
+        const entt::entity sun = scene_.sun();
+        if (sun == entt::null) {
+            if (ImGui::Button("Add sun", ImVec2(-FLT_MIN, 0))) scene_.addSun();
+            ImGui::SetItemTooltip("Without one, only other lights and glowing materials are bright");
+        } else {
+            Light&     light    = *scene_.find<Light>(sun);
+            glm::vec3& rotation = scene_.transform(sun).rotation;
+            // Other rotations, such as from the gizmo, are converted to compass direction and height.
+            float azimuth = rotation.y, height = -rotation.x;
+            if (rotation.z != 0.0f || height < 0.0f || height > 90.0f) {
+                const glm::vec3 to = -scene_.transform(sun).forward();
+                azimuth            = glm::degrees(std::atan2(to.x, to.z));
+                height             = glm::degrees(std::asin(std::clamp(to.y, -1.0f, 1.0f)));
+            }
+            if (azimuth < 0.0f) azimuth += 360.0f;
+            ui::propertyLabel("Direction");
+            bool turned = ImGui::SliderFloat("##azimuth", &azimuth, 0.0f, 360.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
+            ui::propertyLabel("Height");
+            turned |= ImGui::SliderFloat("##elevation", &height, 1.0f, 90.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
+            if (turned) rotation = Light::sunRotation(azimuth, height);
+            ui::propertyLabel("Color");
+            ImGui::ColorEdit3("##sunColor", &light.color.x);
+            ui::propertyLabel("Intensity");
+            ImGui::SliderFloat("##sunIntensity", &light.intensity, 0.0f, 3.0f, "%.2f");
+            ui::propertyLabel("Shadows");
+            checkbox("##shadows", &light.shadows);
+        }
+
+        ImGui::Dummy(ImVec2(0, ui::px(4)));
+        ui::sectionHeader("Sky");
+        ui::propertyLabel("Ambient");
+        ImGui::SliderFloat("##ambient", &env.ambient, 0.0f, 3.0f, "%.2f");
+        ImGui::SetItemTooltip("Light from all sides. The sky only shines while the scene has a sun;\nfor a dim night, set the intensity of the sun to 0 instead of deleting it");
+        ui::propertyLabel("Backdrop");
+        ImGui::ColorEdit3("##background", &env.background.x);
+        ui::propertyLabel("Fog");
+        ImGui::SliderFloat("##fog", &env.fog, 0.0f, 0.3f, env.fog > 0.0f ? "%.3f" : "None");
+        if (env.fog > 0.0f) {
+            ui::propertyLabel("Fog color");
+            ImGui::ColorEdit3("##fogColor", &env.fogColor.x);
+            ImGui::SetItemTooltip("Choose the same as the backdrop to let objects fade into it");
+        }
+        ui::propertyLabel("Exposure");
+        ImGui::SliderFloat("##exposure", &env.exposure, 0.0f, 4.0f, "%.2f");
+        ImGui::SetItemTooltip("Brightness of the whole picture");
+
+        ImGui::Dummy(ImVec2(0, ui::px(4)));
+        ui::sectionHeader("World");
+        ui::propertyLabel("Gravity");
+        ImGui::DragFloat("##gravity", &env.gravity, 0.05f, -100.0f, 100.0f, "%.2f m/s²");
+        ui::propertyLabel("Floor");
+        checkbox("##floor", &env.groundCollision);
+        ImGui::SetItemTooltip("Objects land on the grid even where there is no ground object");
+        ImGui::EndDisabled();
+    }
+    ImGui::End();
+}
+
+void Editor::drawToolbar() {
+    // Floating toolbar at the top-centre of the 3D viewport. Drops its labels, then hides, when the
+    // viewport is too narrow for it.
+    if (playing() || lookThrough_) return drawCameraBar();
+    if (viewportSize_.x < ui::px(240)) return;
+    const bool compact = viewportSize_.x < ui::px(400);
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + viewportSize_.x * 0.5f, viewportPos_.y + ui::px(10)), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.0f));
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+                                   ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                   ImGuiWindowFlags_NoMove;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ui::px(5), ui::px(5)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    const bool visible = ImGui::Begin("##toolbar", nullptr, flags);
+    ImGui::PopStyleVar(2);  // tooltips keep the normal padding
+    if (visible) {
+        const float gap = ui::px(4);
+        const float h   = ui::px(30);
+
+        auto opButton = [&](const char* id, ui::Icon icon, GizmoOp op, const char* tip) {
+            if (ui::iconButton(id, icon, nullptr, ImVec2(ui::px(36), h), gizmoOp_ == op)) gizmoOp_ = op;
+            ImGui::SetItemTooltip("%s", tip);
+            ImGui::SameLine(0.0f, gap);
+        };
+        auto divider = [&] {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const float  x = p.x + ui::px(4);
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(x, p.y + ui::px(5)), ImVec2(x, p.y + h - ui::px(5)), ui::color::kBorder);
+            ImGui::Dummy(ImVec2(ui::px(8), h));
+            ImGui::SameLine(0.0f, gap);
+        };
+
+        opButton("##move", ui::Icon::Move, GizmoOp::Translate, "Move (W)");
+        opButton("##rotate", ui::Icon::Rotate, GizmoOp::Rotate, "Rotate (E)");
+        opButton("##scale", ui::Icon::Scale, GizmoOp::Scale, "Scale (R)");
+        divider();
+
+        if (ui::iconButton("##space", gizmoLocal_ ? ui::Icon::Local : ui::Icon::World, compact ? nullptr : gizmoLocal_ ? "Local" : "World",
+                           ImVec2(ui::px(compact ? 36.0f : 84.0f), h))) {
+            gizmoLocal_ = !gizmoLocal_;
+        }
+        ImGui::SetItemTooltip("Gizmo space (L)");
+        ImGui::SameLine(0.0f, gap);
+
+        if (ui::iconButton("##snapToggle", ui::Icon::Snap, compact ? nullptr : "Snap", ImVec2(compact ? ui::px(36) : 0.0f, h),
+                           snapEnabled_)) {
+            snapEnabled_ = !snapEnabled_;
+        }
+        ImGui::SetItemTooltip("Hold Ctrl while dragging to snap temporarily");
+        if (snapEnabled_ && !compact) {
+            ImGui::SameLine(0.0f, gap);
+            ImGui::SetNextItemWidth(ui::px(64));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ui::px(8), (h - ImGui::GetFontSize()) * 0.5f));
+            float* value = gizmoOp_ == GizmoOp::Translate ? &snapMove_ : gizmoOp_ == GizmoOp::Rotate ? &snapAngle_ : &snapScale_;
+            ImGui::DragFloat("##snap", value, 0.05f, 0.01f, 90.0f, gizmoOp_ == GizmoOp::Rotate ? "%.2f°" : "%.2f");
+            ImGui::PopStyleVar();
+            ImGui::SetItemTooltip("Snap increment");
+        }
+    }
+    ImGui::End();
+}
+
+void Editor::updatePerformance(float deltaSeconds) {
+    statsSeconds_ += deltaSeconds;
+    ++statsFrames_;
+    if (statsSeconds_ < 0.5f && perf_.threads) return;
+    perf_.frameMs       = statsSeconds_ * 1000.0f / static_cast<float>(statsFrames_);
+    perf_.fps           = 1000.0f / std::max(perf_.frameMs, 0.001f);
+    perf_.render        = renderer_.stats();
+    perf_.processMemory = processMemory();
+    perf_.threads       = jobs::threads();
+    statsSeconds_       = 0.0f;
+    statsFrames_        = 0;
+}
+
+void Editor::drawPerformance() {
+    if (!showPerformance_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(12), viewportPos_.y + ui::px(56)), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Performance", &showPerformance_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        const RenderStats& r = perf_.render;
+        auto grouped = [](uint64_t n) {
+            std::string s = std::to_string(n);
+            for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<size_t>(i), ",");
+            return s;
+        };
+        auto row = [](const char* label, const std::string& value, const char* tip) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextDisabled("%s", label);
+            ImGui::SetItemTooltip("%s", tip);
+            ImGui::TableNextColumn();
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(value.c_str()).x, 0.0f));
+            ImGui::TextUnformatted(value.c_str());
+        };
+        auto number = [](const char* format, double v) {
+            char text[48];
+            std::snprintf(text, sizeof(text), format, v);
+            return std::string(text);
+        };
+        if (ImGui::BeginTable("##stats", 2, ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("", 0, ui::px(130));
+            ImGui::TableSetupColumn("", 0, ui::px(130));
+            row("Frame", number("%.2f ms", static_cast<double>(perf_.frameMs)), "Time between two pictures; never shorter than the screen needs");
+            row("CPU drawing", number("%.2f ms", static_cast<double>(r.cpuMs)), "Preparing the picture on the processor");
+            row("GPU", number("%.2f ms", static_cast<double>(r.gpuMs)), "Everything that the graphics card does");
+            row("GPU culling", number("%.2f ms", static_cast<double>(r.gpuCullMs)), "Finding out what is visible, and which lights matter where");
+            row("GPU shadows", number("%.2f ms", static_cast<double>(r.gpuShadowMs)), "Only shadow maps in which something has changed");
+            row("Objects drawn", grouped(r.drawn) + " / " + grouped(r.objects), "In the picture / in the scene. Each material of a model counts");
+            row("Triangles", grouped(r.triangles), "In the picture, without shadows");
+            row("Draw calls", grouped(r.drawCalls), "Objects with the same mesh are drawn together");
+            row("Lights", grouped(r.lights), "That reach into the picture");
+            row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
+            row("GPU memory", number("%.0f MB", static_cast<double>(r.gpuMemoryUsed) / 1048576.0), "Used by meshes, textures and buffers");
+            row("RAM", number("%.0f MB", static_cast<double>(perf_.processMemory) / 1048576.0), "Allocated by the engine");
+            row("CPU threads", std::to_string(perf_.threads), "That share large tasks");
+            ImGui::EndTable();
+        }
+    }
+    ImGui::End();
+}
+
+void Editor::drawStatusBar(float deltaSeconds) {
+    smoothedMs_ = smoothedMs_ * 0.95f + deltaSeconds * 1000.0f * 0.05f;
+
+    const float height = ui::px(28);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoNav |
+                                   ImGuiWindowFlags_NoFocusOnAppearing;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ui::color::kChrome);
+    if (ImGui::BeginViewportSideBar("##status", ImGui::GetMainViewport(), ImGuiDir_Down, height, flags)) {
+        ImDrawList*  dl   = ImGui::GetWindowDrawList();
+        const ImVec2 pos  = ImGui::GetWindowPos();
+        const float  pad  = ui::px(12), gap = ui::px(18);
+        float        left = pos.x + pad;
+        float        right = pos.x + ImGui::GetWindowWidth() - pad;
+        noticeSeconds_ -= deltaSeconds;
+
+        ImGui::PushFont(ui::smallFont());
+        const float textY = std::round(pos.y + (height - ImGui::GetFontSize()) * 0.5f);
+
+        // Right side: statistics, skipping whatever doesn't fit. The frame time gets a fixed
+        // slot so that the text beside it doesn't jitter.
+        auto stat = [&](const char* text, float slot, ImU32 col) {
+            const float w = ImGui::CalcTextSize(text).x;
+            if (right - std::max(w, slot) < left) return;
+            dl->AddText(ImVec2(std::round(right - w), textY), col, text);
+            right -= std::max(w, slot) + gap;
+        };
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.0f FPS  %.2f ms", 1000.0f / std::max(smoothedMs_, 0.001f), smoothedMs_);
+        stat(buf, ImGui::CalcTextSize("0000 FPS  00.00 ms").x, ui::color::kText);
+        std::snprintf(buf, sizeof(buf), "MSAA %dx", static_cast<int>(renderer_.sampleCount()));
+        stat(buf, 0.0f, ui::color::kTextDim);
+        const bool showNotice = noticeSeconds_ > 0.0f;
+        if (!showNotice) stat(ctx_.deviceName.c_str(), 0.0f, ui::color::kTextDim);
+        if (showNotice) {  // takes the place of the hints for a few seconds
+            dl->PushClipRect(ImVec2(left, pos.y), ImVec2(right, pos.y + height), true);
+            dl->AddText(ImVec2(left, textY), noticeIsError_ ? ui::color::kDanger : ui::color::kText, notice_.c_str());
+            dl->PopClipRect();
+            left = right;
+        }
+        ImGui::PopFont();
+
+        // Left side: viewport controls, in order of importance.
+        static constexpr const char* kHints[][2] = {{"LMB", "Select"}, {"RMB", "Orbit"}, {"MMB", "Pan"},
+                                                    {"Wheel", "Zoom"}, {"W E R", "Gizmo"}, {"F", "Focus"}};
+        static constexpr const char* kPlayHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Shift", "Sprint"}, {"C", "Crouch"}, {"RMB", "Orbit"},
+                                                        {"Wheel", "Zoom"}, {"Ctrl+P", "Stop"}};
+        static constexpr const char* kLookHints[][2] = {{"W A S D", "Move player"}, {"Space", "Jump"}, {"Shift", "Sprint"}, {"C", "Crouch"}, {"Click", "Look with the mouse"},
+                                                        {"Esc", "Free the mouse"}, {"Ctrl+P", "Stop"}};
+        const bool play  = playing(), look = mouseLook();
+        const int  count = look ? IM_ARRAYSIZE(kLookHints) : play ? IM_ARRAYSIZE(kPlayHints) : IM_ARRAYSIZE(kHints);
+        // The first four of a game are only right with the default keys.
+        const int  first = (play || look) && !(scene_.environment.input == InputMap{}) ? 4 : 0;
+        for (int i = first; i < count; ++i) {
+            const auto& hint = look ? kLookHints[i] : play ? kPlayHints[i] : kHints[i];
+            const float w = ui::keyHint(nullptr, {}, height, hint[0], hint[1]);
+            if (left + w > right) break;
+            ui::keyHint(dl, ImVec2(left, pos.y), height, hint[0], hint[1]);
+            left += w + gap;
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+}
+
+// ---------------------------------------------------------------------------
+// Interaction
+// ---------------------------------------------------------------------------
+
+bool Editor::projectToScreen(const glm::vec3& world, glm::vec2& screen) const {
+    const ImVec2    size = ImGui::GetIO().DisplaySize;
+    const glm::vec4 clip = camera_.projection(size.x / std::max(size.y, 1.0f)) * camera_.view() * glm::vec4(world, 1.0f);
+    if (clip.w <= camera_.nearPlane) return false;
+    screen = {(clip.x / clip.w * 0.5f + 0.5f) * size.x, (0.5f - clip.y / clip.w * 0.5f) * size.y};
+    return true;
+}
+
+// Drawn over the 3D scene but under all panels: icons of lights and cameras, where the selected one points, and the
+// frame of play mode.
+void Editor::drawViewportOverlay() {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    if (playing()) {
+        dl->AddRect(ImVec2(viewportPos_.x, viewportPos_.y),
+                    ImVec2(viewportPos_.x + viewportSize_.x, viewportPos_.y + viewportSize_.y),
+                    paused_ ? ui::color::kTextDim : ui::color::kAccent, 0.0f, 0, ui::px(3));
+        return;
+    }
+    if (lookThrough_) return;
+
+    const entt::entity selected = scene_.selected;
+    auto line = [&](const glm::vec3& a, const glm::vec3& b) {
+        glm::vec2 p, q;
+        if (projectToScreen(a, p) && projectToScreen(b, q)) dl->AddLine(ImVec2(p.x, p.y), ImVec2(q.x, q.y), ui::color::kAccent, ui::px(1.5f));
+    };
+    if (selected != entt::null && scene_.has<GameCamera>(selected)) {
+        const CameraPose pose   = CameraDirector::preview(scene_, selected);
+        const float      aspect = viewportSize_.x / std::max(viewportSize_.y, 1.0f), depth = 1.5f;
+        const float      h      = depth * std::tan(glm::radians(pose.fov) * 0.5f), w = h * aspect;
+        glm::vec3        corners[4];
+        for (int i = 0; i < 4; ++i) corners[i] = pose.position + pose.rotation * glm::vec3(i == 0 || i == 3 ? -w : w, i < 2 ? -h : h, -depth);
+        for (int i = 0; i < 4; ++i) {
+            line(pose.position, corners[i]);
+            line(corners[i], corners[(i + 1) % 4]);
+        }
+    }
+    if (const Light* light = selected != entt::null ? scene_.find<Light>(selected) : nullptr; light && light->type != Light::Type::Point) {
+        const WorldTransform t   = scene_.world(selected);
+        const glm::quat  q       = t.rotation;
+        const bool       spot    = light->type == Light::Type::Spot;
+        const float      length  = spot ? std::min(light->range, 4.0f) : 2.0f, half = glm::radians(light->angle * 0.5f);
+        const float      radius  = spot ? length * std::sin(half) : 0.3f, depth = spot ? length * std::cos(half) : length;
+        constexpr int    kPoints = 24;
+        auto             at      = [&](int i, float z) { const float a = glm::radians(360.0f * i / kPoints); return t.position + q * glm::vec3(radius * std::cos(a), radius * std::sin(a), -z); };
+        for (int i = 0; i < kPoints; ++i) line(at(i, spot ? depth : 0.0f), at(i + 1, spot ? depth : 0.0f));
+        for (int i = 0; i < kPoints; i += kPoints / 4) line(spot ? t.position : at(i, 0.0f), at(i, depth));
+    }
+    if (scene_.registry().view<const Light>().empty() && !scene_.entities().empty()) {
+        const char* const text = "No light in this scene. Add one with \"Light\" in the Hierarchy.";
+        const ImVec2      size = ImGui::CalcTextSize(text);
+        const ImVec2      at(viewportPos_.x + (viewportSize_.x - size.x) * 0.5f, viewportPos_.y + viewportSize_.y - size.y - ui::px(16));
+        dl->AddRectFilled(ImVec2(at.x - ui::px(10), at.y - ui::px(6)), ImVec2(at.x + size.x + ui::px(10), at.y + size.y + ui::px(6)), IM_COL32(20, 21, 25, 200), ui::px(6));
+        dl->AddText(at, ui::color::kText, text);
+    }
+    if (const AudioSource* sound = selected != entt::null ? scene_.find<AudioSource>(selected) : nullptr) drawSoundRange(*sound, scene_.world(selected).position);
+    for (const auto [e, sound] : scene_.registry().view<const AudioSource>().each()) {
+        glm::vec2 p;
+        if (scene_.has<MeshRenderer>(e) || scene_.has<Light>(e) || scene_.has<GameCamera>(e) || !projectToScreen(scene_.world(e).position, p)) continue;
+        const ImVec2 center(p.x, p.y);
+        dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
+        dl->AddCircle(center, ui::px(kLightIconRadius), e == selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
+        ui::drawIcon(dl, ui::Icon::Sound, center, ui::px(15), ui::color::kText);
+    }
+    // Bodies that cannot be seen: trigger areas, and the selected one.
+    for (const auto [e, body] : scene_.registry().view<const RigidBody>().each()) {
+        if (!scene_.has<MeshRenderer>(e) && (e == selected || body.type == RigidBody::Type::Trigger)) drawBody(e, e == selected);
+    }
+    for (const auto [e, camera] : scene_.registry().view<const GameCamera>().each()) {
+        glm::vec2 p;
+        if (!projectToScreen(scene_.world(e).position, p)) continue;
+        const ImVec2 center(p.x, p.y);
+        dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
+        dl->AddCircle(center, ui::px(kLightIconRadius), e == selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
+        ui::drawIcon(dl, ui::Icon::Camera, center, ui::px(15), ui::color::kText);
+    }
+    for (const auto [e, light] : scene_.registry().view<const Light>().each()) {
+        glm::vec2 p;
+        if (!projectToScreen(scene_.world(e).position, p)) continue;
+        const ImVec2 center(p.x, p.y);
+        dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
+        dl->AddCircle(center, ui::px(kLightIconRadius), e == scene_.selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
+        ui::drawIcon(dl, ui::Icon::Light, center, ui::px(15), ImGui::GetColorU32(ImVec4(light.color.x, light.color.y, light.color.z, 1.0f)));
+    }
+}
+
+bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e) || scene_.hasChildren(e); }
+
+bool Editor::hasDirection(entt::entity e) const {
+    const Light* light = scene_.find<Light>(e);
+    return hasExtent(e) || scene_.has<GameCamera>(e) || (light && light->type != Light::Type::Point);
+}
+
+void Editor::drawGizmo() {
+    if (scene_.selected == entt::null || playing() || lookThrough_) return;
+    Transform&           transform = scene_.transform(scene_.selected);
+    const bool           child     = scene_.parent(scene_.selected) != entt::null;
+    const WorldTransform world     = scene_.world(scene_.selected);
+
+    const ImGuiIO& io = ImGui::GetIO();
+    ImGuizmo::SetOrthographic(false);
+    ImGuizmo::SetRect(0.0f, 0.0f, io.DisplaySize.x, io.DisplaySize.y);  // scene covers the whole window
+
+    glm::mat4 view  = camera_.view();
+    glm::mat4 proj  = camera_.projection(io.DisplaySize.x / std::max(io.DisplaySize.y, 1.0f));
+    glm::mat4 model = child ? world.matrix() : transform.matrix();
+
+    ImGuizmo::OPERATION op = gizmoOp_ == GizmoOp::Rotate && hasDirection(scene_.selected) ? ImGuizmo::ROTATE
+                           : gizmoOp_ == GizmoOp::Scale && hasExtent(scene_.selected)     ? ImGuizmo::SCALE
+                                                                                          : ImGuizmo::TRANSLATE;
+    ImGuizmo::MODE mode = (gizmoLocal_ || op == ImGuizmo::SCALE) ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
+
+    const float  snapValue = gizmoOp_ == GizmoOp::Translate ? snapMove_ : gizmoOp_ == GizmoOp::Rotate ? snapAngle_ : snapScale_;
+    const float  snap[3]   = {snapValue, snapValue, snapValue};
+    const bool   doSnap    = snapEnabled_ || io.KeyCtrl;
+
+    if (ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), op, mode, glm::value_ptr(model), nullptr,
+                             doSnap ? snap : nullptr)) {
+        Transform moved;
+        moved.setFromMatrix(model);
+        moved.scale = glm::max(moved.scale, glm::vec3(kMinScale));
+        if (!child) {
+            transform = moved;
+            return;
+        }
+        // Only what the gizmo changes, so that the rest does not drift.
+        WorldTransform to = world;
+        to.position       = moved.position;
+        if (op == ImGuizmo::ROTATE) to.rotation = moved.orientation();
+        if (op == ImGuizmo::SCALE) to.scale = moved.scale;
+        const glm::vec3 rotation = transform.rotation, scale = transform.scale;
+        scene_.setWorld(scene_.selected, to);
+        if (op != ImGuizmo::ROTATE) transform.rotation = rotation;
+        if (op != ImGuizmo::SCALE) transform.scale = scale;
+    }
+}
+
+void Editor::handleShortcuts() {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput || ImGuizmo::IsUsing() || listening_ >= 0) return;
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;  // don't fight with camera drags
+    if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+
+    if (io.KeyCtrl) {
+        // Each of these returns: request() and save() may show a dialog or replace the scene.
+        if (ImGui::IsKeyPressed(ImGuiKey_P, false)) return playing() ? stopPlaying() : playOrAsk();
+        if (ImGui::IsKeyPressed(ImGuiKey_N, false)) return request(FileAction::New);
+        if (ImGui::IsKeyPressed(ImGuiKey_O, false)) return request(FileAction::Open);
+        if (playing()) return;
+        if (ImGui::IsKeyPressed(ImGuiKey_S, false)) save(io.KeyShift);
+        else if (ImGui::IsKeyPressed(ImGuiKey_Z)) io.KeyShift ? history_.redo(scene_) : history_.undo(scene_);
+        else if (ImGui::IsKeyPressed(ImGuiKey_Y)) history_.redo(scene_);
+        else if (ImGui::IsKeyPressed(ImGuiKey_D, false)) scene_.duplicate(scene_.selected);
+        return;
+    }
+    if (!playing() && ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelected();
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (devices_.mouseCaptured()) captureMouse(false);
+        else if (lookThrough_) viewCamera(entt::null, 0.0f);
+        else scene_.selected = entt::null;
+    }
+    if (playing()) return;  // the other keys belong to the game
+
+    if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmoOp_ = GizmoOp::Translate;
+    if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmoOp_ = GizmoOp::Rotate;
+    if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmoOp_ = GizmoOp::Scale;
+    if (ImGui::IsKeyPressed(ImGuiKey_L, false)) gizmoLocal_ = !gizmoLocal_;
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) scene_.remove(scene_.selected);
+}
+
+void Editor::handleViewportInput() {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.WantCaptureMouse) return;  // mouse is over (or captured by) a UI panel
+    // Also ignore events without a valid position, such as a click arriving as the pointer leaves the window.
+    const bool dragging = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f) || ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f);
+    const bool inside   = io.MousePos.x >= viewportPos_.x && io.MousePos.x < viewportPos_.x + viewportSize_.x &&
+                        io.MousePos.y >= viewportPos_.y && io.MousePos.y < viewportPos_.y + viewportSize_.y;
+    if (!inside && !dragging) return;
+
+    // Cameras of the scene are moved by their settings. In first and third person, the user can look around.
+    const bool own = viewedCamera() == entt::null;
+    if (mouseLook()) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !paused_) captureMouse(true);
+        else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f)) camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
+        return;
+    }
+
+    if (own && io.MouseWheel != 0.0f) camera_.zoom(io.MouseWheel);
+
+    const bool rightDrag = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f);
+    const bool panning   = ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f) || (rightDrag && io.KeyShift);
+    if (!own) {
+        // stays where it is
+    } else if (panning) {
+        camera_.pan(io.MouseDelta.x, io.MouseDelta.y, io.DisplaySize.y);
+    } else if (rightDrag) {
+        camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
+    }
+
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
+        scene_.selected = pick({io.MousePos.x, io.MousePos.y});
+    }
+}
+
+entt::entity Editor::pick(const glm::vec2& mousePos) const {
+    // Icons are drawn on top of everything, so they come first.
+    if (!playing() && !lookThrough_) {
+        entt::entity found = entt::null;  // the last one drawn is on top
+        auto check = [&](entt::entity e) {
+            glm::vec2 p;
+            if (projectToScreen(scene_.world(e).position, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
+        };
+        for (const entt::entity e : scene_.registry().view<const AudioSource>()) if (!scene_.has<MeshRenderer>(e)) check(e);
+        for (const entt::entity e : scene_.registry().view<const GameCamera>()) check(e);
+        for (const entt::entity e : scene_.registry().view<const Light>()) check(e);
+        if (found != entt::null) return found;
+    }
+
+    return pickMesh(mousePos, nullptr);
+}
+
+entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const {
+    const ImGuiIO& io    = ImGui::GetIO();
+    const Ray      ray   = camera_.screenRay(mousePos, {io.DisplaySize.x, io.DisplaySize.y});
+    entt::entity   best  = entt::null;
+    float          bestT = std::numeric_limits<float>::max();
+    // Which objects the ray may hit at all, nearest first.
+    struct Candidate {
+        entt::entity entity;
+        float        from;  // the ray enters its bounding sphere here
+    };
+    std::vector<Candidate> candidates;
+    const float            length2 = glm::dot(ray.direction, ray.direction);
+    for (const auto [e, renderer] : scene_.registry().view<const MeshRenderer>().each()) {
+        const WorldTransform transform = scene_.world(e);
+        const glm::vec3 half    = renderer.modelId >= 0 ? MeshLibrary::get(renderer.modelId).halfExtents : glm::vec3(0.5f);
+        const AnimationPose* pose = scene_.find<AnimationPose>(e);
+        const glm::vec3 size    = glm::abs(transform.scale);
+        const float     radius  = pose && pose->fits(renderer) ? pose->radius * std::max({size.x, size.y, size.z}) : glm::length(half * transform.scale) * 1.001f;
+        const glm::vec3 to      = transform.position - ray.origin;
+        const float     nearest = glm::dot(to, ray.direction) / length2;
+        const glm::vec3 miss    = to - ray.direction * nearest;
+        const float     inside  = radius * radius - glm::dot(miss, miss);
+        if (inside < 0.0f) continue;
+        const float reach = std::sqrt(inside / length2);
+        if (nearest + reach > 0.0f) candidates.push_back({e, nearest - reach});
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& x, const Candidate& y) { return x.from < y.from; });
+
+    for (const Candidate& c : candidates) {
+        if (c.from > bestT) break;
+        // Test in object space: the ray parameter t is preserved by the (affine) inverse transform.
+        const glm::mat4 inv = glm::inverse(scene_.world(c.entity).matrix());
+        const glm::vec3 o   = glm::vec3(inv * glm::vec4(ray.origin, 1.0f));
+        const glm::vec3 d   = glm::vec3(inv * glm::vec4(ray.direction, 0.0f));
+
+        const MeshData&  mesh = scene_.find<MeshRenderer>(c.entity)->mesh();
+        // In the pose in which it is shown.
+        const AnimationPose* pose = scene_.find<AnimationPose>(c.entity);
+        const auto           posed = pose && pose->fits(*scene_.find<MeshRenderer>(c.entity)) ? animation::positions(*scene_.find<MeshRenderer>(c.entity), *pose) : std::vector<glm::vec3>();
+        auto                 at    = [&](size_t k) { return posed.empty() ? mesh.vertices[mesh.indices[k]].position : posed[mesh.indices[k]]; };
+        constexpr size_t kTrianglesPerJob = 16384;
+        const size_t     triangles        = mesh.indices.size() / 3;
+        std::vector<float> hits((triangles + kTrianglesPerJob - 1) / kTrianglesPerJob, bestT);
+        jobs::parallelFor(triangles, kTrianglesPerJob, [&](size_t begin, size_t end) {
+            float& nearestHit = hits[begin / kTrianglesPerJob];
+            for (size_t k = begin * 3; k < end * 3; k += 3) {
+                const float t = intersectTriangle(o, d, at(k), at(k + 1), at(k + 2));
+                if (t > 0.0f && t < nearestHit) nearestHit = t;
+            }
+        });
+        for (const float t : hits) {
+            if (t >= bestT) continue;
+            bestT = t;
+            best  = c.entity;
+        }
+    }
+    if (distance) *distance = bestT;
+    return best;
+}
+
+// A spot on the ground near the camera's focus point: the first free one in a spiral of grid cells,
+// so new objects don't overlap existing ones. `radius` is the new object's footprint.
+glm::vec3 Editor::freeSpot(float radius) const {
+    const glm::vec2 c = glm::round(glm::vec2(camera_.target.x, camera_.target.z));
+    std::vector<glm::vec3> taken;  // circles: x, z, radius
+    for (const auto [e, mesh] : scene_.registry().view<const MeshRenderer>().each()) {
+        // Lights take no room, and things are meant to be placed on top of static planes.
+        const RigidBody* body = scene_.find<RigidBody>(e);
+        if (mesh.modelId < 0 && mesh.shape == PrimitiveType::Plane && body && body->type == RigidBody::Type::Static) continue;
+        const WorldTransform t = scene_.world(e);
+        taken.push_back({t.position.x, t.position.z, 0.72f * std::max(t.scale.x, t.scale.z)});
+    }
+    auto isFree = [&](const glm::vec2& p) {
+        return std::none_of(taken.begin(), taken.end(), [&](const glm::vec3& o) { return glm::distance(glm::vec2(o), p) < radius + o.z + 0.2f; });
+    };
+    for (int ring = 0; ring < 12; ++ring) {
+        for (int dx = -ring; dx <= ring; ++dx) {
+            for (int dz = -ring; dz <= ring; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;  // only the ring's border
+                const glm::vec2 p = c + glm::vec2(dx, dz) * 1.5f;
+                if (isFree(p)) return {p.x, 0.0f, p.y};
+            }
+        }
+    }
+    return {c.x, 0.0f, c.y};
+}
+
+void Editor::addPrimitive(PrimitiveType type) {
+    const bool plane = type == PrimitiveType::Plane;
+    scene_.add(type, freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0.0f, plane ? 0.001f : 0.5f, 0.0f));
+}
+
+void Editor::addLight(Light::Type type) {
+    const Camera& view = editorCamera();
+    scene_.addLight({view.target.x, type == Light::Type::Point ? 2.5f : 4.0f, view.target.z}, type);
+}
+
+Transform Editor::viewTransform() const {
+    Transform t;
+    t.setFromMatrix(glm::inverse(editorCamera().view()));
+    t.scale = glm::vec3(1.0f);
+    return t;
+}
+
+void Editor::addCamera(GameCamera::Mode mode) {
+    if (mode == GameCamera::Mode::Fixed) {
+        scene_.addCamera(mode, viewTransform());
+        return;
+    }
+    Transform t;
+    t.position = {editorCamera().target.x, 2.0f, editorCamera().target.z};
+    if (mode == GameCamera::Mode::ThirdPerson) t.rotation.x = -20.0f;
+    scene_.addCamera(mode, t);
+}
+
+void Editor::addPlayer() {
+    const glm::vec3   spot  = freeSpot(0.6f);
+    const std::string model = playerModel();
+    std::string       error;
+    const int         id = model.empty() ? -1 : MeshLibrary::load(model, error);
+    if (id < 0) {
+        if (!error.empty()) notify("The character could not be loaded, so the player is a cylinder: " + error, true);
+        scene_.addPlayer(spot + glm::vec3(0.0f, 0.5f, 0.0f));
+        return;
+    }
+    animation::setUpPlayer(scene_, scene_.addModel(id, spot, "Player"));
+}
+
+void Editor::focusSelected() {
+    if (scene_.selected == entt::null) return;
+    const glm::vec4 sphere = scene_.bounds(scene_.selected);
+    camera_.focus(glm::vec3(sphere), sphere.w);
+}

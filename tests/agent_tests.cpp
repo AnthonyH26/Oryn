@@ -6,6 +6,7 @@
 #include "animation/Animation.h"
 #include "assets/AssetDatabase.h"
 #include "assets/Files.h"
+#include "project/Project.h"
 #include "agent/McpServer.h"
 #include "scene/Camera.h"
 #include "runtime/Runtime.h"
@@ -73,10 +74,36 @@ public:
         return true;
     }
 
+    Project        theProject;
+    GameBuild      made;
+    std::string    madeIn;
+    const Project* project() const override { return theProject ? &theProject : nullptr; }
+    bool           openProject(const std::string& p, std::string& message) override {
+        try { theProject = loadProject(p); } catch (const std::exception& e) { message = e.what(); return false; }
+        return theProject.startScene.empty() || openSceneFile(theProject.path(theProject.startScene), message);
+    }
+    bool createProject(const std::string& folder, const std::string& name, std::string& message) override {
+        try { theProject = ::createProject(folder, name); } catch (const std::exception& e) { message = e.what(); return false; }
+        return true;
+    }
+    bool changeProject(const Project& p, std::string& message) override {
+        try { saveProject(p); } catch (const std::exception& e) { message = e.what(); return false; }
+        theProject = p;
+        return true;
+    }
+    bool buildGame(const std::string& output, std::string& message) override {
+        if (made.running) { message = "busy"; return false; }
+        ++made.number;
+        made.running = true;
+        madeIn       = output;
+        return true;
+    }
+    GameBuild gameBuild() const override { return made; }
+
     bool isPlaying() const override { return game != nullptr; }
     bool isPaused() const override { return paused; }
     void play() override {
-        if (!game) { backup = theScene.state(); looked = entt::null; before = theCamera; game = std::make_unique<Runtime>(theScene, theCamera); }
+        if (!game) { backup = theScene.state(); looked = entt::null; before = theCamera; game = std::make_unique<Runtime>(theScene, theCamera, nullptr, path); }
         paused = false;
     }
     void pause() override { paused = true; }

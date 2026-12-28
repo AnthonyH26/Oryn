@@ -10,7 +10,7 @@ and be saved in scenes, covered by undo and tested.
 | 3 | [Audio](#3-audio) | Done, except for refinements |
 | 4 | [Character controller](#4-character-controller) | Done, except for refinements |
 | 5 | [Python scripting](#5-python-scripting) | Done, except for refinements |
-| 6 | [Projects and standalone builds](#6-projects-and-standalone-builds) | Needs the separate runtime (1), and to know what scripts have to be shipped (5) |
+| 6 | [Projects and standalone builds](#6-projects-and-standalone-builds) | Done, except for refinements |
 | 7 | [Building blocks for games](#7-building-blocks-for-games) | What most games need next; menus before the first game is released |
 | 8 | [Picture quality](#8-picture-quality) | Improves every game, but blocks none |
 | 9 | [Larger worlds](#9-larger-worlds) | Performance is good for now; do parts of it earlier if a real scene needs them |
@@ -21,7 +21,7 @@ Done: entity hierarchy with local and world transforms.
 
 ## 1. Game runtime and gameplay API
 
-Done: runtime library and `OrynPlayer`, input mapping, gameplay API in C++ (`src/game/Game.h`), events, triggers, timers, and bodies that come
+Done: runtime library and `OrynPlayer`, input mapping, gameplay API in C++ (`Runtime/game/Game.h`), events, triggers, timers, and bodies that come
 and go during a game. Left over:
 
 - [ ] **Try a real gamepad**: only tested with simulated values so far.
@@ -63,14 +63,19 @@ and line, a time limit, asking before scripts from elsewhere run, and tools for 
 - [ ] **Physics steps**: `update` runs once per frame; there is no function for each step of the physics.
 - [ ] **Debugger**: stopping at a line and looking at values, from a code editor.
 - [ ] **Editor tools in Python**: scripts only run in games so far.
-- [ ] **Less to ship**: leave out parts of Python that a game does not use (with 6).
+- [ ] **Less to ship**: leave out parts of Python that a game does not use; it is 16 of the 30 MB of a small game.
 
 ## 6. Projects and standalone builds
 
-- [ ] **Project folder**: settings, start scene, input mapping, assets and plugins; the asset folder and recent files belong to it.
-- [ ] **Code layout**: `Editor/`, `Runtime/` and `Plugins/` as separate parts. The libraries are separate already.
-- [ ] **Standalone executable**: the runtime with only the assets that are used, without editor and MCP server.
-- [ ] **Prepared assets**: models and textures converted once at build time, for fast loading (see compressed textures in 9).
+Done: project folders with settings, recent files and tools for agents; `Editor/`, `Runtime/` and `Plugins/`; finished games with only the assets that are
+used, prepared for fast loading; going from scene to scene. Left over:
+
+- [ ] **Try a finished game on another computer**, best one without Visual Studio and with another graphics card.
+- [ ] **Icon and details** (version, author) of the program of a finished game.
+- [ ] **Loading screen**: the game stands still while it loads another scene.
+- [ ] **One file for the assets**, instead of a folder that anyone can look into. Sounds and scripts are copied as they are.
+- [ ] **Settings of plugins in projects**: only once there are plugins for games. A project must not be able to switch on the agent server.
+- [ ] **C++ code of a project**: `game/` belongs to the engine folder and is in every game that is built with it.
 
 ## 7. Building blocks for games
 
@@ -94,7 +99,7 @@ and line, a time limit, asking before scripts from elsewhere run, and tools for 
 
 - [ ] **Occlusion culling**: objects hidden behind others are still drawn. Matters most for indoor scenes and cities.
       Idea: test against a depth pyramid of the previous frame in `shaders/cull.comp`.
-- [ ] **Compressed textures in GPU memory**: KTX2 textures are unpacked to RGBA when loaded.
+- [ ] **Compressed textures in GPU memory** in the editor, too. Finished games have them.
 - [ ] **Streaming**: large worlds cannot be loaded in pieces, and textures are always loaded at full size.
 - [ ] **Transparent objects** are sorted on the CPU and drawn one by one (`Renderer::prepare`, `drawDirect`).
 - [ ] **RAM in small scenes**: about 90 MB more than before the GPU-driven renderer (529 MB instead of 436 MB with 400 objects).
@@ -112,7 +117,7 @@ and line, a time limit, asking before scripts from elsewhere run, and tools for 
 Soon:
 - [ ] **Automatic builds and tests** on GitHub for every push.
 - [ ] **Autosave and recovery** after a crash, and a log file with what went wrong.
-- [ ] **Licence**: without one, others may not use the code. Also list the licences of the libraries, which releases have to include.
+- [ ] **Licence**: without one, others may not use the code. Finished games include those of the libraries.
 - [ ] **Selecting several entities**, to move, change and delete them together.
 
 Later:

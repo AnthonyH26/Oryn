@@ -145,7 +145,13 @@ FetchContent_Declare(nanobind
     GIT_SUBMODULES ext/robin_map
     SOURCE_SUBDIR  _not_a_dir)
 
-FetchContent_MakeAvailable(vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio python_dev python_embed nanobind)
+# bc7enc - textures for the GPU, when a game is built
+FetchContent_Declare(bc7enc
+    GIT_REPOSITORY https://github.com/richgel999/bc7enc.git
+    GIT_TAG        f66c2e489b07138f2673a2fb3d27c1aa1d565c48
+    SOURCE_SUBDIR  _not_a_dir)
+
+FetchContent_MakeAvailable(bc7enc vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio python_dev python_embed nanobind)
 
 add_library(nanobind STATIC ${nanobind_SOURCE_DIR}/src/nb_combined.cpp)
 target_include_directories(nanobind SYSTEM PUBLIC ${nanobind_SOURCE_DIR}/include ${python_dev_SOURCE_DIR}/tools/include PRIVATE ${nanobind_SOURCE_DIR}/ext/robin_map/include)
@@ -156,7 +162,7 @@ if(MSVC)
     target_compile_options(nanobind PRIVATE /w /utf-8)
 endif()
 
-add_library(miniaudio STATIC src/audio/Miniaudio.c)
+add_library(miniaudio STATIC Runtime/audio/Miniaudio.c)
 target_include_directories(miniaudio SYSTEM PUBLIC ${miniaudio_SOURCE_DIR})
 target_compile_definitions(miniaudio PUBLIC MA_NO_ENCODING MA_NO_GENERATION MA_NO_RESOURCE_MANAGER MA_NO_NODE_GRAPH MA_NO_ENGINE)
 if(MSVC)
@@ -173,21 +179,22 @@ endif()
 # Importing models and images, and the watched asset folder. Needs no window or GPU.
 find_package(Threads REQUIRED)
 add_library(assets STATIC
-    src/core/Jobs.cpp
-    src/assets/Lods.cpp
-    src/assets/Clips.cpp
-    src/assets/ThirdParty.cpp
-    src/assets/Files.cpp
-    src/assets/Image.cpp
-    src/assets/Sound.cpp
-    src/assets/Compression.cpp
-    src/assets/ModelImporter.cpp
-    src/assets/GltfImporter.cpp
-    src/assets/ObjImporter.cpp
-    src/assets/Preview.cpp
-    src/assets/AssetDatabase.cpp
-    src/render/Mesh.cpp)
-target_include_directories(assets PUBLIC src)
+    Runtime/core/Jobs.cpp
+    Runtime/assets/Lods.cpp
+    Runtime/assets/Clips.cpp
+    Runtime/assets/ThirdParty.cpp
+    Runtime/assets/Files.cpp
+    Runtime/assets/Image.cpp
+    Runtime/assets/Sound.cpp
+    Runtime/assets/Prepared.cpp
+    Runtime/assets/Compression.cpp
+    Runtime/assets/ModelImporter.cpp
+    Runtime/assets/GltfImporter.cpp
+    Runtime/assets/ObjImporter.cpp
+    Runtime/assets/Preview.cpp
+    Runtime/assets/AssetDatabase.cpp
+    Runtime/render/Mesh.cpp)
+target_include_directories(assets PUBLIC Runtime)
 target_include_directories(assets SYSTEM PRIVATE ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR})
 target_link_libraries(assets PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json Threads::Threads
     meshoptimizer draco::draco basisu_transcoder miniaudio)
@@ -198,9 +205,9 @@ endif()
 
 # The agent interface: MCP server and tools. Independent of the editor, so the tests can use it too.
 add_library(agent STATIC
-    src/agent/AgentTools.cpp
-    src/agent/McpServer.cpp)
-target_include_directories(agent PUBLIC src)
+    Plugins/agent/AgentTools.cpp
+    Plugins/agent/McpServer.cpp)
+target_include_directories(agent PUBLIC Plugins)
 target_include_directories(agent SYSTEM PRIVATE ${httplib_SOURCE_DIR} ${stb_SOURCE_DIR})
 target_link_libraries(agent PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json)
 target_compile_definitions(agent PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
@@ -236,16 +243,16 @@ target_link_libraries(imgui PUBLIC glfw volk)
 # Shaders (GLSL -> SPIR-V with the SDK's glslc)
 # ---------------------------------------------------------------------------
 set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
-set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
+set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers, which become part of the program
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
 set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})
-    set(out ${SHADER_OUT_DIR}/${shader}.spv)
+    set(out ${SHADER_OUT_DIR}/${shader}.inc)
     add_custom_command(
         OUTPUT  ${out}
-        COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.3 -O -o ${out} ${SHADER_SRC_DIR}/${shader}
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.3 -O -mfmt=num -o ${out} ${SHADER_SRC_DIR}/${shader}
         DEPENDS ${SHADER_SRC_DIR}/${shader} ${SHADER_SRC_DIR}/frame.glsl ${SHADER_SRC_DIR}/vertex.glsl
         COMMENT "Compiling shader ${shader}")
     list(APPEND SPIRV_FILES ${out})
@@ -253,10 +260,10 @@ endforeach()
 add_custom_target(shaders DEPENDS ${SPIRV_FILES})
 
 # ---------------------------------------------------------------------------
-# Engine: `runtime` plays games and needs no window or GPU, `graphics` shows them. Neither knows the editor.
+# Runtime/: `runtime` plays games and needs no window or GPU, `graphics` shows them. Neither knows the editor.
 # ---------------------------------------------------------------------------
 function(engine_settings target)
-    target_include_directories(${target} PUBLIC src)
+    target_include_directories(${target} PUBLIC Runtime)
     target_compile_definitions(${target} PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
@@ -264,56 +271,57 @@ function(engine_settings target)
 endfunction()
 
 add_library(runtime STATIC
-    src/game/Input.cpp
-    src/animation/Animation.cpp
-    src/audio/SoundLibrary.cpp
-    src/audio/AudioMixer.cpp
-    src/audio/AudioOutput.cpp
-    src/audio/GameAudio.cpp
-    src/runtime/Runtime.cpp
-    src/render/MeshLibrary.cpp
-    src/render/TextureLibrary.cpp
-    src/scene/Components.cpp
-    src/scene/Scene.cpp
-    src/scene/WorldTransforms.cpp
-    src/scene/Snapshot.cpp
-    src/scene/SceneIO.cpp
-    src/scene/Camera.cpp
-    src/scene/CameraDirector.cpp
-    src/physics/Character.cpp
-    src/physics/PhysicsWorld.cpp)
+    Runtime/game/Input.cpp
+    Runtime/animation/Animation.cpp
+    Runtime/audio/SoundLibrary.cpp
+    Runtime/audio/AudioMixer.cpp
+    Runtime/audio/AudioOutput.cpp
+    Runtime/audio/GameAudio.cpp
+    Runtime/runtime/Runtime.cpp
+    Runtime/project/Project.cpp
+    Runtime/render/MeshLibrary.cpp
+    Runtime/render/TextureLibrary.cpp
+    Runtime/scene/Components.cpp
+    Runtime/scene/Scene.cpp
+    Runtime/scene/WorldTransforms.cpp
+    Runtime/scene/Snapshot.cpp
+    Runtime/scene/SceneIO.cpp
+    Runtime/scene/Camera.cpp
+    Runtime/scene/CameraDirector.cpp
+    Runtime/physics/Character.cpp
+    Runtime/physics/PhysicsWorld.cpp)
 engine_settings(runtime)
 target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt miniaudio)
 
 add_library(graphics STATIC
-    src/core/Window.cpp
-    src/core/InputDevices.cpp
-    src/render/VulkanContext.cpp
-    src/render/Swapchain.cpp
-    src/render/GpuMemory.cpp
-    src/render/GpuTextures.cpp
-    src/render/GpuScene.cpp
-    src/render/Renderer.cpp)
+    Runtime/core/Window.cpp
+    Runtime/core/InputDevices.cpp
+    Runtime/render/VulkanContext.cpp
+    Runtime/render/Swapchain.cpp
+    Runtime/render/GpuMemory.cpp
+    Runtime/render/GpuTextures.cpp
+    Runtime/render/GpuScene.cpp
+    Runtime/render/Renderer.cpp)
 engine_settings(graphics)
 target_include_directories(graphics SYSTEM PUBLIC ${vma_SOURCE_DIR}/include)
 target_link_libraries(graphics PUBLIC runtime volk glfw imgui)
-target_compile_definitions(graphics PRIVATE SHADER_DIR="${SHADER_OUT_DIR}/")
+target_include_directories(graphics PRIVATE ${CMAKE_BINARY_DIR}/generated)
 if(WIN32)
     target_link_libraries(graphics PRIVATE dwmapi)  # dark title bar
 endif()
 add_dependencies(graphics shaders)
 
 # Scripts in Python. The programs that run them need use_python().
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/script/Helpers.py)
-file(READ src/script/Helpers.py HELPERS HEX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Runtime/script/Helpers.py)
+file(READ Runtime/script/Helpers.py HELPERS HEX)
 string(REGEX REPLACE "0d0a" "0a" HELPERS "${HELPERS}")
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," HELPERS "${HELPERS}")
 string(REGEX REPLACE ",$" "" HELPERS "${HELPERS}")
 file(CONFIGURE OUTPUT generated/script/Helpers.inc CONTENT "${HELPERS}" @ONLY)
 add_library(scripting STATIC
-    src/script/Scripting.cpp
-    src/script/ScriptHost.cpp
-    src/script/Bindings.cpp)
+    Runtime/script/Scripting.cpp
+    Runtime/script/ScriptHost.cpp
+    Runtime/script/Bindings.cpp)
 engine_settings(scripting)
 target_include_directories(scripting PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_compile_definitions(scripting PRIVATE PYTHON_ZIP="${PYTHON_NAME}.zip")
@@ -329,8 +337,47 @@ function(use_python target)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${python_embed_SOURCE_DIR}/${PYTHON_NAME}.dll ${python_embed_SOURCE_DIR}/python3.dll $<TARGET_FILE_DIR:${target}>
         COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different ${PYTHON_FILES} $<TARGET_FILE_DIR:${target}>/python
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/src/script/oryn.pyi $<TARGET_FILE_DIR:${target}>/python/oryn.pyi)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/Runtime/script/oryn.pyi $<TARGET_FILE_DIR:${target}>/python/oryn.pyi)
 endfunction()
+
+# What a finished game needs besides the player, in the folder redist/ beside the editor: the libraries of Visual C++, and
+# the licences of everything that is in the program.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+set(REDIST_FILES ${CMAKE_BINARY_DIR}/redist)
+foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
+    if(file MATCHES "/(msvcp140|msvcp140_atomic_wait|vcruntime140|vcruntime140_1)\\.dll$")
+        file(COPY "${file}" DESTINATION ${REDIST_FILES})
+    endif()
+endforeach()
+set(LICENCES "This program contains the following libraries.\n")
+foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu miniaudio nanobind)
+    file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/copying.txt)
+    if(licence)
+        list(GET licence 0 licence)
+        file(READ "${licence}" text)
+        string(APPEND LICENCES "\n\n======== ${library} ========\n\n${text}")
+    else()
+        message(WARNING "No licence found for ${library}")
+    endif()
+endforeach()
+file(READ ${nanobind_SOURCE_DIR}/ext/robin_map/LICENSE text)
+string(APPEND LICENCES "\n\n======== robin-map ========\n\n${text}")
+file(STRINGS ${Vulkan_INCLUDE_DIR}/Volk/volk.h text REGEX "Copyright")
+list(JOIN text "\n" text)
+string(APPEND LICENCES "\n\n======== volk (MIT licence) ========\n\n${text}\n")
+file(CONFIGURE OUTPUT ${REDIST_FILES}/licences.txt CONTENT "${LICENCES}" @ONLY)
+
+# Making a finished game from a project: only for the editor and the tests.
+add_library(bc7enc STATIC ${bc7enc_SOURCE_DIR}/bc7enc.c)
+target_include_directories(bc7enc SYSTEM PUBLIC ${bc7enc_SOURCE_DIR})
+add_library(building STATIC Editor/build/GameBuilder.cpp Editor/build/PrepareAssets.cpp)
+engine_settings(building)
+target_include_directories(building PUBLIC Editor)
+target_link_libraries(building PUBLIC runtime PRIVATE bc7enc meshoptimizer)
+if(MSVC)
+    target_compile_options(bc7enc PRIVATE /w)
+endif()
 
 # The agent tools work on the running game, too.
 target_link_libraries(agent PUBLIC runtime PRIVATE scripting)
@@ -338,36 +385,45 @@ target_link_libraries(agent PUBLIC runtime PRIVATE scripting)
 # ---------------------------------------------------------------------------
 # The editor, and a player for scenes
 # ---------------------------------------------------------------------------
-# Code of your own game: every .cpp file in game/ becomes part of the editor and of the player. See src/game/Game.h.
+# Code of your own game: every .cpp file in game/ becomes part of the editor and of the player. See Runtime/game/Game.h.
 file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/game/*.cpp)
 
 add_executable(VulkanEngine
     ${GAME_SOURCES}
-    src/main.cpp
-    src/core/FileDialog.cpp
-    src/core/ProcessMemory.cpp
-    src/editor/Editor.cpp
-    src/editor/EditorSession.cpp
-    src/editor/EditorGame.cpp
-    src/editor/EditorAnimation.cpp
-    src/editor/EditorHost.cpp
-    src/editor/EditorAssets.cpp
-    src/editor/EditorSound.cpp
-    src/editor/EditorScripts.cpp
-    src/editor/ThumbnailAtlas.cpp
-    src/plugins/PluginManager.cpp
-    src/plugins/McpPlugin.cpp
-    src/editor/Theme.cpp)
+    Editor/main.cpp
+    Editor/core/FileDialog.cpp
+    Editor/core/FileTypes.cpp
+    Editor/core/ProcessMemory.cpp
+    Editor/editor/Editor.cpp
+    Editor/editor/EditorSession.cpp
+    Editor/editor/EditorGame.cpp
+    Editor/editor/EditorAnimation.cpp
+    Editor/editor/EditorHost.cpp
+    Editor/editor/EditorAssets.cpp
+    Editor/editor/EditorSound.cpp
+    Editor/editor/EditorScripts.cpp
+    Editor/editor/EditorProject.cpp
+    Editor/editor/ThumbnailAtlas.cpp
+    Plugins/plugins/PluginManager.cpp
+    Plugins/plugins/McpPlugin.cpp
+    Editor/editor/Theme.cpp)
 engine_settings(VulkanEngine)
-target_link_libraries(VulkanEngine PRIVATE graphics agent)
+target_include_directories(VulkanEngine PRIVATE Editor)
+target_link_libraries(VulkanEngine PRIVATE graphics agent building)
 use_python(VulkanEngine)
+add_custom_command(TARGET VulkanEngine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different ${REDIST_FILES} $<TARGET_FILE_DIR:VulkanEngine>/redist)
+add_dependencies(VulkanEngine OrynPlayer)  # finished games are copies of it
 target_compile_definitions(VulkanEngine PRIVATE ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 if(WIN32)
     target_link_libraries(VulkanEngine PRIVATE comdlg32 ole32)  # file dialogs
 endif()
 
-add_executable(OrynPlayer src/player/main.cpp ${GAME_SOURCES})
+add_executable(OrynPlayer Runtime/player/main.cpp ${GAME_SOURCES})
 engine_settings(OrynPlayer)
+if(MSVC)  # a game has no console window
+    target_link_options(OrynPlayer PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
+endif()
 target_link_libraries(OrynPlayer PRIVATE graphics)
 use_python(OrynPlayer)
 
@@ -389,16 +445,20 @@ add_executable(engine_tests
     tests/animation_tests.cpp
     tests/animation_bench.cpp
     tests/audio_tests.cpp
-    tests/script_tests.cpp)
-target_include_directories(engine_tests PRIVATE src)
+    tests/script_tests.cpp
+    tests/project_tests.cpp
+    Editor/core/FileTypes.cpp)
+target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # bc7decomp
+target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
+target_include_directories(engine_tests PRIVATE Editor)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
-target_link_libraries(engine_tests PRIVATE runtime agent
+target_link_libraries(engine_tests PRIVATE runtime agent building
     meshoptimizer draco::draco)  # to make compressed test files
 use_python(engine_tests)
 target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs hierarchy cameras obj io physics character game animation audio scripts tools mcp gltf assets compression)
+foreach(suite jobs memory history ecs hierarchy cameras obj io physics character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

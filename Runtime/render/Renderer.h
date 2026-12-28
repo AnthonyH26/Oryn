@@ -1,0 +1,176 @@
+#pragma once
+
+#include "render/GpuScene.h"
+#include "render/RenderStats.h"
+#include "render/Swapchain.h"
+#include "scene/WorldTransforms.h"
+
+#include <entt/entity/entity.hpp>
+#include <glm/glm.hpp>
+
+#include <array>
+#include <span>
+#include <string>
+#include <vector>
+
+struct ImDrawData;
+class Camera;
+class Scene;
+class Window;
+
+// Draws the scene with as little work per object as possible. The CPU writes one small record per object, on all cores.
+// A compute shader then finds out what is visible in the picture and in each shadow map, and the GPU draws all objects
+// with the same mesh together. Shadow maps are only drawn again when something in them has changed.
+class Renderer {
+public:
+    struct Settings {
+        bool showGrid             = true;
+        bool showSelectionOutline = true;
+        // While looking through a camera of the scene: no grid and outline, and one entity (in a first-person view,
+        // the one whose eyes it is) is not drawn, though it still casts shadows.
+        bool         gameView = false;
+        entt::entity hidden   = entt::null;
+    };
+
+    Renderer(VulkanContext& ctx, Window& window);
+    ~Renderer();
+
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    // Draws the scene, then the UI draw data (may be null) on top.
+    void drawFrame(const Scene& scene, const Camera& camera, ImDrawData* ui);
+
+    // Reads back part of the next frame that is drawn (an empty rectangle means all of it).
+    void captureNextFrame(VkRect2D area, CaptureCallback done);
+
+    // Of the last frame that the GPU has finished.
+    const RenderStats& stats() const { return stats_; }
+
+    VkFormat              colorFormat() const { return swapchain_.format; }
+    VkFormat              depthFormat() const { return swapchain_.depthFormat; }
+    VkSampleCountFlagBits sampleCount() const { return swapchain_.samples; }
+    uint32_t              imageCount() const { return static_cast<uint32_t>(swapchain_.images.size()); }
+
+    Settings settings;
+
+private:
+    static constexpr uint32_t kFramesInFlight = 2;
+    static constexpr int      kShadowLayers   = 32;  // for the lights of the scene: a point light needs 6, others 1
+
+    struct Frame {
+        VkCommandBuffer cmd            = VK_NULL_HANDLE;
+        VkSemaphore     imageAvailable = VK_NULL_HANDLE;
+        VkFence         inFlight       = VK_NULL_HANDLE;
+        VkDescriptorSet descriptorSet  = VK_NULL_HANDLE;
+        VkQueryPool     timestamps     = VK_NULL_HANDLE;
+
+        // Written by the CPU. The larger ones grow with the scene.
+        GpuBuffer uniforms, instances, lights, commandTemplate, views, palettes;
+        // Written by the GPU: what to draw, and which lights reach which part of the view.
+        GpuBuffer commands, visible, cells;
+        GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
+
+        VkBuffer skins = VK_NULL_HANDLE, morphs = VK_NULL_HANDLE;  // that the descriptors refer to
+
+        GpuGarbage  garbage;
+        RenderStats stats;
+        uint32_t    commandCount = 0;  // in `drawn`
+    };
+
+    // A shadow map that has to be drawn in this frame.
+    struct ShadowView {
+        int       layer = -1;  // -1: the sun
+        glm::mat4 viewProj{1.0f};
+        uint32_t  excluded = 0;
+    };
+    // What a shadow map shows at the moment.
+    struct ShadowState {
+        glm::mat4 viewProj{0.0f};
+        uint64_t  casters = 0;  // checksum
+        uint32_t  owner   = 0xffffffffu;
+        bool      valid   = false;
+    };
+
+    struct Direct {
+        uint32_t drawable = 0, lod = 0, instance = 0;
+        float    distance = 0.0f;
+    };
+    // Everything that the CPU works out for a frame.
+    struct Prepared {
+        uint32_t                culled = 0;         // the first instances; the others are drawn directly
+        uint32_t                commandCount = 0, opaqueCommands = 0;
+        std::vector<ShadowView> shadows;
+        std::vector<Direct>     blended, grid, outline;
+    };
+
+    struct PipelineDesc {
+        VkPrimitiveTopology topology    = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPolygonMode       polygonMode = VK_POLYGON_MODE_FILL;
+        bool                depthBias   = false;
+        bool                shadowMap   = false;  // depth only, no MSAA
+        bool                blend       = false;
+        bool                cutout      = false;
+    };
+
+    void           createDescriptors();
+    void           createShadowMaps();
+    void           createPipelines();
+    VkPipeline     createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
+    VkPipeline     createComputePipeline(std::span<const uint32_t> shader);
+    VkShaderModule loadShader(std::span<const uint32_t> code);
+    void           createFrames();
+    void           recreateSwapchain();
+
+    void     reserve(Frame& frame, GpuBuffer& buffer, uint32_t binding, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory);
+    void     bind(Frame& frame, VkBuffer buffer, uint32_t binding);
+    Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
+    void     recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui);
+    void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);
+    void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout);
+    void     drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::vector<Direct>& draws);
+    void     readStats(Frame& frame);
+
+    struct Capture {
+        VkRect2D                    area{};
+        CaptureCallback done;
+    };
+    void recordCapture(VkCommandBuffer cmd, VkImage image);
+    void finishCaptures(Frame& frame);
+
+    VulkanContext& ctx_;
+    Window&        window_;
+    Swapchain      swapchain_;
+    GpuScene       gpuScene_;
+    WorldTransforms world_;
+
+    VkDescriptorSetLayout setLayout_            = VK_NULL_HANDLE;
+    VkDescriptorPool      descriptorPool_       = VK_NULL_HANDLE;
+    VkPipelineLayout      pipelineLayout_       = VK_NULL_HANDLE;
+    VkPipeline            solidPipeline_        = VK_NULL_HANDLE;
+    VkPipeline            cutoutPipeline_       = VK_NULL_HANDLE;
+    VkPipeline            blendPipeline_        = VK_NULL_HANDLE;
+    VkPipeline            wirePipeline_         = VK_NULL_HANDLE;  // null if fillModeNonSolid unsupported
+    VkPipeline            linePipeline_         = VK_NULL_HANDLE;
+    VkPipeline            shadowPipeline_       = VK_NULL_HANDLE;
+    VkPipeline            shadowCutoutPipeline_ = VK_NULL_HANDLE;
+    VkPipeline            cullPipeline_         = VK_NULL_HANDLE;
+    VkPipeline            lightsPipeline_       = VK_NULL_HANDLE;
+
+    GpuImage                               shadowMap_;     // of the sun
+    GpuImage                               lightShadows_;  // of the other lights: one array layer per view
+    std::vector<VkImageView>               lightShadowLayers_;
+    VkSampler                              shadowSampler_ = VK_NULL_HANDLE;
+    ShadowState                            sunShadow_;
+    std::array<ShadowState, kShadowLayers> layerShadows_{};
+    bool                                   shadowMapsReady_ = false;
+
+    VkCommandPool                      commandPool_ = VK_NULL_HANDLE;
+    std::array<Frame, kFramesInFlight> frames_{};
+    uint32_t                           frameIndex_      = 0;
+    float                              timestampPeriod_ = 0.0f;  // nanoseconds; 0 = not supported
+    RenderStats                        stats_;
+
+    std::vector<Capture> captures_;
+    GpuBuffer            captureBuffer_;  // exists only while a capture is in flight
+};
