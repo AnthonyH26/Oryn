@@ -1,5 +1,6 @@
 // The building blocks of games in the editor: joints, collision layers, navigation, and menus and displays.
 #include "editor/Editor.h"
+#include "ui/SettingsMenu.h"
 
 #include "editor/Theme.h"
 #include "runtime/SavedGames.h"
@@ -254,6 +255,13 @@ void Editor::drawAddUiMenu() {
     item("Slider", Kind::Slider, "Such as the volume: on_change() in a script");
     item("Toggle", Kind::Toggle, "On or off");
     item("Bar", Kind::Bar, "Such as health or progress; scripts set its value");
+    ImGui::Separator();
+    if (ImGui::MenuItem("Settings menu")) {
+        std::string message;
+        addSettingsMenu(message);
+        notify(message);
+    }
+    ImGui::SetItemTooltip("With everything that players can change (View > Game Settings). It works without a script,\nand can be changed like any other menu");
 }
 
 // Into the selected panel, or beside the selected element.
@@ -278,6 +286,7 @@ void Editor::drawUi(entt::entity e) {
     ui::propertyLabel("Enabled");
     checkbox("##enabled", &u.enabled);
 
+    if (u.kind != Kind::Panel && u.kind != Kind::Picture) chooseSetting(u.setting, u.kind);
     const char* const texts = "Text";
     ui::propertyLabel(texts);
     ImGui::InputTextMultiline("##text", &u.text, ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight() * 2.0f + ImGui::GetStyle().FramePadding.y * 2.0f));
@@ -336,6 +345,206 @@ void Editor::drawUi(entt::entity e) {
     if (u.kind == Kind::Slider || u.kind == Kind::Bar || u.kind == Kind::Toggle) color("Filled", u.fillColor);
     drag("Opacity", &u.opacity, 0.005f, 0.0f, 1.0f, "%.2f", "Of the background or the picture");
     drag("Corners", &u.radius, 0.2f, 0.0f, 10000.0f, "%.0f", "How round they are");
+}
+
+// What an element shows and changes by itself.
+void Editor::chooseSetting(std::string& setting, UiElement::Kind kind) {
+    using Kind                          = UiElement::Kind;
+    using S                             = GameSetting::Kind;
+    const std::vector<GameSetting> all  = project_.allSettings();
+    const auto                     name = [&](const std::string& s) -> std::string {
+        if (s.empty()) return "None";
+        if (s == "defaults") return "Sets everything back";
+        if (s == "close") return "Closes the menu";
+        if (s.starts_with("key:")) return "Key: " + s.substr(4);
+        for (const GameSetting& x : all) if (x.name == s) return x.label.empty() ? x.name : x.label;
+        return s + " (missing)";
+    };
+    ui::propertyLabel("Setting");
+    if (ImGui::BeginCombo("##setting", name(setting).c_str(), ImGuiComboFlags_HeightLarge)) {
+        const auto item = [&](const std::string& s) { if (ImGui::Selectable((name(s) + "##" + s).c_str(), s == setting)) setting = s; };
+        item("");
+        for (const GameSetting& s : all) {
+            const bool fits = kind == Kind::Text || (kind == Kind::Button && (s.kind == S::Choice || s.kind == S::Toggle)) || (kind == Kind::Toggle && s.kind == S::Toggle) ||
+                              ((kind == Kind::Slider || kind == Kind::Bar) && s.kind == S::Number);
+            if (fits && s.kind != S::Keys) item(s.name);
+        }
+        if (kind == Kind::Button) {
+            ImGui::Separator();
+            for (const InputAction& a : scene_.environment.input.actions) for (const InputBinding& b : a.bindings) {
+                if (GameSettings::sameDevice(b.source, b.source)) item("key:" + a.name + "/" + inputSourceName(b.source));
+            }
+            ImGui::Separator();
+            item("defaults");
+            item("close");
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Shows and changes this setting of the player, without a script. See View > Game Settings");
+}
+
+entt::entity Editor::addSettingsMenu(std::string& message) {
+    message = "Added a settings menu. Turn off Visible until your game opens it";
+    if (Project p = project_; p && p.letPlayersChooseAll()) {
+        std::string error;
+        if (changeProject(p, error)) message = "Added a settings menu. Players can change everything in it now, see View > Game Settings";
+    }
+    showGameUi_ = true;
+    return ::addSettingsMenu(scene_, project_.allSettings(), scene_.environment.input);
+}
+
+// What players can change, and how it is at first.
+void Editor::drawGameSettings() {
+    if (!showGameSettings_ || !project_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(60), viewportPos_.y + ui::px(50)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(560), ui::px(680)), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Game Settings", &showGameSettings_, ImGuiWindowFlags_NoDocking)) return ImGui::End();
+    // Taken over when an edit is finished, like in the Project window.
+    static std::vector<GameSetting> edited, shown;
+    static std::string              folder;
+    if (shown != project_.settings || folder != project_.folder) edited = shown = project_.settings, folder = project_.folder;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Players can change what is ticked. The rest stays as it is here. What a player has changed is kept on their computer, apart from saved games.");
+    ImGui::PopTextWrapPos();
+
+    std::vector<GameSetting> all    = GameSettings::complete(edited);
+    std::string              remove;
+    const float              square = ImGui::GetFrameHeight(), gap = ui::px(6);
+    if (ImGui::BeginTable("##settings", 4, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Players", ImGuiTableColumnFlags_WidthFixed, ui::px(60));
+        ImGui::TableSetupColumn("Setting", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("At first", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("##remove", ImGuiTableColumnFlags_WidthFixed, square);
+        ImGui::TableHeadersRow();
+        for (GameSetting& s : all) {
+            const GameSetting before = s;
+            const bool        known  = GameSettings::builtIn(s.name).has_value();
+            ImGui::PushID(s.name.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            checkbox("##players", &s.players);
+            ImGui::TableNextColumn();
+            if (known) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(s.name.starts_with("volume:") ? ("Volume: " + s.label).c_str() : s.label.c_str());
+            } else {
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                ImGui::InputText("##label", &s.label);
+            }
+            ImGui::SetItemTooltip("In scripts: game.settings[\"%s\"]", s.name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (s.name == GameSettings::kFullscreen || s.name == GameSettings::kResolution) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("%s", s.name == GameSettings::kFullscreen ? (project_.window.fullscreen ? "On, see View > Project" : "Off, see View > Project") : "See View > Project");
+            } else if (s.kind == GameSetting::Kind::Toggle) {
+                bool on = std::get<bool>(s.start);
+                checkbox("##start", &on);
+                s.start = on;
+            } else if (s.kind == GameSetting::Kind::Number) {
+                float value = static_cast<float>(std::get<double>(s.start));
+                if (ImGui::SliderFloat("##start", &value, static_cast<float>(s.min), static_cast<float>(s.max), "%.2f", ImGuiSliderFlags_AlwaysClamp)) s.start = std::clamp(static_cast<double>(value), s.min, s.max);
+                if (!known) {
+                    float range[2] = {static_cast<float>(s.min), static_cast<float>(s.max)};
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    if (ImGui::DragFloat2("##range", range, 0.05f, 0.0f, 0.0f, "%.2f") && range[0] < range[1]) {
+                        s.min   = range[0], s.max = range[1];
+                        s.start = std::clamp(std::get<double>(s.start), s.min, s.max);
+                    }
+                    ImGui::SetItemTooltip("The least and the most");
+                }
+            } else if (s.kind == GameSetting::Kind::Choice) {
+                const std::string start = std::get<std::string>(s.start);
+                if (ImGui::BeginCombo("##start", start.c_str())) {
+                    for (const std::string& o : s.options) if (ImGui::Selectable(o.c_str(), o == start)) s.start = o;
+                    ImGui::EndCombo();
+                }
+                if (!known) {
+                    std::string list;
+                    for (const std::string& o : s.options) list += (list.empty() ? "" : ", ") + o;
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    if (ImGui::InputText("##options", &list)) {
+                        std::vector<std::string> options;
+                        for (size_t from = 0; from <= list.size();) {
+                            const size_t to = std::min(list.find(',', from), list.size());
+                            std::string  o  = list.substr(from, to - from);
+                            // The last one is still being typed.
+                            if (!o.empty() && o.front() == ' ') o.erase(0, 1);
+                            if (!o.empty() || to < list.size()) options.push_back(o);
+                            from = to + 1;
+                        }
+                        if (options.empty()) options.push_back("");
+                        s.options = options;
+                        if (std::find(options.begin(), options.end(), start) == options.end()) s.start = options.front();
+                    }
+                    ImGui::SetItemTooltip("What there is to choose from, with commas between");
+                }
+            } else {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("See View > Input Mapping");
+            }
+            ImGui::TableNextColumn();
+            if (!known && ui::iconButton("##remove", ui::Icon::Trash, nullptr, ImVec2(square, square), false, ui::color::kTextDim)) remove = s.name;
+            ImGui::PopID();
+            if (s == before) continue;
+            const auto it = std::find_if(edited.begin(), edited.end(), [&](const GameSetting& x) { return x.name == s.name; });
+            if (it != edited.end()) *it = s;
+            else edited.push_back(s);
+        }
+        ImGui::EndTable();
+    }
+    if (!remove.empty()) std::erase_if(edited, [&](const GameSetting& s) { return s.name == remove; });
+
+    ui::sectionHeader("A setting of your own");
+    ImGui::SetNextItemWidth(ui::px(200));
+    ImGui::InputTextWithHint("##new", "Name, such as difficulty", &newSetting_);
+    const bool usable = !newSetting_.empty() && std::none_of(all.begin(), all.end(), [&](const GameSetting& s) { return s.name == newSetting_; }) &&
+                        GameSettings::problem({newSetting_, newSetting_}).empty();
+    ImGui::BeginDisabled(!usable);
+    const auto add = [&](const char* label, const GameSetting& s) {
+        ImGui::SameLine(0.0f, gap);
+        if (ImGui::Button(label)) edited.push_back(s), newSetting_.clear();
+    };
+    const std::string own = newSetting_;
+    std::string       label = own;  // "Friendly fire" for friendly_fire
+    std::replace(label.begin(), label.end(), '_', ' ');
+    if (!label.empty() && label[0] >= 'a' && label[0] <= 'z') label[0] -= 'a' - 'A';
+    using K               = GameSetting::Kind;
+    add("On or off", {own, label, K::Toggle, false, 0.0, 1.0, {}, true});
+    add("Number", {own, label, K::Number, 0.5, 0.0, 1.0, {}, true});
+    add("Choice", {own, label, K::Choice, std::string("Normal"), 0.0, 1.0, {"Easy", "Normal", "Hard"}, true});
+    ImGui::EndDisabled();
+    for (const AudioGroup& g : scene_.environment.audio.groups) {
+        const std::string name = "volume:" + g.name;
+        if (std::any_of(all.begin(), all.end(), [&](const GameSetting& s) { return s.name == name; })) continue;
+        if (ImGui::Button(("Add the volume of " + g.name).c_str())) {
+            GameSetting s = *GameSettings::builtIn(name);
+            s.players     = true;
+            edited.push_back(s);
+        }
+    }
+
+    ui::sectionHeader("While testing");
+    if (ImGui::Button("Forget what I have set")) {
+        if (playing()) runtime_->resetSettings();
+        else {
+            GameSettings mine = playerSettings();
+            std::string  problem;
+            mine.reset();
+            if (!mine.save(problem)) notify(problem, true);
+        }
+        notify("The settings are as for a new player");
+    }
+    ImGui::SetItemTooltip("While you play in the editor, your changes are kept as for any player.\nThis puts them back to how the game starts");
+
+    if (edited != project_.settings && !ImGui::IsAnyItemActive()) {
+        Project     p = project_;
+        std::string error;
+        p.settings = edited;
+        if (!changeProject(p, error)) notify("The settings could not be changed: " + error, true);
+        edited = shown = project_.settings;
+    }
+    ImGui::End();
 }
 
 void Editor::updateGameUi() {

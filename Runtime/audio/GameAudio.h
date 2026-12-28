@@ -46,6 +46,9 @@ public:
     uint32_t play(const AudioSource& settings, const std::optional<glm::vec3>& position);
     void     stopSound(uint32_t sound, float fadeSeconds);
 
+    // What the player has set: multiplies the volumes of the scene. "" = everything.
+    void setPlayerVolumes(std::map<std::string, float> volumes) { playerVolumes_ = std::move(volumes); }
+
     // "" or "Master" is the volume of everything. False if there is no such group.
     bool setVolume(Scene& scene, const std::string& group, float volume, float fadeSeconds);
 
@@ -95,6 +98,7 @@ private:
     AudioMixer                   mixer_;
     std::vector<Sound>           sounds_;
     std::unordered_set<EntityId> started_;  // sources that have started by themselves
+    std::map<std::string, float> playerVolumes_;
     std::map<std::string, Fade>  fades_;    // of volumes, by group
     uint32_t                     nextId_    = 1;
     EntityId                     listener_  = 0;

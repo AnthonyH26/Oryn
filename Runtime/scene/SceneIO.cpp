@@ -199,9 +199,24 @@ void read(const json& j, Light& c, Context&) {
     SceneJson::read(j, "range", c.range, 0.1f, 1000.0f);
 }
 
+const char* const kBodyShapes[] = {"mesh", "box", "sphere", "capsule", "cylinder", "hull"};
+const char* const kAxes[]   = {"x", "y", "z"};
+const char*       bodyShapeName(int i) { return kBodyShapes[i]; }
+
 json toJson(const RigidBody& c, const std::filesystem::path&) {
     json j = {{"type", bodyName(static_cast<int>(c.type))}, {"mass", c.mass}, {"friction", c.friction}, {"bounciness", c.bounciness}};
     if (c.layer != "Default") j["layer"] = c.layer;
+    if (c.shape != RigidBody::Shape::Mesh) {
+        j["shape"]       = bodyShapeName(static_cast<int>(c.shape));
+        j["shapeSize"]   = SceneJson::toJson(c.shapeSize);
+        j["shapeOffset"] = SceneJson::toJson(c.shapeOffset);
+        if (c.shape == RigidBody::Shape::Capsule || c.shape == RigidBody::Shape::Cylinder) j["shapeAxis"] = kAxes[std::clamp(c.shapeAxis, 0, 2)];
+    }
+    for (const auto& [key, locks] : {std::pair{"lockMove", &c.lockMove}, {"lockTurn", &c.lockTurn}}) {
+        std::string axes;
+        for (int i = 0; i < 3; ++i) if ((*locks)[i]) axes += kAxes[i];
+        if (!axes.empty()) j[key] = axes;
+    }
     return j;
 }
 
@@ -211,6 +226,23 @@ void read(const json& j, RigidBody& c, Context&) {
     SceneJson::read(j, "friction", c.friction, 0.0f, 2.0f);
     SceneJson::read(j, "bounciness", c.bounciness, 0.0f, 1.0f);
     read(j, "layer", c.layer);
+    readEnum(j, "shape", c.shape, bodyShapeName);
+    SceneJson::read(j, "shapeSize", c.shapeSize);
+    SceneJson::read(j, "shapeOffset", c.shapeOffset);
+    c.shapeSize   = glm::clamp(c.shapeSize, glm::vec3(0.001f), glm::vec3(1000.0f));
+    c.shapeOffset = glm::clamp(c.shapeOffset, glm::vec3(-1000.0f), glm::vec3(1000.0f));
+    if (std::string axis; read(j, "shapeAxis", axis), !axis.empty()) {
+        const size_t i = std::string("xyz").find(axis);
+        if (axis.size() != 1 || i == std::string::npos) throw std::runtime_error("shapeAxis must be x, y or z");
+        c.shapeAxis = static_cast<int>(i);
+    }
+    for (const auto& [key, locks] : {std::pair{"lockMove", &c.lockMove}, {"lockTurn", &c.lockTurn}}) {
+        if (!j.contains(key)) continue;
+        std::string axes;
+        if (!j.at(key).is_null()) read(j, key, axes);
+        if (axes.find_first_not_of("xyz") != std::string::npos) throw std::runtime_error(std::string(key) + " must be made of the letters x, y and z, such as \"xz\", or \"\"");
+        for (int i = 0; i < 3; ++i) (*locks)[i] = axes.find("xyz"[i]) != std::string::npos;
+    }
 }
 
 const char* const kJoints[] = {"fixed", "hinge", "slider", "ball", "spring"};
@@ -262,6 +294,9 @@ void read(const json& j, Joint& c, Context&) {
     read(j, "collide", c.collide);
 }
 
+const char* const kSettingKinds[] = {"toggle", "number", "choice", "keys"};
+const char*       settingKindName(int i) { return kSettingKinds[i]; }
+
 const char* const kUiKinds[] = {"panel", "text", "image", "button", "slider", "toggle", "bar"};
 const char* const kLayouts[] = {"free", "column", "row"};
 const char* const kAligns[]  = {"left", "center", "right"};
@@ -295,6 +330,7 @@ json toJson(const UiElement& c, const std::filesystem::path& dir) {
         if (c.kind != Kind::Toggle) j["min"] = c.min, j["max"] = c.max;
         if (c.kind == Kind::Slider) j["step"] = c.step;
     }
+    if (!c.setting.empty()) j["setting"] = c.setting;
     return j;
 }
 
@@ -332,6 +368,7 @@ void read(const json& j, UiElement& c, Context& ctx) {
     else SceneJson::read(j, "value", c.value, -1e9f, 1e9f);
     SceneJson::read(j, "step", c.step, 0.0f, 1e9f);
     SceneJson::read(j, "fillColor", c.fillColor);
+    read(j, "setting", c.setting);
 }
 
 const char* const kEffects[] = {"fire", "smoke", "sparks"};
@@ -998,6 +1035,49 @@ void SceneJson::read(const json& j, InputAction& a) {
         }
         a.bindings.push_back(b);
     }
+}
+
+json SceneJson::toJson(const GameSetting& s) {
+    json       j     = {{"name", s.name}};
+    const auto known = GameSettings::builtIn(s.name);
+    if (!known) j["kind"] = settingKindName(static_cast<int>(s.kind));
+    if (!s.label.empty() && !(known && known->label == s.label)) j["label"] = s.label;
+    if (s.kind != GameSetting::Kind::Keys) j["start"] = toJson(s.start);
+    if (s.kind == GameSetting::Kind::Number && !(known && known->min == s.min && known->max == s.max)) j["min"] = s.min, j["max"] = s.max;
+    if (s.kind == GameSetting::Kind::Choice && !known) j["options"] = s.options;
+    j["players"] = s.players;
+    return j;
+}
+
+GameSetting SceneJson::readSetting(const json& j) {
+    if (!j.is_object() || !j.contains("name")) throw std::runtime_error("a setting needs a name");
+    const std::string name  = j.at("name").get<std::string>();
+    const auto        known = GameSettings::builtIn(name);
+    GameSetting       s     = known ? *known : GameSetting{name, name};
+    if (j.contains("kind")) readEnum(j, "kind", s.kind, settingKindName);
+    else if (!known) {  // says itself what it is
+        if (j.contains("options")) s.kind = GameSetting::Kind::Choice;
+        else if (j.contains("start") && j.at("start").is_number()) s.kind = GameSetting::Kind::Number;
+    }
+    if (known && s.kind != known->kind) throw std::runtime_error("the setting \"" + name + "\" is a " + settingKindName(static_cast<int>(known->kind)));
+    s.label = j.value("label", s.label);
+    s.min   = j.value("min", s.min);
+    s.max   = j.value("max", s.max);
+    if (j.contains("options")) s.options = j.at("options").get<std::vector<std::string>>();
+    if (!known) {
+        if (s.kind == GameSetting::Kind::Number) s.start = s.min;
+        if (s.kind == GameSetting::Kind::Choice) s.start = s.options.empty() ? std::string() : s.options.front();
+        s.players = true;
+    }
+    if (const auto it = j.find("start"); it != j.end() && s.kind != GameSetting::Kind::Keys) {
+        if (it->is_boolean()) s.start = it->get<bool>();
+        else if (it->is_number() && s.kind == GameSetting::Kind::Number) s.start = it->get<double>();
+        else if (it->is_number_integer()) s.start = std::to_string(it->get<long long>());  // a choice such as 60
+        else s.start = it->get<std::string>();
+    }
+    s.players = j.value("players", s.players);
+    if (const std::string problem = GameSettings::problem(s); !problem.empty()) throw std::runtime_error(problem);
+    return s;
 }
 
 json SceneJson::toJson(const InputMap& input) {

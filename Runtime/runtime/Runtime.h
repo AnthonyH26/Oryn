@@ -75,6 +75,14 @@ public:
     // Between frames, and at once. The problem is empty if all went well; after loading, it can also be a warning.
     bool                         saveGame(const std::string& name, std::string& problem);
     bool                         loadGame(const std::string& name, std::string& problem);
+    // The settings that games have from now on, and the file in which those of the player are kept; "" = nowhere.
+    static void                  keepSettings(std::vector<GameSetting> settings, const std::string& file);
+    static GameSettings          savedSettings();  // what a game starts with now
+    const GameSettings&          settings() const { return settings_; }
+    bool                         setSetting(const std::string& name, const ScriptValue& value, std::string& problem);
+    bool                         setKey(const std::string& binding, InputSource key, std::string& problem);
+    void                         resetSettings();
+
     // For the ScriptRunner, whose timers go on in a saved game.
     struct TimerState {
         double due;
@@ -99,6 +107,7 @@ public:
     GameAudio&            audio() { return *audio_; }
     const GameAudio&      audio() const { return *audio_; }
     Navigators&           navigators() { return *navigators_; }
+    const PhysicsWorld&   physics() const { return *physics_; }
     Particles&            particles() { return particles_; }
     const GameUi&         ui() const { return ui_; }
     GameUi&               layoutUi();  // with everything at its current place
@@ -150,6 +159,10 @@ private:
     void begin(const nlohmann::ordered_json* saved = nullptr);
     void endScene();  // the scripts, and all that game code has registered
     void changeScene();
+    void useSettings();   // after they have changed
+    void showSettings();  // by the elements that are bound to one
+    void operate(const GameUi::Action& action);  // likewise, after the user used them
+    bool listenForKey(const RawInput& raw);      // while an element waits for one; true if it does
     void changeGame();  // saves or loads one, if game code asked for it
     void tell(const std::vector<std::string>& problems);
     std::filesystem::path root() const;
@@ -164,6 +177,11 @@ private:
     GameUi                             ui_;
     glm::vec2                          screen_{1920.0f, 1080.0f};
     float                              timeScale_ = 1.0f;
+    GameSettings                       settings_;
+    uint64_t                           settingsUsed_ = 0;
+    float                              settingsAge_  = 0.0f;  // seconds since the last change
+    EntityId                           listening_    = 0;     // the element that waits for a key
+    RawInput                           held_{};               // since before it did
     Input                              input_;
     std::optional<GameAudio>           audio_;
     Particles                          particles_;

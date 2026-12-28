@@ -29,6 +29,14 @@ public:
     // Display scaling factor (1.0 = 96 DPI, 1.5 = 150 %, ...).
     float contentScale() const;
 
+    bool fullscreen() const { return glfwGetWindowMonitor(window_) != nullptr; }
+    // Of the display that the window is on: its size now, and all that it can show, the smallest first.
+    glm::ivec2              displaySize() const;
+    std::vector<glm::ivec2> displaySizes() const;
+    // Full screen with this resolution, or the nearest one that the display can show; if it isn't exact, with the one it has. Or a
+    // window in the middle of the display: of exactly so many pixels, or of so many at 96 DPI like the constructor.
+    void setMode(bool fullscreen, int width, int height, bool exact);
+
     // Files dropped onto the window since the last call, as UTF-8 paths, and the pointer position at that time.
     std::vector<std::string> takeDroppedFiles(glm::vec2& position);
 
@@ -40,6 +48,7 @@ public:
     GLFWwindow* handle() const { return window_; }
 
 private:
+    GLFWmonitor* display() const;
     static void onFramebufferResize(GLFWwindow* window, int width, int height);
 
     static void onScroll(GLFWwindow* window, double x, double y);

@@ -14,6 +14,7 @@
 #include <vector>
 
 class Scene;
+namespace JPH { class Shape; }
 
 struct PlayerInput {
     glm::vec3 move{0.0f};    // desired horizontal direction, length <= 1
@@ -91,6 +92,7 @@ public:
     glm::vec3 feet(const Scene& scene, entt::entity e) const;
     // Of players. They stay down for as long as there is no room to stand up.
     bool  crouching(const Scene& scene, entt::entity e) const;
+    const JPH::Shape* crouchedShape(const Scene& scene, entt::entity e) const;  // null unless they do; to draw it
     float lowered(const Scene& scene, entt::entity e) const;  // by how many metres the head is lower than usual; changes smoothly
     // Whether the entity has a moving body of its own, and makes that move by itself in the next steps: over the ground by
     // `by` metres, and around y. It still collides on the way. Safe to call for different entities at once.

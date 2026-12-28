@@ -431,6 +431,39 @@ class Menu(Script):
     CHECK(!p.scene.find<UiElement>(menu)->visible && p.game->game().time() > 0.4f);
 }
 
+// Settings of the player from scripts.
+void testSettingsInScripts() {
+    const std::string path = write("settings.py", R"PY(from oryn import Script, game
+class Settings(Script):
+    def start(self):
+        s = game.settings
+        assert s["volume"] == 1 and s["vsync"] is True and s["fps_limit"] == "None" and "volume" in s and "nothing" not in s and "keys" not in s
+        assert "volume:Music" in s.names() and s.can_change("volume") and s.can_change("keys") and "60" in s.options("fps_limit")
+        s["volume"] = 0.5
+        s["fps_limit"] = 60
+        s["invert_y"] = True
+        assert s.text("volume") == "50 %" and s["fps_limit"] == "60"
+        for name, value, error in (("nothing", 1, KeyError), ("volume", "x", ValueError), ("fps_limit", "7", ValueError), ("volume", None, TypeError), ("volume", float("nan"), ValueError)):
+            try: s[name] = value
+            except error: pass
+            else: assert False, name
+        s.set_key("Jump/Space", "F")
+        assert s.key("Jump/Space") == "F"
+        try: s.set_key("Jump/Space", "PadA")
+        except ValueError as e: print(e)
+        self.button = game.spawn(name="Limit", ui={"kind": "button", "setting": "fps_limit"})
+        game.after(0.2, lambda: game.click(self.button))
+        game.after(0.4, s.reset)
+    def on_setting(self, event): print(event.name, event.text, game.settings[event.name] if event.name != "keys" else "")
+)PY");
+    Play p;
+    p.add("Settings", {{path, {}}});
+    p.run(0.3f);
+    CHECK(p.ok() && p.logs() == std::vector<std::string>({"PadA cannot take the place of F", "volume 50 % 0.5", "fps_limit 60 60", "invert_y On True", "keys  ", "fps_limit 75 75"}));
+    p.run(0.3f);
+    CHECK(p.ok() && p.game->settings().number("volume", 0) == 1.0 && p.game->settings().text("fps_limit") == "None");
+}
+
 // Joints, path finding and collision layers from scripts.
 void testBlocksInScripts() {
     const std::string path = write("blocks.py", R"PY(from oryn import Script, Vec3, game
@@ -530,6 +563,7 @@ void testScripts() {
     testBlocksInScripts();
     testListeners();
     testMenuScript();
+    testSettingsInScripts();
     testInterface();
     testEvents();
     testErrors();

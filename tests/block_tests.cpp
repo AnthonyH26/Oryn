@@ -2,6 +2,7 @@
 #include "check.h"
 #include "navigation/NavMesh.h"
 #include "particles/Particles.h"
+#include "physics/BodyOutlines.h"
 #include "physics/PhysicsWorld.h"
 #include "runtime/Runtime.h"
 #include "scene/Scene.h"
@@ -85,6 +86,220 @@ void testHinge() {
     e.remove<Joint>();
     runtime.step(1.0f);
     CHECK(e.position().y < 1.05f && e.jointPosition() == 0.0f);  // fell down
+}
+
+// A motor swings as often per second as it is told, whatever the body looks like and wherever it is held.
+void testMotors() {
+    const auto swing = [](const glm::vec3& size, const glm::vec3& anchor, Joint::Type type, float damping, float goal, bool free = false) {
+        World w;
+        w.scene.environment.gravity = 0.0f;
+        const entt::entity frame = free ? w.box({0, 5, 3}, {1, 1, 1}, RigidBody::Type::Dynamic, 4.0f) : entt::entity{entt::null};
+        const entt::entity door  = w.box({0, 5, 0}, size, RigidBody::Type::Dynamic, 20.0f);
+        Joint&             j     = w.joint(door, type, frame);
+        j.anchor                 = anchor;
+        j.motor                  = Joint::Motor::Position;
+        j.goal                   = goal;
+        j.damping                = damping;
+        const EntityId id        = w.scene.id(door);
+        Runtime        runtime(w.scene, w.camera);
+        const oryn::Entity e     = runtime.game().entity(id);
+        float          most = 0.0f, when = 0.0f;
+        for (int i = 1; i <= 120; ++i) {
+            runtime.step(1.0f / 60.0f);
+            if (e.jointPosition() / goal > most) most = e.jointPosition() / goal, when = static_cast<float>(i) / 60.0f;
+        }
+        return glm::vec3(most, when, e.jointPosition() / goal);
+    };
+    using T = Joint::Type;
+    // With 2 swings per second and a damping of 0.5, it goes up to 16 % too far after 0.29 s.
+    const auto good = [&](const glm::vec3& r) { return near1(r.x, 1.13f, 0.05f) && near1(r.y, 0.29f, 0.05f) && near1(r.z, 1.0f, 0.01f); };
+    CHECK(good(swing({1, 2, 0.08f}, {-0.5f, 0, 0}, T::Hinge, 0.5f, 90.0f)));
+    CHECK(good(swing({1, 2, 0.08f}, {0, 0, 0}, T::Hinge, 0.5f, 90.0f)));
+    CHECK(good(swing({0.25f, 0.3f, 0.02f}, {-0.125f, 0, 0}, T::Hinge, 0.5f, 90.0f)));
+    CHECK(good(swing({1, 2, 0.08f}, {-1.5f, 0.6f, 0}, T::Hinge, 0.5f, 45.0f)));
+    CHECK(good(swing({1, 2, 0.08f}, {0.5f, 1.0f, 0}, T::Slider, 0.5f, 1.0f)));
+    // Without swinging past its goal.
+    CHECK(swing({1, 2, 0.08f}, {-0.5f, 0, 0}, T::Hinge, 1.0f, 90.0f).x < 1.01f);
+    const glm::vec3 both = swing({1, 2, 0.08f}, {-0.5f, 0, 0}, T::Slider, 1.0f, 0.5f, true);
+    CHECK(both.x < 1.02f && near1(both.z, 1.0f, 0.02f));
+}
+
+void testShapeKinds() {
+    using S = RigidBody::Shape;
+    // How high something comes to rest that falls on the floor.
+    const auto rest = [](S shape, const glm::vec3& size, const glm::vec3& at, int axis = 1, PrimitiveType mesh = PrimitiveType::Cube) {
+        World              w;
+        const entt::entity e = w.scene.add(mesh, {0, 2, 0});
+        w.scene.transform(e).scale = {1, 2, 1};
+        RigidBody& b = *w.scene.find<RigidBody>(e);
+        b.type = RigidBody::Type::Dynamic, b.shape = shape, b.shapeSize = size, b.shapeOffset = at, b.shapeAxis = axis, b.bounciness = 0.0f;
+        b.lockTurn = glm::bvec3(true);
+        const EntityId id = w.scene.id(e);
+        Runtime        r(w.scene, w.camera);
+        r.step(2.0f);
+        return r.game().entity(id).position().y;
+    };
+    CHECK(near1(rest(S::Mesh, {1, 1, 1}, {0, 0, 0}), 1.0f, 0.03f));
+    CHECK(near1(rest(S::Box, {1, 0.5f, 1}, {0, 0, 0}), 0.5f, 0.03f));
+    CHECK(near1(rest(S::Box, {1, 0.5f, 1}, {0, 0.25f, 0}), 0.0f, 0.03f));  // its upper half
+    CHECK(near1(rest(S::Sphere, {0.5f, 0.5f, 0.5f}, {0, 0, 0}), 0.5f, 0.03f));  // as large as the longest side
+    CHECK(near1(rest(S::Capsule, {1, 1, 1}, {0, 0, 0}), 1.0f, 0.03f));
+    CHECK(near1(rest(S::Capsule, {2, 0.25f, 0.5f}, {0, 0, 0}, 0), 0.25f, 0.03f));  // lies along X
+    CHECK(near1(rest(S::Cylinder, {0.5f, 1, 0.5f}, {0, 0, 0}), 1.0f, 0.03f));
+    CHECK(near1(rest(S::Cylinder, {0.5f, 0.25f, 2}, {0, 0, 0}, 2), 0.25f, 0.03f));
+    CHECK(near1(rest(S::Hull, {1, 0.5f, 1}, {0, 0, 0}, 1, PrimitiveType::Cylinder), 0.5f, 0.04f));
+
+    // A sphere rolls down a slope, on which the same thing as a box stays. A trigger area can be round, too.
+    for (const S shape : {S::Box, S::Sphere}) {
+        World              w;
+        const entt::entity slope = w.box({0, 0, 0}, {30, 1, 30}, RigidBody::Type::Static), thing = w.box({0, 1.2f, 0}, {1, 1, 1});
+        w.scene.environment.groundCollision   = false;
+        w.scene.transform(slope).rotation     = {0, 0, 10};
+        w.scene.transform(thing).rotation     = {0, 0, 10};
+        w.scene.find<RigidBody>(thing)->shape = shape;
+        const EntityId id = w.scene.id(thing);
+        Runtime        r(w.scene, w.camera);
+        r.step(2.0f);
+        CHECK((r.game().entity(id).position().x < -1.0f) == (shape == S::Sphere));
+    }
+    World              w;
+    const entt::entity area = w.box({0, 1, 0}, {4, 4, 4}, RigidBody::Type::Trigger), corner = w.box({1.7f, 0.2f, 1.7f}, {0.3f, 0.3f, 0.3f}), middle = w.box({1.5f, 0.2f, 0}, {0.3f, 0.3f, 0.3f});
+    w.scene.find<RigidBody>(area)->shape = S::Sphere;
+    const EntityId in = w.scene.id(middle), out = w.scene.id(corner);
+    {
+        Runtime r(w.scene, w.camera);
+        r.step(0.5f);
+        CHECK(w.count(r, Event::Type::TriggerEnter) == 1);
+        CHECK(std::any_of(r.events().begin(), r.events().end(), [&](const Event& e) { return e.type == Event::Type::TriggerEnter && (e.other == in || e.entity == in); }));
+        CHECK(std::none_of(r.events().begin(), r.events().end(), [&](const Event& e) { return e.type == Event::Type::TriggerEnter && e.other == out; }));
+        // Changed while playing: now it is as large as it looks.
+        oryn::Entity a    = r.game().entity(w.scene.id(area));
+        RigidBody    body = *a.get<RigidBody>();
+        body.shape        = S::Box;
+        a.set(body);
+        r.step(0.2f);
+        CHECK(std::any_of(r.events().begin(), r.events().end(), [&](const Event& e) { return e.type == Event::Type::TriggerEnter && (e.other == out || e.entity == out); }));
+    }
+
+    // A player with a shape of its own, which also crouches with it.
+    World              p;
+    const entt::entity player = p.box({0, 1, 0}, {1, 2, 1});
+    p.scene.registry().emplace<PlayerController>(player);
+    p.scene.find<RigidBody>(player)->shape     = S::Capsule;
+    p.scene.find<RigidBody>(player)->shapeSize = {0.5f, 1, 0.5f};
+    p.box({0, 1, -3}, {0.4f, 2, 0.4f}, RigidBody::Type::Static);
+    const EntityId id = p.scene.id(player);
+    p.box({-0.75f, 1, -2}, {0.8f, 2, 0.4f}, RigidBody::Type::Static), p.box({0.75f, 1, -2}, {0.8f, 2, 0.4f}, RigidBody::Type::Static);
+    Runtime r(p.scene, p.camera);
+    r.step(1.0f, {}, glm::vec2(0, -1));
+    CHECK(near1(r.game().entity(id).position().z, -2.55f, 0.1f));  // through a gap of 0.7 m, up to the post
+}
+
+void testLocks() {
+    World              w;
+    const entt::entity flat = w.box({0, 5, 0}, {1, 1, 1}), upright = w.box({4, 1, 0}, {0.5f, 2, 0.5f}), fixed = w.box({8, 3, 0}, {1, 1, 1}), slab = w.box({0, 0.5f, 6}, {6, 1, 1}, RigidBody::Type::Static);
+    w.scene.transform(slab).rotation             = {20, 0, 0};
+    w.scene.find<RigidBody>(flat)->lockMove      = {false, false, true};
+    w.scene.find<RigidBody>(flat)->lockTurn      = {true, true, false};
+    w.scene.find<RigidBody>(upright)->lockTurn   = {true, false, true};
+    w.scene.find<RigidBody>(fixed)->lockMove     = w.scene.find<RigidBody>(fixed)->lockTurn = glm::bvec3(true);
+    const EntityId a = w.scene.id(flat), b = w.scene.id(upright), c = w.scene.id(fixed);
+    Runtime        r(w.scene, w.camera);
+    oryn::Entity   f = r.game().entity(a), u = r.game().entity(b), x = r.game().entity(c);
+    f.setVelocity({1, 0, 5});
+    u.applyImpulse({3, 0, 2}, u.position() + glm::vec3(0, 0.9f, 0));
+    x.setVelocity({3, 3, 3}), x.applyImpulse({5, 5, 5});
+    r.step(1.0f);
+    CHECK(near1(f.position().z, 0.0f, 1e-3f) && f.position().x > 0.5f && f.position().y < 1.5f && f.velocity().z == 0.0f);
+    CHECK(near1(glm::dot(u.rotation() * glm::vec3(0, 1, 0), glm::vec3(0, 1, 0)), 1.0f, 1e-4f) && u.position().x > 4.05f);
+    CHECK(glm::distance(x.position(), glm::vec3(8, 3, 0)) < 1e-4f && x.velocity() == glm::vec3(0.0f));
+    // Free again.
+    RigidBody body = *x.get<RigidBody>();
+    body.lockMove  = {true, false, true};
+    x.set(body);
+    r.step(1.0f);
+    CHECK(near1(x.position().y, 0.5f, 0.05f) && near1(x.position().x, 8.0f, 1e-3f));
+}
+
+void testOutlines() {
+    World              w;
+    const entt::entity box = w.box({0, 1, 0}, {1, 1, 1}, RigidBody::Type::Static), ball = w.box({3, 1, 0}, {1, 1, 1});
+    w.scene.find<RigidBody>(ball)->shape = RigidBody::Shape::Sphere;
+    const entt::entity ramp = w.scene.add(PrimitiveType::Cylinder, {-3, 1, 0});
+    w.scene.find<RigidBody>(ramp)->type = RigidBody::Type::Static, w.scene.find<RigidBody>(ramp)->shape = RigidBody::Shape::Hull;
+    const glm::mat4        all = glm::scale(glm::mat4(1.0f), glm::vec3(0.01f, 0.01f, 0.01f)) * glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, 50));
+    BodyOutlines           outlines;
+    std::vector<DebugLine> lines;
+    outlines.collect(w.scene, nullptr, all, lines, box);
+    CHECK(lines.size() == 12);
+    for (const DebugLine& l : lines) for (const glm::vec3& p : {l.from, l.to}) {
+        const glm::vec3 d = glm::abs(p - glm::vec3(0, 1, 0));
+        CHECK(glm::all(glm::lessThan(glm::abs(d - 0.5f), glm::vec3(1e-3f))));
+    }
+    lines.clear();
+    outlines.collect(w.scene, nullptr, all, lines, ball);
+    CHECK(lines.size() == 96);
+    for (const DebugLine& l : lines) CHECK(near1(glm::distance(l.from, glm::vec3(3, 1, 0)), 0.5f, 1e-3f));
+    lines.clear();
+    outlines.collect(w.scene, nullptr, all, lines, ramp);
+    CHECK(lines.size() > 40 && lines.size() < 400);  // a hull, without the lines across its flat ends
+    lines.clear();
+    outlines.collect(w.scene, nullptr, all, lines);
+    CHECK(lines.size() > 150);
+    lines.clear();
+    outlines.collect(w.scene, nullptr, glm::translate(glm::mat4(1.0f), glm::vec3(100, 0, 0)), lines);  // nothing in the picture
+    CHECK(lines.empty());
+
+    // Too many: boxes instead, and never more than so many.
+    World many;  // all at once, as adding them one by one takes long
+    many.scene.find<RigidBody>(many.box({0, 0, 0}, {0.5f, 0.5f, 0.5f}))->shape = RigidBody::Shape::Sphere;
+    SceneState state = many.scene.state();
+    for (int i = 1; i < 6000; ++i) {
+        EntityData d              = state.entities[0];
+        d.id                      = state.entities[0].id + static_cast<EntityId>(i);
+        d.transform.position      = {static_cast<float>(i % 80) - 40.0f, 0.0f, static_cast<float>(i / 80) - 40.0f};
+        state.entities.push_back(std::move(d));
+    }
+    many.scene.load(std::move(state));
+    lines.clear();
+    const auto begin = std::chrono::steady_clock::now();
+    outlines.collect(many.scene, nullptr, all, lines);
+    std::cerr << "  outlines of 6000 bodies: " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count() << " ms, " << lines.size() << " lines\n";
+    CHECK(lines.size() > 100000 && lines.size() <= BodyOutlines::kMaxLines);
+}
+
+// The ground that others walk on knows the shapes, too: a tree is only in the way with its trunk.
+void testShapesInTheWay() {
+    for (const bool trunk : {false, true}) {
+        World              w;
+        const entt::entity tree = w.box({0, 2, 0}, {6, 4, 6}, RigidBody::Type::Static);
+        if (trunk) {
+            RigidBody& b = *w.scene.find<RigidBody>(tree);
+            b.shape = RigidBody::Shape::Cylinder, b.shapeSize = {0.1f, 1, 0.1f};
+        }
+        NavMesh ground;
+        ground.update(w.scene);
+        const NavMesh::Path path = ground.path({-8, 0, 1.5f}, {8, 0, 1.5f});
+        float               length = 0.0f;
+        for (size_t i = 1; i < path.points.size(); ++i) length += glm::distance(path.points[i - 1], path.points[i]);
+        CHECK(path.complete && (trunk ? length < 16.2f : length > 16.5f));
+    }
+}
+
+void testShapeFiles() {
+    SceneState  state, back;
+    EntityData  e;
+    RigidBody   b;
+    b.shape = RigidBody::Shape::Capsule, b.shapeSize = {0.5f, 1, 0.25f}, b.shapeOffset = {0, -0.25f, 0}, b.shapeAxis = 2;
+    b.lockMove = {false, false, true}, b.lockTurn = {true, false, true};
+    e.id = 1, e.name = "Log", e.get<RigidBody>() = b;
+    state.entities.push_back(e);
+    std::string warning;
+    auto        j = SceneJson::toJson(state, {});
+    const auto  text = j.dump();
+    SceneJson::read(j, back, std::filesystem::path(), warning);
+    CHECK(back.entities.size() == 1 && back.entities[0].get<RigidBody>() == b);
+    CHECK(text.find("\"lockTurn\":\"xz\"") != std::string::npos && text.find("\"shapeAxis\":\"z\"") != std::string::npos);
 }
 
 void testOtherJoints() {
@@ -451,8 +666,17 @@ void benchNavigation() {
     std::cout << all.size() << " walkers: " << with << " ms for each step, " << ms(start) / 120 << " ms while they stand; " << going << " still on their way after 5 s\n";
 }
 
+void testShapes() {
+    testShapeKinds();
+    testLocks();
+    testOutlines();
+    testShapesInTheWay();
+    testShapeFiles();
+}
+
 void testJoints() {
     testHinge();
+    testMotors();
     testOtherJoints();
     testBreaking();
     testCar();

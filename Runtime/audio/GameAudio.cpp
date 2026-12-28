@@ -167,6 +167,7 @@ AudioMixer::Control GameAudio::hear(const Scene& scene, Sound& s) const {
     const AudioSource& a = s.settings;
     float              volume = a.volume * s.scale * scene.environment.audio.volume;
     for (const AudioGroup& g : scene.environment.audio.groups) if (g.name == a.group) volume *= g.volume;
+    for (const auto& [group, v] : playerVolumes_) if (group.empty() || group == a.group) volume *= v;
     float left = 1.0f, right = 1.0f;
     s.distance = -1.0f;
     if (a.spatial && s.position) {

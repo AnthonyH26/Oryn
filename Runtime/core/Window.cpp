@@ -88,6 +88,79 @@ Window::~Window() {
     glfwTerminate();
 }
 
+GLFWmonitor* Window::display() const {
+    if (GLFWmonitor* full = glfwGetWindowMonitor(window_)) return full;
+    int x, y, w, h, count = 0;
+    glfwGetWindowPos(window_, &x, &y);
+    glfwGetWindowSize(window_, &w, &h);
+    GLFWmonitor** all = glfwGetMonitors(&count);
+    for (int i = 0; i < count; ++i) {
+        int                left, top;
+        const GLFWvidmode* mode = glfwGetVideoMode(all[i]);
+        glfwGetMonitorPos(all[i], &left, &top);
+        if (mode && x + w / 2 >= left && x + w / 2 < left + mode->width && y + h / 2 >= top && y + h / 2 < top + mode->height) return all[i];
+    }
+    return glfwGetPrimaryMonitor();
+}
+
+glm::ivec2 Window::displaySize() const {
+    GLFWmonitor*       monitor = display();
+    // While a game shows another resolution, the largest one is that of the desktop.
+    if (glfwGetWindowMonitor(window_)) if (const auto all = displaySizes(); !all.empty()) return all.back();
+    const GLFWvidmode* mode = monitor ? glfwGetVideoMode(monitor) : nullptr;
+    return mode ? glm::ivec2(mode->width, mode->height) : glm::ivec2(1920, 1080);
+}
+
+std::vector<glm::ivec2> Window::displaySizes() const {
+    std::vector<glm::ivec2> sizes;
+    int                     count = 0;
+    GLFWmonitor*            monitor = display();
+    const GLFWvidmode*      modes   = monitor ? glfwGetVideoModes(monitor, &count) : nullptr;
+    for (int i = 0; i < count; ++i) if (modes[i].width >= 1024 && modes[i].height >= 600) sizes.push_back({modes[i].width, modes[i].height});
+    std::sort(sizes.begin(), sizes.end(), [](const glm::ivec2& a, const glm::ivec2& b) { return a.x != b.x ? a.x < b.x : a.y < b.y; });
+    sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+    return sizes;
+}
+
+void Window::setMode(bool fullscreen, int width, int height, bool exact) {
+    GLFWmonitor* monitor = display();
+    if (!monitor) return;
+    GLFWmonitor* full = glfwGetWindowMonitor(window_);
+    if (fullscreen) {
+        // Going back from another resolution, GLFW first has to give the display its own again.
+        if (full && !exact) glfwSetWindowMonitor(window_, nullptr, 100, 100, 640, 400, GLFW_DONT_CARE);
+        const GLFWvidmode mode = *glfwGetVideoMode(monitor);
+        if (!exact) width = mode.width, height = mode.height;
+        int rate = mode.refreshRate;
+        if (exact) {  // the fastest that it can do with this size
+            int                count = 0;
+            const GLFWvidmode* modes = glfwGetVideoModes(monitor, &count);
+            int                best  = 0;
+            for (int i = 0; i < count; ++i) if (modes[i].width == width && modes[i].height == height) best = std::max(best, modes[i].refreshRate);
+            if (best) rate = best;
+        }
+        glfwSetWindowSizeLimits(window_, GLFW_DONT_CARE, GLFW_DONT_CARE, GLFW_DONT_CARE, GLFW_DONT_CARE);
+        glfwSetWindowMonitor(window_, monitor, 0, 0, width, height, rate);
+        return;
+    }
+    if (full) {  // so that the display has its own resolution back when the place is worked out
+        glfwSetWindowMonitor(window_, nullptr, 100, 100, 640, 400, GLFW_DONT_CARE);
+        useDarkTitleBar(window_);
+    }
+    if (glfwGetWindowAttrib(window_, GLFW_MAXIMIZED)) glfwRestoreWindow(window_);
+    int   x, y, w, h, left = 0, top = 0, right = 0, bottom = 0;
+    float scale = 1.0f;
+    glfwGetMonitorWorkarea(monitor, &x, &y, &w, &h);
+    glfwGetMonitorContentScale(monitor, &scale, nullptr);
+    glfwGetWindowFrameSize(window_, &left, &top, &right, &bottom);
+    if (!exact) width = std::min(static_cast<int>(static_cast<float>(width) * scale), w * 9 / 10), height = std::min(static_cast<int>(static_cast<float>(height) * scale), h * 9 / 10);
+    width  = std::min(width, w - left - right);
+    height = std::min(height, h - top - bottom);
+    glfwSetWindowSizeLimits(window_, std::min(static_cast<int>(320 * scale), width), std::min(static_cast<int>(200 * scale), height), GLFW_DONT_CARE, GLFW_DONT_CARE);
+    glfwSetWindowSize(window_, width, height);
+    glfwSetWindowPos(window_, x + (w - width - left - right) / 2 + left, y + (h - height - top - bottom) / 2 + top);
+}
+
 bool Window::shouldClose() const { return glfwWindowShouldClose(window_); }
 
 void Window::pollEvents() { glfwPollEvents(); }

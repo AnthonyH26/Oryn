@@ -174,6 +174,7 @@ void Editor::drawEvents() {
                     case T::Arrive: text = a + (e.text.empty() ? " has arrived" : " cannot get to its goal") + (e.other ? ": " + b : ""); break;
                     case T::Click: text = a + " was clicked"; break;
                     case T::Change: text = a + " is now " + e.text; break;
+                    case T::Setting: text = "Setting " + e.name + (e.text.empty() ? " changed" : " is now " + e.text); break;
                     case T::Created: text = a + " was created"; break;
                     case T::Animation: text = a + ": " + e.text; break;
                     case T::SoundStart: text = (e.entity ? a + " plays " : "Plays ") + e.text; break;
@@ -196,21 +197,4 @@ void Editor::drawEvents() {
         } else ImGui::EndChild();
     }
     ImGui::End();
-}
-
-void Editor::drawBody(entt::entity e, bool selected) {
-    const glm::mat4 m = scene_.world(e).matrix();
-    glm::vec2       corners[8];
-    for (int i = 0; i < 8; ++i) {
-        const glm::vec4 p = m * glm::vec4(i & 1 ? 0.5f : -0.5f, i & 2 ? 0.5f : -0.5f, i & 4 ? 0.5f : -0.5f, 1.0f);
-        if (!projectToScreen(glm::vec3(p), corners[i])) return;
-    }
-    ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    for (int i = 0; i < 8; ++i) {
-        for (const int bit : {1, 2, 4}) {
-            if (i & bit) continue;
-            const glm::vec2 a = corners[i], b = corners[i | bit];
-            dl->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), selected ? ui::color::kAccent : ui::color::kTextDim, ui::px(selected ? 1.5f : 1.0f));
-        }
-    }
 }

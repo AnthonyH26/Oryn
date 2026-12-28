@@ -472,6 +472,7 @@ struct ProjectHost final : EngineHost {
         return true;
     }
     GameBuild gameBuild() const override { return made; }
+    GameSettings playerSettings() const override { return GameSettings(open.allSettings(), files::toUtf8(files::toPath(open.folder) / "player.json")); }
 
     Scene&  scene() override { return theScene; }
     Camera& camera() override { return theCamera; }
@@ -495,7 +496,7 @@ struct ProjectHost final : EngineHost {
     entt::entity viewedCamera() const override { return entt::null; }
     void         viewCamera(entt::entity, float) override {}
     glm::vec3 freeSpot(float) const override { return glm::vec3(0.0f); }
-    void      capture(bool, CaptureCallback) override {}
+    void      capture(bool, bool, CaptureCallback) override {}
     PerformanceStats performance() const override { return {}; }
     void      notify(const std::string&, bool) override {}
 };
@@ -529,6 +530,16 @@ void testProjectTools() {
     CHECK(last["scenes"].size() == 1 && last["ownInput"] == true && loadProject(host.open.filePath()) == host.open && host.open.include.size() == 1);
     for (const json& bad : {json{{"startScene", "scenes/b.scene"}}, json{{"include", {"../x"}}}, json{{"leaveOut", {"scenes/b.scene"}}}, json{{"name", "a/b"}}, json{{"input", "x"}}, json{{"window", {{"width", -5}}}}}) CHECK(!call("set_project", bad));
     CHECK(loadProject(host.open.filePath()) == host.open);
+    // Settings of players.
+    CHECK(call("set_project", {{"settings", {{{"name", "volume"}, {"players", true}, {"start", 0.5}}, {{"name", "difficulty"}, {"options", {"Easy", "Hard"}}}}}}) && host.open.settings.size() == 2);
+    CHECK(call("set_project", {{"settings", {{{"name", "volume"}, {"start", 0.8}}}}}) && host.open.settings[0].players && host.open.settings[0].start == ScriptValue(0.8) && host.open.settings[1].players);
+    for (const json& bad : {json{{"name", "volume"}, {"start", 2}}, json{{"name", "resolution"}, {"start", "1 x 1"}}, json{{"name", "vsync"}, {"kind", "number"}}, json{{"name", "a/b"}}, json{{"players", true}}}) CHECK(!call("set_project", {{"settings", {bad}}}));
+    CHECK(!call("set_project", {{"removeSettings", {"nothing"}}}) && loadProject(host.open.filePath()) == host.open);
+    CHECK(call("player_settings", {{"set", {{"volume", 0.3}, {"difficulty", "Hard"}}}}) && last["settings"]["difficulty"] == "Hard" && call("player_settings", json::object()) && last["settings"]["volume"] == 0.3);
+    CHECK(!call("player_settings", {{"set", {{"vsync", false}}}}) && !call("player_settings", {{"keys", {{"Jump/Space", "F"}}}}));
+    CHECK(call("set_project", {{"settings", {{{"name", "keys"}, {"players", true}}}}}) && call("player_settings", {{"keys", {{"Jump/Space", "F"}}}}) && last["keys"]["Jump/Space"] == "F");
+    CHECK(call("player_settings", {{"reset", true}}) && last["keys"].empty() && last["settings"]["difficulty"] == "Easy");
+    CHECK(call("set_project", {{"removeSettings", {"difficulty"}}}) && host.open.settings.size() == 2);
     CHECK(call("open_project", {{"path", host.open.filePath()}}) && !call("open_project", {{"path", host.open.folder}}) && !call("open_project", {{"path", files::toUtf8(dir / "none.oryn")}}));
 
     for (const char* bad : {"../out", "C:/out"}) CHECK(!call("build_game", {{"folder", bad}}) && host.made.number == 0);

@@ -50,18 +50,48 @@ std::vector<std::string> Project::scenes() const {
     return list;
 }
 
+std::vector<GameSetting> Project::allSettings() const {
+    std::vector<GameSetting> all = GameSettings::complete(settings);
+    for (GameSetting& s : all) {
+        if (folder.empty()) s.players = true;
+        if (s.name == GameSettings::kFullscreen) s.start = window.fullscreen;
+        if (s.name == GameSettings::kResolution) s.start = std::string(GameSettings::kAutomatic);
+    }
+    return all;
+}
+
+bool Project::letPlayersChooseAll() {
+    if (std::any_of(settings.begin(), settings.end(), [](const GameSetting& s) { return s.players; })) return false;
+    for (GameSetting& known : GameSettings::builtIn()) {
+        const auto it = std::find_if(settings.begin(), settings.end(), [&](const GameSetting& s) { return s.name == known.name; });
+        if (it != settings.end()) it->players = true;
+        else settings.push_back(known), settings.back().players = true;
+    }
+    return true;
+}
+
 void Project::use() const { InputMap::setDefaults(input ? *input : InputMap::builtIn()); }
 
-std::string savedGamesFolder(const Project& project, const std::string& scene, bool finished) {
-    if (finished) return files::toUtf8(files::toPath(files::userFolder(project.name)) / "saves");
-    // Two projects can have the same name.
+namespace {
+// Of a project or scene that is being made. Two projects can have the same name.
+std::string workName(const Project& project, const std::string& scene) {
     const std::string file = project ? project.filePath() : scene.empty() ? "" : files::normalized(scene);
     uint32_t          hash = 2166136261u;
     for (const unsigned char c : file) hash = (hash ^ static_cast<uint32_t>(std::tolower(c))) * 16777619u;
     char number[16];
     std::snprintf(number, sizeof(number), " %08x", hash);
-    const std::string name = file.empty() ? "Untitled" : files::toUtf8(files::toPath(file).stem()) + number;
-    return files::toUtf8(files::toPath(files::userFolder("Oryn Editor")) / "saves" / files::toPath(name));
+    return file.empty() ? "Untitled" : files::toUtf8(files::toPath(file).stem()) + number;
+}
+}  // namespace
+
+std::string savedGamesFolder(const Project& project, const std::string& scene, bool finished) {
+    if (finished) return files::toUtf8(files::toPath(files::userFolder(project.name)) / "saves");
+    return files::toUtf8(files::toPath(files::userFolder("Oryn Editor")) / "saves" / files::toPath(workName(project, scene)));
+}
+
+std::string playerSettingsFile(const Project& project, const std::string& scene, bool finished) {
+    if (finished) return files::toUtf8(files::toPath(files::userFolder(project.name)) / "settings.json");
+    return files::toUtf8(files::toPath(files::userFolder("Oryn Editor")) / "player settings" / files::toPath(workName(project, scene) + ".json"));
 }
 
 std::string projectNameProblem(const std::string& name) {
@@ -84,6 +114,10 @@ std::string projectProblem(const Project& p) {
         inside(p.assets);
         if (!p.startScene.empty() && files::extension(inside(p.startScene)) != ".scene") return "the start scene must be a .scene file";
         for (const auto* list : {&p.include, &p.leaveOut}) for (const std::string& f : *list) inside(f);
+        for (size_t i = 0; i < p.settings.size(); ++i) {
+            if (std::string problem = GameSettings::problem(p.settings[i]); !problem.empty()) return problem;
+            for (size_t k = 0; k < i; ++k) if (p.settings[k].name == p.settings[i].name) return "there are two settings with the name \"" + p.settings[i].name + "\"";
+        }
     } catch (const std::exception& e) {
         return e.what();
     }
@@ -115,6 +149,7 @@ Project loadProject(const std::string& requested) {
         SceneJson::read(*it, map);
         p.input = std::move(map.actions);
     }
+    if (const auto it = j.find("settings"); it != j.end()) for (const json& s : *it) p.settings.push_back(SceneJson::readSetting(s));
     if (const std::string problem = projectProblem(p); !problem.empty()) throw std::runtime_error(problem);
     return p;
 }
@@ -130,6 +165,7 @@ void saveProject(const Project& p) {
         map.actions = *p.input;
         j["input"]  = SceneJson::toJson(map);
     }
+    for (const GameSetting& s : p.settings) j["settings"].push_back(SceneJson::toJson(s));
     files::write(p.filePath(), j.dump(2) + "\n");
 }
 

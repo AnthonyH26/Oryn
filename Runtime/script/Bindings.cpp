@@ -101,7 +101,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"mesh", {"shape", "model"}},
     {"material", {"color", "gradient", "roughness", "metallic", "emissive", "imported", "color_map", "normal_map", "metallic_roughness_map", "tiling"}},
     {"light", {"type", "color", "intensity", "range", "angle", "softness", "shadows"}},
-    {"rigidBody", {"type", "mass", "friction", "bounciness", "layer"}},
+    {"rigidBody", {"type", "mass", "friction", "bounciness", "layer", "shape", "shape_size", "shape_offset", "shape_axis", "lock_move", "lock_turn"}},
     {"joint", {"type", "target", "anchor", "axis", "limited", "min", "max", "motor", "speed", "goal", "force", "friction", "stiffness", "damping", "target_anchor",
                "length", "break_force", "collide"}},
     {"player", {"move_speed", "sprint_speed", "walk_speed", "crouch_speed", "acceleration", "air_control", "jump_height", "jump_buffer", "coyote_time",
@@ -114,7 +114,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"sound", {"file", "start", "event", "volume", "pitch", "loop", "group", "spatial", "full_distance", "range"}},
     {"listener", {}},
     {"ui", {"kind", "visible", "enabled", "order", "anchor", "offset", "size", "stretch", "layout", "gap", "padding", "color", "opacity", "radius", "text",
-            "text_color", "font_size", "align", "image", "value", "min", "max", "step", "fill_color"}},
+            "text_color", "font_size", "align", "image", "value", "min", "max", "step", "fill_color", "setting"}},
     {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "size",
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
     {"scripts", {"files"}}};
@@ -185,6 +185,23 @@ oryn::Event::Type eventType(const std::string& name) {
 
 struct PyGame {};
 struct PyInput {};
+struct PySettings {};
+
+ScriptValue settingValue(nb::handle v) {
+    if (nb::isinstance<nb::bool_>(v)) return nb::cast<bool>(v);
+    if (nb::isinstance<nb::int_>(v) || nb::isinstance<nb::float_>(v)) {
+        const double d = nb::cast<double>(v);
+        if (!std::isfinite(d)) throw nb::value_error("the number must be finite");
+        return d;
+    }
+    if (nb::isinstance<nb::str>(v)) return nb::cast<std::string>(v);
+    throw nb::type_error("a setting is a bool, a number or a text");
+}
+const GameSetting& settingNamed(const std::string& name) {
+    const GameSetting* s = game().settings().find(name);
+    if (s && s->kind != GameSetting::Kind::Keys) return *s;
+    throw nb::key_error(("there is no setting \"" + name + "\"").c_str());
+}
 
 struct PyEvent {
     std::string           type, name, otherName, text;
@@ -541,8 +558,34 @@ NB_MODULE(oryn, m) {
         .def("delete_saved_game", [](const PyGame&, const std::string& name) { return game().deleteSavedGame(name); }, "name"_a)
         .def_prop_ro("saved_games", [](const PyGame&) { return game().savedGames(); })
         .def_prop_rw("data", [](const PyGame&) { return host().sharedData(); }, [](const PyGame&, nb::handle dict) { host().setSharedData(dict); })
+        .def_prop_ro("settings", [](const PyGame&) { return PySettings{}; })
         .def("quit", [](const PyGame&) { game().quit(); })
         .def("log", [](const PyGame&, const std::string& text) { game().log(text); }, "text"_a);
+
+    nb::class_<PySettings>(m, "Settings")
+        .def("__getitem__", [](const PySettings&, const std::string& name) { settingNamed(name); return toPython(*game().setting(name), false); }, "name"_a)
+        .def("__setitem__", [](const PySettings&, const std::string& name, nb::handle value) {
+                settingNamed(name);
+                std::string problem;
+                if (!host().runtime().setSetting(name, settingValue(value), problem)) throw nb::value_error(problem.c_str()); }, "name"_a, "value"_a)
+        .def("__contains__", [](const PySettings&, const std::string& name) { const GameSetting* s = game().settings().find(name); return s && s->kind != GameSetting::Kind::Keys; }, "name"_a)
+        .def("names", [](const PySettings&) {
+                std::vector<std::string> names;
+                for (const GameSetting& s : game().settings().all()) if (s.kind != GameSetting::Kind::Keys) names.push_back(s.name);
+                return names; })
+        .def("can_change", [](const PySettings&, const std::string& name) { const GameSetting* s = game().settings().find(name); return s && s->players; }, "name"_a)
+        .def("options", [](const PySettings&, const std::string& name) { return settingNamed(name).options; }, "name"_a)
+        .def("text", [](const PySettings&, const std::string& name) { settingNamed(name); return game().settings().text(name); }, "name"_a)
+        .def("reset", [](const PySettings&) { game().resetSettings(); })
+        .def("key", [](const PySettings&, const std::string& binding) {
+                const auto key = game().settings().key(binding, host().runtime().scene().environment.input);
+                if (!key) throw nb::key_error(("there is no key \"" + binding + "\" in the input mapping").c_str());
+                return std::string(inputSourceName(*key)); }, "binding"_a)
+        .def("set_key", [](const PySettings&, const std::string& binding, const std::string& key) {
+                InputSource source{};
+                if (!findInputSource(key, source)) throw nb::value_error(("there is no key \"" + key + "\"").c_str());
+                std::string problem;
+                if (!host().runtime().setKey(binding, source, problem)) throw nb::value_error(problem.c_str()); }, "binding"_a, "key"_a);
 
     const auto pair = [](const glm::vec2& v) { return std::pair(v.x, v.y); };
     nb::class_<PyInput>(m, "Input")

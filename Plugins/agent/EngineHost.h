@@ -1,8 +1,9 @@
 #pragma once
 
+#include "game/GameSettings.h"
 #include "render/RenderStats.h"
 
-#include <entt/entity/fwd.hpp>
+#include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
 
 #include <map>
@@ -82,6 +83,11 @@ public:
     virtual Runtime* runtime() = 0;  // the running game, or null while stopped
     virtual std::string savesFolder() const { return ""; }  // of the saved games of this project or scene
 
+    // What the player of this project or scene has set, to be changed and saved while no game is running.
+    virtual GameSettings playerSettings() const { return {}; }
+    // A menu for all settings that players can change. If there are none yet in the project, they get those that the engine knows.
+    virtual entt::entity addSettingsMenu(std::string& message) { message = "not possible here"; return entt::null; }
+
     // The camera of the scene that the user sees through, or null. Setting it while stopped only shows its view; while
     // playing, it overrules the start times of the cameras until set to null. A negative blend uses the camera's own.
     virtual entt::entity viewedCamera() const = 0;
@@ -90,7 +96,7 @@ public:
     virtual std::string playerModel() const { return ""; }  // file of the character for new players; empty if there is none
     virtual std::string soundOutput() const { return "none"; }  // what the user hears the game with
     virtual glm::vec3 freeSpot(float radius) const = 0;  // unoccupied ground near the camera's focus
-    virtual void      capture(bool fullWindow, CaptureCallback done) = 0;  // calls back within a few frames
+    virtual void      capture(bool fullWindow, bool collisionShapes, CaptureCallback done) = 0;  // calls back within a few frames
     virtual PerformanceStats performance() const = 0;
     virtual void      notify(const std::string& message, bool isError) = 0;
 };

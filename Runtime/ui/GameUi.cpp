@@ -272,6 +272,12 @@ bool GameUi::moveFocus(const Scene& scene, const glm::vec2& direction) {
     return best != nullptr;
 }
 
+void GameUi::ignoreInput() {
+    pointerWasDown_ = keyDown_ = true;
+    pressed_ = 0, pressedByKey_ = false;
+    mine_.fill(true);
+}
+
 void GameUi::input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& pointer, float dt, std::vector<Action>& actions) {
     using S = InputSource;
     const auto value = [&](S s) -> float& { return raw[static_cast<size_t>(s)]; };

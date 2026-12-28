@@ -72,6 +72,7 @@ public:
     glm::quat                 rotation() const;
     JPH::BodyID               id() const { return body_->GetInnerBodyID(); }
     float                     standing() const { return height_; }  // height of its own shape when it doesn't crouch
+    const JPH::Shape*         crouched() const { return state_.crouching ? crouched_.GetPtr() : nullptr; }  // its shape while it does
     float                     mass() const { return body_->GetMass(); }
     // Of the last step. What it touches at its end begins and ends once per body.
     const std::vector<Touch>&       began() const { return began_; }

@@ -6,6 +6,7 @@
 #include "assets/AssetDatabase.h"
 #include "editor/Recovery.h"
 #include "core/InputDevices.h"
+#include "physics/BodyOutlines.h"
 #include "render/Renderer.h"
 #include "render/VkCommon.h"
 #include "ui/GameUi.h"
@@ -118,7 +119,9 @@ private:
     void drawPerformance();
     void drawInput();   // which keys do what
     void drawEvents();  // of the running game
-    void drawBody(entt::entity e, bool selected);  // outline of an invisible one
+    void drawCollisionShapes();
+    void drawGameSettings();
+    void chooseSetting(std::string& setting, UiElement::Kind kind);
     void drawGizmo();
     void handleShortcuts();
     void handleViewportInput();
@@ -200,11 +203,13 @@ private:
     Runtime*    runtime() override { return runtime_.get(); }
     glm::vec3   freeSpot(float radius) const override;
     std::string playerModel() const override;
+    GameSettings playerSettings() const override { return GameSettings(project_.allSettings(), playerSettingsFile(project_, scenePath_, false)); }
+    entt::entity addSettingsMenu(std::string& message) override;
     std::string savesFolder() const override { return savedGamesFolder(project_, scenePath_, false); }
     std::string soundOutput() const override;
     entt::entity viewedCamera() const override;
     void         viewCamera(entt::entity camera, float blendSeconds) override;
-    void        capture(bool fullWindow, CaptureCallback done) override;
+    void        capture(bool fullWindow, bool collisionShapes, CaptureCallback done) override;
     PerformanceStats performance() const override { return perf_; }
     void        notify(const std::string& message, bool isError) override;
 
@@ -314,6 +319,10 @@ private:
     std::vector<glm::vec3>        groundTriangles_;
     double                        groundTime_ = 0.0;
     bool                          showWalkable_ = false;
+    bool                          showGameSettings_ = false;
+    std::string                   newSetting_;
+    BodyOutlines                  outlines_;
+    bool                          showCollision_ = false, collisionOnce_ = false;  // once: for a picture
     GameUi                        gameUi_;  // while editing
     bool                          showGameUi_ = true, recapture_ = false;  // recapture_: once the menu is closed
     EntityId                      uiDragged_ = 0;

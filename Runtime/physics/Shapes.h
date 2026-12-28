@@ -1,0 +1,39 @@
+#pragma once
+
+// The collision shapes of entities, which PhysicsWorld, NavMesh and BodyOutlines share. Only for these, as it shows Jolt.
+
+#include "scene/Scene.h"
+
+#include <Jolt/Jolt.h>  // must come before other Jolt headers
+
+#include <Jolt/Physics/Collision/Shape/Shape.h>
+
+#include <tuple>
+#include <vector>
+
+namespace shapes {
+
+// What it is for: the surface of something that doesn't move, a body or trigger area, or somebody who walks and looks like it.
+enum class Use { Surface, Solid, Figure };
+
+void startJolt();  // before anything else; can be called again and again
+
+// Whether it walks: a player, or somebody with a Navigator.
+bool walks(const Scene& scene, entt::entity e);
+bool isTrigger(const Scene& scene, entt::entity e);
+Use  useOf(const Scene& scene, entt::entity e, const glm::vec3& scale);
+
+// Two entities with the same key have the same shape.
+using Key = std::tuple<int, int, Use, float, float, float, int, int, float, float, float, float, float, float>;
+Key                  keyOf(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use);
+JPH::Ref<JPH::Shape> make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use);
+
+struct Edge {
+    glm::vec3 from, to;
+};
+// What to draw of it, relative to the entity: not those edges that lie within a flat surface.
+std::vector<Edge> edgesOf(const JPH::Shape& shape);
+// Three corners for each triangle, relative to the entity. For curved shapes, about right.
+std::vector<glm::vec3> trianglesOf(const JPH::Shape& shape);
+
+}  // namespace shapes

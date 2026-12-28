@@ -5,36 +5,25 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Game settings and collision shapes](#1-game-settings-and-collision-shapes) | **Next.** What each project offers its players, and seeing what physics sees |
-| 2 | [Picture quality and HDR](#2-picture-quality-and-hdr) | Levels of quality for weak and strong computers, HDR screens, and better light |
-| 3 | [Multiplayer](#3-multiplayer) | For the projects that switch it on |
-| 4 | [Agents that see and check their work](#4-agents-that-see-and-check-their-work) | Finding mistakes without the user, prefabs, tests of games |
-| 5 | [Larger worlds and terrain](#5-larger-worlds-and-terrain) | Landscapes, and speed in large scenes |
-| 6 | [Editor](#6-editor) | Working faster, and visual tools |
+| **1** | [Picture quality and HDR](#1-picture-quality-and-hdr) | **Next.** Levels of quality for weak and strong computers, HDR screens, and better light |
+| 2 | [Multiplayer](#2-multiplayer) | For the projects that switch it on |
+| 3 | [Agents that see and check their work](#3-agents-that-see-and-check-their-work) | Finding mistakes without the user, prefabs, tests of games |
+| 4 | [Larger worlds and terrain](#4-larger-worlds-and-terrain) | Landscapes, and speed in large scenes |
+| 5 | [Editor](#5-editor) | Working faster, and visual tools |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery. Refinements are listed there |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
 
-## 1. Game settings and collision shapes
-
-- [ ] **Show collision shapes**: a checkbox in the *View* menu that draws the real shapes of all bodies, triggers and players, in the editor and while playing. Off at first.
-- [ ] **Settings of a project**: which ones its players can change, and what they are at the start.
-- [ ] **Changing them while playing**, from scripts and C++: resolution, full screen, vertical sync, limit of the frame rate, volumes, sensitivity and inversion of the
-      camera, and keys. Vertical sync is always on today.
-- [ ] **Saved for each player**, apart from the scenes and from saved games.
-- [ ] **A settings menu to start from**, made of the parts for game menus, that a project can take over and change.
-- [ ] **Shapes and limits of bodies**: a collision shape of its own instead of the one of the mesh, and bodies that cannot move or turn along some axes.
-
-## 2. Picture quality and HDR
+## 1. Picture quality and HDR
 
 The first two are what the others build on.
 
 - [ ] **Light in full range until the end**: each shader turns its colours into those of the screen by itself, so nothing can be done with the whole picture afterwards.
       One last pass should do that, along with contrast, colours and tone mapping. This is inside of the engine and improves the picture on every screen.
 - [ ] **Levels of quality**: low, medium, high and very high, for shadows, anti-aliasing, resolution, effects and textures. The project chooses which there are, the player one of them
-      (step 1), and the first start suggests one that suits the graphics card.
+      in the game settings, and the first start suggests one that suits the graphics card.
 - [ ] **Shadow maps only when needed**: those of the lights always take 128 MB of GPU memory, and that of the sun 16 MB, even in scenes without lights. Their size should follow the quality.
 - [ ] **HDR screens**: a switch in the project for whether the game supports them. If so, it is only used when Windows and the screen offer HDR, and players can turn it off and set
       the brightness. Everyone else sees the normal picture. Screenshots and the editor stay normal.
@@ -50,7 +39,7 @@ The first two are what the others build on.
 - [ ] **Soft particles**: smoke has a visible edge where it cuts through the ground or a wall. Needs the depth of the picture, which is multisampled.
 - [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
 
-## 3. Multiplayer
+## 2. Multiplayer
 
 A switch in the project. Without it, a game opens no connection and has none of this running.
 
@@ -64,30 +53,30 @@ A switch in the project. Without it, a game opens no connection and has none of 
 - [ ] **Finding each other** over the internet needs a service that runs somewhere. Which one is a choice of the project.
 - [ ] **Several players at one computer**: all gamepads act as one, and there is one input mapping, one view and no split screen.
 
-## 4. Agents that see and check their work
+## 3. Agents that see and check their work
 
 An agent should be able to look at a scene, change it and prove that it works, without disturbing the user. Most of this helps people, too.
 
 - [ ] **Checking a scene**, as a window and as the tool `check_scene`: missing files, references to entities that are gone, bodies inside of each other, things that float, goals that
       cannot be reached, a camera inside of a wall, no light, parts of menus that cover each other, scripts with errors or values that don't fit.
 - [ ] **Pictures from any place**, without moving the view of the user and also while the window is minimized. `screenshot` only sees what is on the screen today.
-- [ ] **Explanations in pictures**, if asked for: names and ids, boxes around objects, collision shapes (step 1), walkable ground, range of lights.
+- [ ] **Explanations in pictures**, if asked for: names and ids, boxes around objects, collision shapes (already there), walkable ground, range of lights.
 - [ ] **Finding things in large scenes**: `get_scene` as a short outline (hierarchy, names, components), and only entities with certain components or tags, or within an area. It can only
       search for names today, and always gives all details.
 - [ ] **Where things are**: the box that each entity takes up in the world. Only models have a size in the answers today, and without their rotation.
-- [ ] **Placing without calculating**: on top of another object, or flush with a surface; several ray casts in one call. The same functions as for people (step 6).
+- [ ] **Placing without calculating**: on top of another object, or flush with a surface; several ray casts in one call. The same functions as for people (step 5).
 - [ ] **Building blocks for levels**: stairs, ramps, arches, walls with doors and windows, and outlines pulled up to a height, all with adjustable sizes. There are only six simple shapes today.
 - [ ] **Prefabs**: a branch of the hierarchy as a file that can be placed many times; changes to it reach all copies.
 - [ ] **Duplicating** entities with a tool, also many at once in a row or grid.
 - [ ] **Tests of games**: a file with a scene, inputs and clicks at certain times, and what should be true then: places, events, sounds, menus, no errors in scripts. For people, agents and
       automatic builds. The runtime needs no window or graphics card for it.
 - [ ] **Without a window**: `VulkanEngine.exe --build "My Game.oryn"` and `--test`, and the server for agents without the editor's window.
-- [ ] **Working together**: what an agent has just changed is outlined for a moment, its last steps can be undone together, and what is locked (step 6) it cannot change.
+- [ ] **Working together**: what an agent has just changed is outlined for a moment, its last steps can be undone together, and what is locked (step 5) it cannot change.
 - [ ] **Allowing scripts of a project that an agent has made**: a button in the agent bar. Today the question only comes with Play in a scene that has scripts, so `write_script` fails
       until then. It stays the decision of the user.
 - [ ] **Progress of long work**, such as `build_game`, as messages of MCP. After 40 seconds, an agent has to ask again and again.
 
-## 5. Larger worlds and terrain
+## 4. Larger worlds and terrain
 
 - [ ] **Terrain**: hills from a height map with several materials, and tools to shape and paint them.
 - [ ] **Grass and trees** in large numbers, which move in the wind.
@@ -97,10 +86,10 @@ An agent should be able to look at a scene, change it and prove that it works, w
 - [ ] **Compressed textures in GPU memory** in the editor, too. Finished games have them.
 - [ ] **Transparent objects** are sorted on the CPU and drawn one by one (`Renderer::prepare`, `drawDirect`).
 - [ ] **RAM in small scenes**: about 90 MB more than before the GPU-driven renderer (529 MB instead of 436 MB with 400 objects).
-      The cause has not been measured. One candidate: the shadow maps (step 2).
+      The cause has not been measured. One candidate: the shadow maps (step 1).
 - [ ] **Slow motion when physics cannot keep up**: about 10,000 bodies in one pile take around 15 ms per step.
 
-## 6. Editor
+## 5. Editor
 
 - [ ] **Selecting several entities**, to move, change and delete them together.
 - [ ] **Copy and paste**, also between scenes, and searching the hierarchy.
@@ -197,10 +186,17 @@ used, prepared for fast loading; going from scene to scene.
 
 Done: flying, orbiting, a speed for each project, placing the camera as an agent, keeping unsaved changes, an error log, and a new start after a lost graphics device.
 
-- [ ] **Joint motors** work as if a body turned around its middle: a door, which is held at its edge, reaches its place only half as fast, and swings past it
-      with the default damping. The strength should follow from the inertia around the axis. Very small doors (25 cm) are slower still; the cause is not known yet.
 - [ ] **Undo steps after a crash**: only the scene comes back, not what could be undone.
 - [ ] **Finished games** close with a message when the graphics device is lost; they could start again as well.
+
+### Game settings and collision shapes
+
+Done: settings that each project chooses and each player keeps (display, volumes, camera, keys, and those of the game itself), a menu made of ordinary parts,
+the outlines of all collision shapes, shapes of their own for bodies, and bodies that cannot move or turn along some axes.
+
+- [ ] **Full screen in another resolution** has not been tried on a real screen yet, only the one of the desktop.
+- [ ] **Full screen without changing the resolution of the screen**: drawing the game smaller and enlarging it. Goes with the levels of quality (step 1).
+- [ ] **Two keys for one action** in the settings menu: players can change each key that is there, but not add one.
 
 ### Building blocks for games
 

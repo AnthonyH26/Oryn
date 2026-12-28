@@ -3,6 +3,7 @@
 // JSON form of scene objects, shared by scene files and the agent tools.
 // The read functions change only what is present in the JSON, and throw std::exception on invalid values.
 
+#include "game/GameSettings.h"
 #include "scene/Scene.h"
 
 #include <nlohmann/json.hpp>
@@ -56,6 +57,10 @@ void read(const json& j, AudioSettings& audio);  // adds or changes the given gr
 void read(const json& j, CollisionLayers& layers);  // likewise
 
 // [{"name", "kind", "bindings": [{"source", "direction"}]}]. Reading replaces all actions.
+// A setting of a project. Of those that the engine knows, only what a project can decide.
+json        toJson(const GameSetting& s);
+GameSetting readSetting(const json& j);  // throws if something is missing or wrong
+
 json toJson(const InputMap& input);
 void read(const json& j, InputMap& input);
 json toJson(const InputAction& action);

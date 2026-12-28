@@ -62,6 +62,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   the whole project with *Use for all scenes of the project*.
 - **Triggers**: a *Physics* component of type *Trigger* is an area that reports what enters and leaves it. *View > Game Events* lists that and
   all collisions while playing.
+- **Collision shapes**: *View > Collision Shapes* draws what bodies really collide as, in the editor and while playing: static ones green, dynamic ones orange, triggers yellow, players blue.
 - **Player program**: `OrynPlayer.exe my.scene` or `OrynPlayer.exe "My Game.oryn"` plays without the editor, straight from the files that you edit. Esc frees the mouse, a click catches it again.
 - **Cameras**: *Fixed*, *Follow*, *First person* or *Third person*. Add one with *Camera* in the Hierarchy, and *Look through* it in the
   Inspector. In first and third person, click into the game to look around with the mouse; Esc frees it. See [below](#cameras-and-cutscenes).
@@ -78,6 +79,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Animation**: skeletons, moving parts and morph targets of glTF files, with state machines, blending and IK; see [below](#animation).
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
 - **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
+- **Game settings**: what players can change, such as volumes, full screen and keys, with a menu to start from; see [below](#game-settings).
 - **Sound**: effects and music that come from objects in the world or are heard everywhere, with volumes for groups; see [below](#sound).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
@@ -90,7 +92,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 ## Projects and finished games
 
 A project is one file, such as `My Game.oryn`, like a `.sln` in Visual Studio or a `.uproject` in Unreal. It has the settings (name, first scene, window,
-input mapping); `assets/` and `scenes/` are beside it and are loaded along with it. *File > New Project* makes them, with a first scene to play at once.
+input mapping, what players can change); `assets/` and `scenes/` are beside it and are loaded along with it. *File > New Project* makes them, with a first scene to play at once.
 
 Open it with *File > Open Project*, by dragging it into the editor, with `VulkanEngine.exe "My Game.oryn"`, or by double-clicking it in Windows, once
 *File > Open .oryn Files by Double-Click* is ticked. The editor opens the last project when it starts, and remembers the recent projects and the scenes of each. This repository is
@@ -143,7 +145,7 @@ See also [TODO.md](TODO.md).
 | `MeshRenderer` | `mesh` | A primitive or a model |
 | `Surface` | `material` | Without one, a mesh uses the materials of its model, or plain grey |
 | `Light` | `light` | Point, spot or directional. The last two shine along the entity's -Z axis |
-| `RigidBody` | `rigidBody` | Shaped like the mesh; without one, an invisible box of the entity's scale |
+| `RigidBody` | `rigidBody` | Shaped like the mesh, or as a box, sphere, capsule, cylinder or hull of its own size; without a mesh, an invisible box of the entity's scale. Can be kept from moving or turning along some axes |
 | `Joint` | `joint` | Connects its body with another one or with the world |
 | `Navigator` | `navigator` | Walks by itself to a goal |
 | `ParticleEmitter` | `particles` | Fire, smoke, sparks. Sends them out along the entity's +Y axis |
@@ -230,6 +232,19 @@ a file plays it. `scenes/character.scene` has music, footsteps and crates that k
 
 The sounds in `assets/sounds` are made by `tools/make_sounds.mjs` and can be used freely.
 
+## Game settings
+
+*View > Game Settings* lists what the engine knows, and the project ticks what its players can change: full screen, resolution, vertical sync, limit of the frame rate, volumes (of everything and
+of groups), speed and inversion of the camera, and keys. The rest stays as it is set there, and a game that ticks nothing has no settings. A project can add its own, such as a difficulty.
+
+- **A menu**: *UI > Settings menu* in the Hierarchy makes one with everything that is ticked. It works without a script, and consists of ordinary panels, sliders and buttons to change as you like: their
+  *Setting* says what they show and change. A script opens it with `game.find("Settings Menu").ui.visible = True`.
+- **In scripts**: `game.settings["volume"] = 0.5`, `game.settings["difficulty"]`, and `on_setting` when something has changed. `Game::setting` and `Game::setSetting` in C++.
+- **Kept for each player** in `%LOCALAPPDATA%\<name>\settings.json`, apart from saved games. Only what differs from the project is in it. While you test in the editor, your changes go to
+  `%LOCALAPPDATA%\Oryn Editor\player settings`; *Forget what I have set* deletes them.
+- **In the editor**, window, resolution, vertical sync and frame rate are remembered, but only change something in `OrynPlayer` and finished games.
+- **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.
+
 ## Building blocks for games
 
 **Menus and displays** are drawn by the engine itself, in the editor as well as in a finished game. *UI* in the Hierarchy adds panels, texts, pictures, buttons, sliders,
@@ -282,7 +297,7 @@ class Spinner(Script):
 - **Values** at the top of the class that are numbers, texts, true/false, `Vec3` or entities can be set for each object in the Inspector. The comment
   behind one is its tooltip. Names that start with `_` or are all capitals are left out. The editor reads them without running the file.
 - **Functions** that are called if they exist: `start`, `update`, `on_collision`, `on_collision_end`, `on_trigger_enter`, `on_trigger_exit`,
-  `on_animation`, `on_sound_end`, `on_arrive`, `on_click`, `on_change`, `on_joint_break`, `on_load`, `on_destroy`.
+  `on_animation`, `on_sound_end`, `on_arrive`, `on_click`, `on_change`, `on_setting`, `on_joint_break`, `on_load`, `on_destroy`.
 - **Changes** take effect when the file is saved, also while playing: running scripts get the new functions and keep their values.
 - **Errors** stop only the script that made them. They are shown with file and line in the status bar, in the Inspector and in *View > Game Events*,
   where `print` writes to as well. A script that keeps the game waiting for 3 seconds is stopped, unless it is stuck inside of a library, such as in `time.sleep`.
@@ -365,6 +380,7 @@ Agents then work in the same live scene as you: every change they make is visibl
 | `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
+| `add_settings_menu`, `player_settings` | A menu for what players can change (which `set_project` decides), and what the player has set |
 | `undo`, `redo`, `new_scene`, `open_scene`, `save_scene`, `recover_scene` | History and files |
 
 The server accepts connections only from this computer and refuses requests made by web pages. It has no password, so any
@@ -375,7 +391,7 @@ To add a plugin, derive from `Plugin` (`Plugins/plugins/Plugin.h`) and register 
 
 ## Tests
 
-Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, joints, navigation, particles, menus, saved games, sound, scripts, projects and finished games, the agent tools and the MCP server:
+Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, joints, navigation, particles, menus, game settings, saved games, sound, scripts, projects and finished games, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -411,9 +427,11 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/audio/` | Sounds in use, the mixer, the sound card, and `GameAudio`, which plays the sounds of a game |
 | `Runtime/script/` | Python: starting it, the module `oryn`, running the scripts of a game |
 | `Runtime/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
+| `Runtime/physics/Shapes.*`, `BodyOutlines.*` | The collision shape of each body, and the lines that show it |
 | `Runtime/navigation/` | Walkable ground and paths (Recast/Detour), and those who walk on it |
 | `Runtime/particles/`, `shaders/particles.*` | How many particles are born and when; moving and drawing them on the GPU |
-| `Runtime/ui/`, `shaders/ui.*` | Menus and displays of games: layout, input, text |
+| `Runtime/ui/`, `shaders/ui.*` | Menus and displays of games: layout, input, text, the settings menu |
+| `Runtime/game/GameSettings.*`, `Runtime/core/Display.*` | What players can set, and where it is kept; doing what it says with the window and the frame rate |
 | `Runtime/runtime/` | `Runtime`, which brings everything in a running game together, and saved games |
 | `Editor/editor/EditorBlocks.cpp` | Inspector and windows for joints, layers, navigation, particles, menus and saved games |
 | `Editor/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |

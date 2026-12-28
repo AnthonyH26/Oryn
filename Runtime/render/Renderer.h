@@ -1,6 +1,7 @@
 #pragma once
 
 #include "particles/Particles.h"
+#include "render/DebugLine.h"
 #include "render/GpuScene.h"
 #include "render/RenderStats.h"
 #include "render/Swapchain.h"
@@ -48,6 +49,8 @@ public:
     // Draws the scene with these particles, then the overlay, then the UI draw data (may be null) on top.
     void drawFrame(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui);
 
+    void setVsync(bool on) { vsyncChanged_ |= on != swapchain_.vsync, swapchain_.vsync = on; }  // from the next frame on
+
     // Reads back part of the next frame that is drawn (an empty rectangle means all of it).
     void captureNextFrame(VkRect2D area, CaptureCallback done);
 
@@ -61,6 +64,8 @@ public:
 
     Settings settings;
 
+    std::vector<DebugLine> lines;  // drawn over the scene in each frame, until they are changed
+
 private:
     static constexpr uint32_t kFramesInFlight = 2;
     static constexpr int      kShadowLayers   = 32;  // for the lights of the scene: a point light needs 6, others 1
@@ -73,7 +78,7 @@ private:
         VkQueryPool     timestamps     = VK_NULL_HANDLE;
 
         // Written by the CPU. The larger ones grow with the scene.
-        GpuBuffer uniforms, instances, lights, commandTemplate, views, palettes, quads, emitters, births, groups;
+        GpuBuffer uniforms, instances, lights, commandTemplate, views, palettes, quads, lines, emitters, births, groups;
         // Written by the GPU: what to draw, and which lights reach which part of the view.
         GpuBuffer commands, visible, cells;
         GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
@@ -121,6 +126,8 @@ private:
         bool                blend       = false;
         bool                cutout      = false;
         bool                overlay     = false;  // no vertices and no depth
+        bool                lines       = false;  // of DebugLines
+        bool                behind      = false;  // only where something is in front of it
         bool                particles   = false;  // no vertices, and colours are already multiplied with the opacity
     };
 
@@ -139,6 +146,7 @@ private:
     void     prepareParticles(Frame& frame, Particles& particles, const Camera& camera, Prepared& p);
     void     drawTransparent(VkCommandBuffer cmd, const Prepared& p);
     void     recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui);
+    void     drawLines(VkCommandBuffer cmd, Frame& frame, VkExtent2D size);
     uint32_t prepareOverlay(Frame& frame, const Overlay& overlay);
     void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);
     void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout);
@@ -155,6 +163,7 @@ private:
     VulkanContext& ctx_;
     Window&        window_;
     Swapchain      swapchain_;
+    bool           vsyncChanged_ = false;
     GpuScene       gpuScene_;
     WorldTransforms world_;
 
@@ -171,6 +180,7 @@ private:
     VkPipeline            cullPipeline_         = VK_NULL_HANDLE;
     VkPipeline            lightsPipeline_       = VK_NULL_HANDLE;
     VkPipeline            overlayPipeline_      = VK_NULL_HANDLE;
+    VkPipeline            linesPipeline_        = VK_NULL_HANDLE, hiddenLinesPipeline_ = VK_NULL_HANDLE;
     VkPipeline            moveParticlesPipeline_ = VK_NULL_HANDLE, particlesPipeline_ = VK_NULL_HANDLE;
 
     GpuImage                               shadowMap_;     // of the sun

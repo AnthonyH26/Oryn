@@ -95,7 +95,8 @@ void Editor::viewCamera(entt::entity camera, float blendSeconds) {
     lookThrough_ = id;
 }
 
-void Editor::capture(bool fullWindow, CaptureCallback done) {
+void Editor::capture(bool fullWindow, bool collisionShapes, CaptureCallback done) {
+    collisionOnce_ |= collisionShapes;
     if (window_.isMinimized()) return done({}, "the editor window is minimized; ask the user to restore it");
     VkRect2D area{};
     if (!fullWindow) {

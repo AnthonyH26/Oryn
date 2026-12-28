@@ -102,6 +102,9 @@ class Script:
         buttons: if event.name == "Start": game.load_scene("Level1")"""
     def on_change(self, event: Event) -> None:
         """A slider or toggle was moved, on this entity or beneath it: event.entity.ui.value"""
+    def on_setting(self, event: Event) -> None:
+        """The player has changed a setting: event.name, such as "volume" or one of your own. Every script hears of it.
+        game.settings[event.name] is the new value; for the keys, the name is "keys"."""
     def on_load(self) -> None:
         """A saved game was loaded, instead of start(). All attributes have their values again, and timers and listeners go on; only
         what cannot be saved, such as an open file, has to be set again. self.entity and everything else exists already."""
@@ -148,6 +151,12 @@ class RigidBody(Component):
     friction: float
     bounciness: float
     layer: str | None  # see View > Collision Layers
+    shape: Literal["mesh", "box", "sphere", "capsule", "cylinder", "hull"] | None  # None: that of the mesh
+    shape_size: Vec3Like | None    # parts of the entity's size: (1, 1, 1) = just as large
+    shape_offset: Vec3Like | None  # from its middle, also as parts of its size
+    shape_axis: Literal["x", "y", "z"] | None  # along which a capsule or cylinder lies
+    lock_move: str | None  # directions of the world in which it cannot move, such as "z" or "xz"; "" or None = free
+    lock_turn: str | None  # axes around which it cannot turn; "xz" stays upright
 
 class Joint(Component):
     """Connects the entity's body with another one. A door opens by itself with: entity.joint.goal = 90"""
@@ -225,6 +234,7 @@ class Ui(Component):
     max: float | None
     step: float | None  # 0 = any value
     fill_color: Vec3Like | None
+    setting: str | None  # shows and changes this setting by itself; also "key:Jump/Space", "defaults" and "close"
 
 class Particles(Component):
     """Sends out fire, smoke, sparks and the like, along its +Y. Setting the effect sets everything else to what suits it.
@@ -481,13 +491,36 @@ class Hit:
     def distance(self) -> float: ...
 
 type EventType = Literal["collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed",
-                         "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "log", "error"]
+                         "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error"]
 
 class SavedGame:
     name: str
     scene: str  # such as "Level1"
     date: float  # as in time.time()
     time: float  # of the game, in seconds
+
+class Settings:
+    """What the player can set, kept for each of them, apart from saved games. View > Game Settings says which ones players can change
+    and what they are at first. The engine sees to its own: fullscreen, resolution, vsync, fps_limit, volume, volume:Music (and so on for
+    each group of sounds), sensitivity, invert_x and invert_y. Those of the display only take effect in the finished game."""
+    def __getitem__(self, name: str) -> Any:
+        """game.settings["difficulty"]: a bool, a number or one of the options."""
+    def __setitem__(self, name: str, value: bool | float | str) -> None:
+        """A ValueError if players cannot change it in this project, or not to this. Numbers are brought into their range."""
+    def __contains__(self, name: str) -> bool: ...
+    def names(self) -> list[str]: ...
+    def can_change(self, name: str) -> bool:
+        """Also with "keys"."""
+    def options(self, name: str) -> list[str]:
+        """What it can be; empty for numbers and for what is on or off."""
+    def text(self, name: str) -> str:
+        """The value for people, such as "80 %" or "On"."""
+    def reset(self) -> None:
+        """Everything as it was at first, also the keys."""
+    def key(self, binding: str) -> str:
+        """The key that the player uses now, by its action and its key in the input mapping: key("Jump/Space")"""
+    def set_key(self, binding: str, key: str) -> None:
+        """set_key("Jump/Space", "F"). An action that uses this key already gets the old one."""
 
 class Game:
     @property
@@ -556,6 +589,9 @@ class Game:
     def saved_games(self) -> list[SavedGame]:
         """The latest first: for a menu, or to continue with game.saved_games[0].name"""
     def delete_saved_game(self, name: str) -> bool: ...
+    @property
+    def settings(self) -> Settings:
+        """Volumes, keys and more, as the player wants them."""
     def quit(self) -> None:
         """Ends the program, or play mode in the editor."""
     def log(self, text: str) -> None: ...

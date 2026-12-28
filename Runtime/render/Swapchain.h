@@ -21,6 +21,7 @@ public:
     VkFormat                 depthFormat = VK_FORMAT_UNDEFINED;
     VkSampleCountFlagBits    samples     = VK_SAMPLE_COUNT_1_BIT;
     VkExtent2D               extent{};
+    bool                     vsync       = true;   // for the next recreate(): waits for the display, so that pictures aren't torn
     bool                     canCopyFrom = false;  // images can be read back (screenshots)
     std::vector<VkImage>     images;
     std::vector<VkImageView> views;

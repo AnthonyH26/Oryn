@@ -122,15 +122,26 @@ struct Light {
 };
 
 // Takes part in the simulation while playing. A trigger is an area that things pass through; it only reports what enters
-// and leaves. Shaped like the MeshRenderer; without one, a box of the entity's scale.
+// and leaves. Shaped like the MeshRenderer, unless it has a shape of its own; without either, a box of the entity's scale.
 struct RigidBody {
     enum class Type : int { Static, Dynamic, Trigger, Count };
+    // Mesh: exactly like the mesh, or its convex hull if it moves. Hull: always the latter, as if wrapped in paper.
+    enum class Shape : int { Mesh, Box, Sphere, Capsule, Cylinder, Hull, Count };
 
     Type  type       = Type::Dynamic;
     float mass       = 1.0f;
     float friction   = 0.6f;
     float bounciness = 0.2f;
     std::string layer = "Default";  // one of CollisionLayers, which say what passes through what
+
+    // Everything but Shape::Mesh has a size and place of its own, as parts of those of the entity: a size of {1, 1, 1} is just as large.
+    Shape     shape = Shape::Mesh;
+    glm::vec3 shapeSize{1.0f};
+    glm::vec3 shapeOffset{0.0f};
+    int       shapeAxis = 1;  // along which capsules and cylinders lie: 0 = X, 1 = Y, 2 = Z
+
+    // Dynamic only: directions of the world in which it cannot move, and axes around which it cannot turn.
+    glm::bvec3 lockMove{false}, lockTurn{false};
 
     bool operator==(const RigidBody&) const = default;
 };
@@ -411,6 +422,10 @@ struct UiElement {
     int       imageId = -1;     // of the TextureLibrary
     float     value = 0.0f, min = 0.0f, max = 1.0f, step = 0.0f;  // Slider and Bar; Toggle: 1 = on. step 0 = any value
     glm::vec3 fillColor{0.23f, 0.51f, 0.96f};                     // of the part up to the value, or if it is on
+    // Shows and changes this setting of the player (see GameSettings) all by itself: a slider for numbers, a toggle for what is on or off, a
+    // button for the next one of several. "key:Jump/Space" on a button: waits for another key. "defaults": sets everything back.
+    // "close": hides the menu that the button is in. On a text or bar, it is only shown.
+    std::string setting;
 
     void setKind(Kind k);  // with the looks and size that suit it
 

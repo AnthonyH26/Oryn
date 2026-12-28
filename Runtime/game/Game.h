@@ -17,6 +17,7 @@
 //         });
 //     });
 
+#include "game/GameSettings.h"
 #include "game/Input.h"
 #include "scene/Components.h"
 
@@ -110,7 +111,7 @@ private:
 };
 
 struct Event {
-    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, JointBreak, Arrive, Click, Change, Log, Error, Count };
+    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Log, Error, Count };
 
     Type        type = Type::Log;
     float       time = 0.0f;  // seconds since the start of the game
@@ -119,7 +120,7 @@ struct Event {
     std::string name, otherName;  // of both, which may be gone by now
     glm::vec3   point{0.0f}, normal{0.0f};  // of a collision: where, and the direction from `entity` to `other`
     float       speed = 0.0f;               // of a collision, in m/s
-    std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound; Arrive: "" or "unreachable"; Change: the new value
+    std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound; Arrive: "" or "unreachable"; Change: the new value; Setting: that of the setting `name`
 };
 const char* eventTypeName(Event::Type type);
 
@@ -208,6 +209,16 @@ public:
     // Values that stay when another scene is loaded, and are a part of saved games. Python has a game.data of its own.
     void                       setValue(const std::string& name, const ScriptValue& value);
     std::optional<ScriptValue> value(const std::string& name) const;
+
+    // What the player can set, such as "volume", "fullscreen", "sensitivity" or settings of the project's own; see GameSettings. The project
+    // says which ones players can change. They are kept for each player, apart from saved games, and changes cause the event Setting.
+    // The engine sees to its own at once. Window, resolution, vertical sync and frame rate only change in the finished game.
+    const GameSettings&        settings() const;
+    std::optional<ScriptValue> setting(const std::string& name) const;
+    bool                       setSetting(const std::string& name, const ScriptValue& value);  // false if players cannot change it, or not to this
+    void                       resetSettings();
+    // Keys, named by the action and the key in the input mapping: setKey("Jump/Space", InputSource::F). Whoever uses that key already gets the old one.
+    bool                       setKey(const std::string& binding, InputSource key);
 
     // Called for as long as the game runs. Updates come before the physics of the frame, events after it.
     void onUpdate(std::function<void()> f);

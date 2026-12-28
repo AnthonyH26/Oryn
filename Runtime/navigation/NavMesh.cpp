@@ -2,6 +2,8 @@
 
 #include "core/Jobs.h"
 #include "physics/PhysicsWorld.h"
+#include "physics/Shapes.h"
+#include "physics/Shapes.h"
 #include "render/MeshLibrary.h"
 #include "scene/Scene.h"
 
@@ -15,6 +17,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <optional>
+#include <memory>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -42,9 +48,11 @@ struct Solid {
     int            model = -1;
     PrimitiveType  shape = PrimitiveType::Cube;
     bool           mesh  = false;  // or a box
+    std::optional<shapes::Key>                    key;  // of a body with a shape of its own
+    std::shared_ptr<const std::vector<glm::vec3>> own;  // its triangles, relative to the entity but as large as in the world
     Bounds         bounds;
     bool operator==(const Solid& o) const {
-        return world.position == o.world.position && world.rotation == o.world.rotation && world.scale == o.world.scale && model == o.model && shape == o.shape && mesh == o.mesh;
+        return world.position == o.world.position && world.rotation == o.world.rotation && world.scale == o.world.scale && model == o.model && shape == o.shape && mesh == o.mesh && key == o.key;
     }
 };
 
@@ -123,7 +131,10 @@ Data buildTile(const Config& c, int tx, int tz, const std::vector<const Solid*>&
     for (const Solid* s : solids) {
         if (!s->bounds.overlaps(area)) continue;
         const bool mirrored = s->world.scale.x * s->world.scale.y * s->world.scale.z < 0.0f;
-        if (const MeshData* mesh = meshOf(*s)) {
+        if (s->own) {
+            const auto at = [&](size_t i) { return s->world.position + s->world.rotation * (*s->own)[i]; };
+            for (size_t i = 0; i + 2 < s->own->size(); i += 3) triangle(at(i), at(i + 1), at(i + 2));
+        } else if (const MeshData* mesh = meshOf(*s)) {
             moved.resize(mesh->vertices.size());
             for (size_t i = 0; i < moved.size(); ++i) moved[i] = inWorld(s->world, mesh->vertices[i].position);
             for (size_t i = 0; i + 2 < mesh->indices.size(); i += 3) {
@@ -231,6 +242,19 @@ bool NavMesh::update(const Scene& scene) {
         Solid s;
         s.world = scene.world(e);
         if (const MeshRenderer* mesh = scene.find<MeshRenderer>(e)) s.mesh = true, s.model = mesh->modelId, s.shape = mesh->shape;
+        if (body.shape != RigidBody::Shape::Mesh) {
+            const MeshRenderer* mesh = scene.find<MeshRenderer>(e);
+            s.key                    = shapes::keyOf(mesh, &body, s.world.scale, shapes::Use::Surface);
+            if (const auto old = w.solids.find(scene.id(e)); old != w.solids.end() && old->second.key == s.key) s.own = old->second.own;
+            else {
+                shapes::startJolt();
+                s.own = std::make_shared<const std::vector<glm::vec3>>(shapes::trianglesOf(*shapes::make(mesh, &body, s.world.scale, shapes::Use::Surface)));
+            }
+            for (const glm::vec3& p : *s.own) s.bounds.add(s.world.position + s.world.rotation * p);
+            all.add(s.bounds.min), all.add(s.bounds.max);
+            now.emplace(scene.id(e), s);
+            continue;
+        }
         const glm::vec3 half = s.mesh && s.model >= 0 ? MeshLibrary::get(s.model).halfExtents : glm::vec3(0.5f);
         for (int i = 0; i < 8; ++i) s.bounds.add(inWorld(s.world, half * glm::vec3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1)));
         all.add(s.bounds.min), all.add(s.bounds.max);

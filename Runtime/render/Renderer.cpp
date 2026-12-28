@@ -45,6 +45,12 @@ constexpr uint32_t uiVert[] = {
 constexpr uint32_t uiFrag[] = {
 #include "shaders/ui.frag.inc"
 };
+constexpr uint32_t linesVert[] = {
+#include "shaders/lines.vert.inc"
+};
+constexpr uint32_t linesFrag[] = {
+#include "shaders/lines.frag.inc"
+};
 constexpr uint32_t particlesComp[] = {
 #include "shaders/particles.comp.inc"
 };
@@ -292,7 +298,7 @@ Renderer::~Renderer() {
         vkDestroyFence(d, f.inFlight, nullptr);
         vkDestroySemaphore(d, f.imageAvailable, nullptr);
         vkDestroyQueryPool(d, f.timestamps, nullptr);
-        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
+        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
     }
     ctx_.destroy(captureBuffer_);
     ctx_.destroy(particleBuffer_);
@@ -302,7 +308,7 @@ Renderer::~Renderer() {
     ctx_.destroy(shadowMap_);
     ctx_.destroy(lightShadows_);
     for (VkPipeline p : {solidPipeline_, cutoutPipeline_, blendPipeline_, wirePipeline_, linePipeline_, shadowPipeline_, shadowCutoutPipeline_, cullPipeline_,
-                         lightsPipeline_, overlayPipeline_, moveParticlesPipeline_, particlesPipeline_}) vkDestroyPipeline(d, p, nullptr);
+                         lightsPipeline_, overlayPipeline_, linesPipeline_, hiddenLinesPipeline_, moveParticlesPipeline_, particlesPipeline_}) vkDestroyPipeline(d, p, nullptr);
     vkDestroyPipelineLayout(d, pipelineLayout_, nullptr);
     vkDestroyDescriptorPool(d, descriptorPool_, nullptr);
     vkDestroyDescriptorSetLayout(d, setLayout_, nullptr);
@@ -426,12 +432,16 @@ void Renderer::createPipelines() {
     VkShaderModule uiVert = loadShader(shaders::uiVert);
     VkShaderModule uiFrag = loadShader(shaders::uiFrag);
     overlayPipeline_      = createPipeline({.blend = true, .overlay = true}, uiVert, uiFrag);
+    VkShaderModule linesVert = loadShader(shaders::linesVert);
+    VkShaderModule linesFrag = loadShader(shaders::linesFrag);
+    linesPipeline_           = createPipeline({.blend = true, .lines = true}, linesVert, linesFrag);
+    hiddenLinesPipeline_     = createPipeline({.blend = true, .lines = true, .behind = true}, linesVert, linesFrag);
     moveParticlesPipeline_     = createComputePipeline(shaders::particlesComp);
     VkShaderModule particleVert = loadShader(shaders::particlesVert);
     VkShaderModule particleFrag = loadShader(shaders::particlesFrag);
     particlesPipeline_          = createPipeline({.blend = true, .particles = true}, particleVert, particleFrag);
 
-    for (VkShaderModule m : {vert, frag, shadow, shadowCutout, uiVert, uiFrag, particleVert, particleFrag}) vkDestroyShaderModule(ctx_.device, m, nullptr);
+    for (VkShaderModule m : {vert, frag, shadow, shadowCutout, uiVert, uiFrag, linesVert, linesFrag, particleVert, particleFrag}) vkDestroyShaderModule(ctx_.device, m, nullptr);
 }
 
 VkPipeline Renderer::createComputePipeline(std::span<const uint32_t> shader) {
@@ -461,7 +471,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     const VkBool32                 cutout = desc.cutout;
     const VkSpecializationMapEntry entry{0, 0, sizeof(cutout)};
     const VkSpecializationInfo     constants{1, &entry, sizeof(cutout), &cutout};
-    if (!desc.shadowMap && !desc.overlay && !desc.particles) stages[1].pSpecializationInfo = &constants;
+    if (!desc.shadowMap && !desc.overlay && !desc.lines && !desc.particles) stages[1].pSpecializationInfo = &constants;
 
     VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription attributes[] = {
@@ -478,6 +488,17 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(desc.shadowMap ? std::size(shadowAttributes) : std::size(attributes));
     vertexInput.pVertexAttributeDescriptions    = desc.shadowMap ? shadowAttributes : attributes;
     if (desc.overlay || desc.particles) vertexInput.vertexBindingDescriptionCount = vertexInput.vertexAttributeDescriptionCount = 0;
+    const VkVertexInputAttributeDescription lineAttributes[] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(DebugLine, from)},
+        {1, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(DebugLine, color)},
+        {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(DebugLine, to)},
+        {3, 0, VK_FORMAT_R32_SFLOAT, offsetof(DebugLine, width)},
+    };
+    if (desc.lines) {
+        binding                                     = {0, sizeof(DebugLine), VK_VERTEX_INPUT_RATE_INSTANCE};
+        vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(std::size(lineAttributes));
+        vertexInput.pVertexAttributeDescriptions    = lineAttributes;
+    }
 
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     inputAssembly.topology = desc.topology;
@@ -509,7 +530,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depth.depthTestEnable  = desc.overlay ? VK_FALSE : VK_TRUE;
     depth.depthWriteEnable = desc.blend ? VK_FALSE : VK_TRUE;
-    depth.depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL;
+    depth.depthCompareOp   = desc.behind ? VK_COMPARE_OP_GREATER : VK_COMPARE_OP_LESS_OR_EQUAL;
 
     VkPipelineColorBlendAttachmentState blendAttachment{};
     blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
@@ -733,6 +754,8 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& pa
 
     gpuScene_.free(frame.garbage);
     readStats(frame);
+
+    if (std::exchange(vsyncChanged_, false)) recreateSwapchain();
 
     uint32_t imageIndex = 0;
     VkResult acquire = vkAcquireNextImageKHR(ctx_.device, swapchain_.handle, UINT64_MAX, frame.imageAvailable,
@@ -1306,6 +1329,21 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
 }
 
 // Copies the user interface of the game to the GPU, without what has no texture yet.
+void Renderer::drawLines(VkCommandBuffer cmd, Frame& frame, VkExtent2D size) {
+    if (lines.empty()) return;
+    const size_t bytes = lines.size() * sizeof(DebugLine);
+    reserve(frame, frame.lines, 0, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, Memory::Upload);
+    std::memcpy(frame.lines.mapped, lines.data(), bytes);
+    const VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &frame.lines.buffer, &offset);
+    for (const bool behind : {true, false}) {
+        const PushData push{static_cast<int32_t>(size.width), behind ? 1u : 0u, 0, 0, 0};
+        vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, behind ? hiddenLinesPipeline_ : linesPipeline_);
+        vkCmdDraw(cmd, 6, static_cast<uint32_t>(lines.size()), 0, 0);
+    }
+}
+
 uint32_t Renderer::prepareOverlay(Frame& frame, const Overlay& overlay) {
     if (overlay.quads.empty()) return 0;
     reserve(frame, frame.quads, 12, overlay.quads.size_bytes(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
@@ -1517,6 +1555,7 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     drawDirect(cmd, linePipeline_, p.grid);
     drawTransparent(cmd, p);  // over the grid
     drawDirect(cmd, wirePipeline_, p.outline);
+    drawLines(cmd, frame, ext);
 
     if (quads && overlay.area.extent.width && overlay.area.extent.height) {
         const PushData push{static_cast<int32_t>(ext.width), ext.height, 0, 0, 0};

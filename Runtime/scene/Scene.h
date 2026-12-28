@@ -135,6 +135,7 @@ public:
     entt::entity addSound(const std::string& path, int soundId, const glm::vec3& position);  // named after the file, if any
     entt::entity addPlayer(const glm::vec3& position);
     entt::entity addEffect(ParticleEmitter::Effect effect, const glm::vec3& position);  // fire also shines
+    std::string  uniqueName(const std::string& base) const { return uniqueNames({base})[0]; }  // with a number behind it if it is taken
     entt::entity addUi(UiElement::Kind kind, entt::entity parent = entt::null);  // with a sample text, if it has one
     entt::entity addModel(int modelId, const glm::vec3& position, const std::string& name = "");  // called like the file by default
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
@@ -174,7 +175,6 @@ private:
     entt::entity create(EntityData data);  // without a place in the order
     entt::entity append(EntityData data);
     size_t       indexOf(entt::entity e) const;  // in the order
-    std::string  uniqueName(const std::string& base) const { return uniqueNames({base})[0]; }
     std::vector<std::string> uniqueNames(const std::vector<std::string>& bases) const;
 
     entt::registry            registry_;

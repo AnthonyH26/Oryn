@@ -92,6 +92,13 @@ void Swapchain::create(VkExtent2D windowExtent, VkSwapchainKHR oldSwapchain) {
     ci.preTransform     = caps.currentTransform;
     ci.compositeAlpha   = compositeAlpha;
     ci.presentMode      = VK_PRESENT_MODE_FIFO_KHR;  // vsync; always supported
+    if (!vsync) {
+        uint32_t modeCount = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(pd, ctx_.surface, &modeCount, nullptr);
+        std::vector<VkPresentModeKHR> modes(modeCount);
+        vkGetPhysicalDeviceSurfacePresentModesKHR(pd, ctx_.surface, &modeCount, modes.data());
+        for (const VkPresentModeKHR wanted : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR}) if (std::find(modes.begin(), modes.end(), wanted) != modes.end()) ci.presentMode = wanted;
+    }
     ci.clipped          = VK_TRUE;
     ci.oldSwapchain     = oldSwapchain;
     VK_CHECK(vkCreateSwapchainKHR(ctx_.device, &ci, nullptr, &handle));

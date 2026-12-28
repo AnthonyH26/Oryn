@@ -2,13 +2,12 @@
 
 #include "core/Jobs.h"
 #include "physics/Character.h"
-#include "render/MeshLibrary.h"
+#include "physics/Shapes.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
 
 #include <Jolt/Jolt.h>  // must come before other Jolt headers
 
-#include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
@@ -22,11 +21,6 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
-#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
-#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
-#include <Jolt/Physics/Collision/Shape/MeshShape.h>
-#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
@@ -35,7 +29,6 @@
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
-#include <Jolt/RegisterTypes.h>
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -59,6 +52,8 @@
 #include <vector>
 
 using SceneJson::json;
+using shapes::isTrigger;
+using shapes::walks;
 
 namespace {
 
@@ -72,112 +67,12 @@ constexpr JPH::ObjectLayer     kStaticLayer = 0, kMovingLayer = kLayers, kTrigge
 constexpr JPH::uint            kAllLayers   = kFloorLayer + 1;
 constexpr JPH::BroadPhaseLayer kStaticBroad(0), kMovingBroad(1);
 
-void initJolt() {
-    static const bool once = [] {
-        JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new JPH::Factory();
-        JPH::RegisterTypes();
-        return true;
-    }();
-    (void)once;
-}
-
 JPH::Vec3 toJolt(const glm::vec3& v) { return {v.x, v.y, v.z}; }
-
-JPH::Ref<JPH::Shape> box(const glm::vec3& half) {
-    const glm::vec3 h = glm::max(half, glm::vec3(0.005f));
-    return new JPH::BoxShape(toJolt(h), std::min(0.05f, 0.5f * std::min({h.x, h.y, h.z})));
-}
-
-// Convex hull of the mesh's extreme points along evenly spread directions, which bounds its complexity.
-JPH::Ref<JPH::Shape> convexHull(const MeshData& mesh, const glm::vec3& scale) {
-    constexpr int           kDirections = 160;
-    JPH::Array<JPH::Vec3>   points;
-    std::vector<uint32_t>   used;
-    for (int i = 0; i < kDirections; ++i) {
-        const float     y = 1.0f - 2.0f * (static_cast<float>(i) + 0.5f) / kDirections;
-        const float     r = std::sqrt(1.0f - y * y), a = 2.39996323f * static_cast<float>(i);
-        const glm::vec3 d(r * std::cos(a), y, r * std::sin(a));
-        uint32_t        best  = 0;
-        float           bestD = -1e30f;
-        for (uint32_t v = 0; v < mesh.vertices.size(); ++v) {
-            const float along = glm::dot(mesh.vertices[v].position, d);
-            if (along > bestD) { bestD = along; best = v; }
-        }
-        if (std::find(used.begin(), used.end(), best) == used.end()) {
-            used.push_back(best);
-            points.push_back(toJolt(mesh.vertices[best].position * scale));
-        }
-    }
-    const float smallest = std::min({scale.x, scale.y, scale.z});
-    auto        result   = JPH::ConvexHullShapeSettings(points, std::min(0.02f, 0.05f * smallest)).Create();
-    return result.IsValid() ? result.Get() : nullptr;
-}
-
-JPH::Ref<JPH::Shape> triangleMesh(const MeshData& mesh, const glm::vec3& scale) {
-    JPH::TriangleList triangles;
-    auto at = [&](size_t i) {
-        const glm::vec3 p = mesh.vertices[mesh.indices[i]].position * scale;
-        return JPH::Float3(p.x, p.y, p.z);
-    };
-    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) triangles.push_back(JPH::Triangle(at(i), at(i + 1), at(i + 2)));
-    auto result = JPH::MeshShapeSettings(triangles).Create();
-    return result.IsValid() ? result.Get() : nullptr;
-}
-
-// Exact shapes where Jolt has them; otherwise triangles for static bodies and a convex hull for moving ones.
-JPH::Ref<JPH::Shape> makeShape(const MeshRenderer* mesh, const glm::vec3& scale, bool moving) {
-    const glm::vec3 s = glm::max(scale, glm::vec3(0.01f));
-    if (!mesh) return box(s * 0.5f);
-    if (mesh->modelId < 0) {
-        const bool round = std::abs(s.x - s.z) < 1e-3f * s.x;
-        switch (mesh->shape) {
-            case PrimitiveType::Cube: return box(s * 0.5f);
-            case PrimitiveType::Plane: {
-                // A slab whose top is the visible surface, so that fast objects don't fall through.
-                const float half = moving ? 0.02f : 0.1f;
-                return new JPH::RotatedTranslatedShape(JPH::Vec3(0, -half, 0), JPH::Quat::sIdentity(),
-                                                       box({s.x * 0.5f, half, s.z * 0.5f}));
-            }
-            case PrimitiveType::Sphere:
-                if (round && std::abs(s.x - s.y) < 1e-3f * s.x) return new JPH::SphereShape(s.x * 0.5f);
-                break;
-            case PrimitiveType::Cylinder:
-                if (round) return new JPH::CylinderShape(s.y * 0.5f, s.x * 0.5f, 0.1f * std::min(s.x, s.y) * 0.5f);
-                break;
-            default: break;
-        }
-    }
-    // A hull without volume would have no inertia, which the simulation cannot handle.
-    const glm::vec3 half = s * (mesh->modelId >= 0 ? MeshLibrary::get(mesh->modelId).halfExtents : glm::vec3(0.5f));
-    if (moving && std::min({half.x, half.y, half.z}) < 0.005f) return box(half);
-    JPH::Ref<JPH::Shape> shape = moving ? convexHull(mesh->mesh(), s) : triangleMesh(mesh->mesh(), s);
-    if (shape) return shape;
-    return box(half);  // degenerate geometry
-}
-
-// Whether a model is a character that is taller than deep. Its arms may be stretched out in the default pose.
-bool isFigure(const MeshRenderer* mesh, const glm::vec3& scale) {
-    if (!mesh || mesh->modelId < 0) return false;
-    const MeshLibrary::Asset& asset = MeshLibrary::get(mesh->modelId);
-    const glm::vec3           half  = asset.halfExtents * scale;
-    return !asset.rig.joints.empty() && half.y > 1.5f * std::min(half.x, half.z);
-}
-
-// Upright, and as high as the model.
-JPH::Ref<JPH::Shape> capsule(const MeshRenderer& mesh, const glm::vec3& scale) {
-    const glm::vec3 half   = MeshLibrary::get(mesh.modelId).halfExtents * glm::max(scale, glm::vec3(0.01f));
-    const float     radius = std::clamp(std::min(half.x, half.z), 0.15f * half.y, 0.4f * half.y);
-    return new JPH::CapsuleShape(half.y - radius, radius);
-}
 
 struct Pose {
     glm::vec3 position{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
 };
-
-// Whether it walks: a player, or somebody with a Navigator.
-bool walks(const Scene& scene, entt::entity e) { return scene.has<PlayerController>(e) || scene.has<Navigator>(e); }
 
 // Contacts are found on many threads at once. They are only written down there, and sorted out after the step.
 class ContactRecorder final : public JPH::ContactListener {
@@ -266,13 +161,6 @@ private:
     uint32_t mask_;
 };
 
-enum class ShapeKind { Surface, Solid, Figure };
-using ShapeKey = std::tuple<int, int, ShapeKind, float, float, float>;  // model, primitive, scale
-
-ShapeKey keyOf(const MeshRenderer* mesh, const glm::vec3& scale, ShapeKind kind) {
-    return {mesh ? mesh->modelId : -1, mesh ? static_cast<int>(mesh->shape) : -1, kind, scale.x, scale.y, scale.z};
-}
-
 glm::vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 JPH::RVec3 toJoltPosition(const glm::vec3& v) { return JPH::RVec3(v.x, v.y, v.z); }
 JPH::Quat toJolt(const glm::quat& q) { return {q.x, q.y, q.z, q.w}; }
@@ -283,9 +171,11 @@ bool onBone(const Scene& scene, entt::entity e) {
     return false;
 }
 
-bool isTrigger(const Scene& scene, entt::entity e) {
-    const RigidBody* body = scene.find<RigidBody>(e);
-    return body && body->type == RigidBody::Type::Trigger && !walks(scene, e);
+// The directions in the world in which it can move and turn.
+JPH::EAllowedDOFs freeOf(const RigidBody& b) {
+    uint8_t free = 0;
+    for (int i = 0; i < 3; ++i) free |= static_cast<uint8_t>((b.lockMove[i] ? 0 : 1 << i) | (b.lockTurn[i] ? 0 : 8 << i));
+    return static_cast<JPH::EAllowedDOFs>(free);
 }
 
 WorldTransform unscaled(const WorldTransform& t) { return {t.position, t.rotation, glm::vec3(1.0f)}; }
@@ -371,7 +261,7 @@ struct PhysicsWorld::Impl {
     std::vector<Body>                       moving;
     std::unordered_map<entt::entity, Entry> bodies;
     std::vector<entt::entity>               triggers;  // that are beneath a moving body
-    std::map<ShapeKey, JPH::Ref<JPH::Shape>> shapes;
+    std::map<shapes::Key, JPH::Ref<JPH::Shape>> made;
     bool                                    gaps = false;  // in `moving`
     std::vector<size_t>                     carried;       // in `moving`, parents first
     bool                                    carriedChanged = true;
@@ -463,6 +353,7 @@ struct PhysicsWorld::Impl {
 
     // Part of the root motion, if `steps` are left in this frame. False if there is none.
     bool drivePushed(Body& b, int steps) {
+        if (b.pushed && !isFree(b.id)) b.pushed = false;
         if (!b.pushed) {
             // Clips end at their own speed; without this, the body would slide on.
             if (b.wasPushed) interface().SetLinearVelocity(b.id, JPH::Vec3(0, interface().GetLinearVelocity(b.id).GetY(), 0));
@@ -470,7 +361,7 @@ struct PhysicsWorld::Impl {
             return false;
         }
         const auto [by, turn] = share(b, steps);
-        interface().SetLinearAndAngularVelocity(b.id, JPH::Vec3(by.x / kStep, interface().GetLinearVelocity(b.id).GetY(), by.z / kStep), JPH::Vec3::sZero());
+        interface().SetLinearAndAngularVelocity(b.id, toJolt(allowed(b.id, {by.x / kStep, interface().GetLinearVelocity(b.id).GetY(), by.z / kStep}, 0)), JPH::Vec3::sZero());
         rotate(b, turn);
         b.wasPushed = true;
         return true;
@@ -521,10 +412,22 @@ struct PhysicsWorld::Impl {
     void unlink(Link& l);
     void connect(const Scene& scene);  // makes the constraints that are missing
     void tune(Link& l);
+    float loadOf(const Link& l) const;
     void breakJoints(const Scene& scene);
     entt::entity owner(const Scene& scene, entt::entity e) const {  // of the body, moving or not; null if there is none
         const entt::entity mover = moverOf(scene, e);
         return bodies.count(mover != entt::null ? mover : e) ? (mover != entt::null ? mover : e) : entt::entity{entt::null};
+    }
+
+    // Whether it can move at all; see RigidBody::lockMove.
+    bool isFree(JPH::BodyID id) const { return !id.IsInvalid() && interface().GetMotionType(id) == JPH::EMotionType::Dynamic; }
+    // Without the directions that are locked: those from bit `first` on.
+    glm::vec3 allowed(JPH::BodyID id, glm::vec3 v, int first) const {
+        const JPH::BodyLockRead lock(system->physics.GetBodyLockInterface(), id);
+        if (!lock.Succeeded()) return v;
+        const auto free = static_cast<uint32_t>(lock.GetBody().GetMotionProperties()->GetAllowedDOFs());
+        for (int i = 0; i < 3; ++i) if (!(free >> (first + i) & 1)) v[i] = 0.0f;
+        return v;
     }
 
     // The moving body that the entity belongs to, or an invalid id.
@@ -544,11 +447,12 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
     };
     struct ShapeJob {
         const MeshRenderer*   mesh;
+        const RigidBody*      body;
         glm::vec3             scale;
-        ShapeKind             kind;
+        shapes::Use           use;
         JPH::Ref<JPH::Shape>* out;
     };
-    if (shapes.size() > 8192) std::erase_if(shapes, [](const auto& s) { return s.second->GetRefCount() == 1; });  // no longer used
+    if (made.size() > 8192) std::erase_if(made, [](const auto& s) { return s.second->GetRefCount() == 1; });  // no longer used
     std::vector<Item>                                     items;
     std::unordered_map<entt::entity, std::vector<size_t>> parts;  // items that belong to the body of another entity
     std::vector<ShapeJob>                                 missing;
@@ -557,11 +461,11 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const MeshRenderer*  mesh    = scene.find<MeshRenderer>(e);
         const bool           trigger = isTrigger(scene, e);
         const entt::entity   mover   = trigger ? entt::entity{entt::null} : moverOf(scene, e);
-        const bool           solid   = trigger || mover != entt::null;  // not just a surface
+        const RigidBody*     body    = scene.find<RigidBody>(e);
         const WorldTransform world   = scene.world(e);
-        const ShapeKind      kind    = !solid ? ShapeKind::Surface : walks(scene, e) && isFigure(mesh, world.scale) ? ShapeKind::Figure : ShapeKind::Solid;
-        const auto [it, isNew]       = shapes.try_emplace(keyOf(mesh, world.scale, kind));
-        if (isNew) missing.push_back({mesh, world.scale, kind, &it->second});
+        const shapes::Use    use     = shapes::useOf(scene, e, world.scale);
+        const auto [it, isNew]       = made.try_emplace(shapes::keyOf(mesh, body, world.scale, use));
+        if (isNew) missing.push_back({mesh, body, world.scale, use, &it->second});
         if (mover != entt::null && mover != e) parts[mover].push_back(items.size());
         items.push_back({e, mover, trigger, world, &it->second});
     }
@@ -569,12 +473,12 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
     ::jobs::parallelFor(missing.size(), 1, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             const ShapeJob& job = missing[i];
-            *job.out            = job.kind == ShapeKind::Figure ? capsule(*job.mesh, job.scale) : makeShape(job.mesh, job.scale, job.kind == ShapeKind::Solid);
+            *job.out            = shapes::make(job.mesh, job.body, job.scale, job.use);
         }
     });
 
     JPH::BodyInterface&      interface = this->interface();
-    std::vector<JPH::BodyID> made[2];  // static, moving
+    std::vector<JPH::BodyID> fresh[2];  // static, moving
     std::vector<size_t>      characters;
     for (const Item& item : items) {
         const entt::entity e = item.entity;
@@ -637,13 +541,17 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
             continue;
         }
 
+        // Held in every way, it doesn't move at all; Jolt wants something that is free in at least one.
+        const JPH::EAllowedDOFs free  = freeOf(body);
+        const bool              fixed = free == JPH::EAllowedDOFs::None;
         JPH::BodyCreationSettings s(shape, toJoltPosition(pose.position), toJolt(pose.rotation),
-                                    dynamic ? JPH::EMotionType::Dynamic : item.trigger ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
+                                    dynamic && !fixed ? JPH::EMotionType::Dynamic : item.trigger || dynamic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
                                     static_cast<JPH::ObjectLayer>((dynamic ? kMovingLayer : item.trigger ? kTriggerLayer : kStaticLayer) + layerOf(body.layer)));
         s.mFriction    = body.friction;
         s.mRestitution = body.bounciness;
         s.mIsSensor    = item.trigger;
-        if (dynamic) {
+        if (dynamic && !fixed) {
+            s.mAllowedDOFs                  = free;
             s.mOverrideMassProperties       = JPH::EOverrideMassProperties::CalculateInertia;
             s.mMassPropertiesOverride.mMass = std::max(mass, 0.01f);
             s.mMotionQuality                = JPH::EMotionQuality::LinearCast;  // no tunnelling at high speed
@@ -655,14 +563,14 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const JPH::Body* created = interface.CreateBody(s);
         if (!created) continue;
         const JPH::BodyID id = created->GetID();
-        made[dynamic || item.trigger].push_back(id);
+        fresh[dynamic || item.trigger].push_back(id);
         owners[id.GetIndexAndSequenceNumber()] = scene.id(e);
         bodies[e] = {id, SIZE_MAX};
         if (item.trigger && (follows || onBone(scene, e))) triggers.push_back(e);
         if (dynamic) add(id);
     }
     for (const bool active : {false, true}) {  // together, which is much faster than one by one
-        std::vector<JPH::BodyID> ids = made[active];  // gets reordered
+        std::vector<JPH::BodyID> ids = fresh[active];  // gets reordered
         if (ids.empty()) continue;
         const auto prepared = interface.AddBodiesPrepare(ids.data(), static_cast<int>(ids.size()));
         interface.AddBodiesFinalize(ids.data(), static_cast<int>(ids.size()), prepared, active ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
@@ -801,10 +709,38 @@ void PhysicsWorld::Impl::connect(const Scene& scene) {
     }
 }
 
+// The mass that a slider moves, or the moment of inertia around the axis of a hinge, of both bodies together. 0 for other joints.
+float PhysicsWorld::Impl::loadOf(const Link& l) const {
+    const bool hinge = l.joint.type == Joint::Type::Hinge;
+    if (!hinge && l.joint.type != Joint::Type::Slider) return 0.0f;
+    float inverse = 0.0f;
+    for (const auto& [body, in] : {std::pair{l.constraint->GetBody2(), &l.inA}, std::pair{l.constraint->GetBody1(), &l.inB}}) {
+        if (!body->IsDynamic()) continue;
+        const JPH::MotionProperties& motion      = *body->GetMotionProperties();
+        const float                  inverseMass = motion.GetInverseMassUnchecked();
+        if (!hinge) {
+            inverse += inverseMass;
+            continue;
+        }
+        const JPH::Vec3 axis = toJolt(in->rotation * glm::vec3(0, 1, 0)), arm = toJolt(in->position) - body->GetShape()->GetCenterOfMass();
+        const float     spin = axis.Dot(motion.GetLocalSpaceInverseInertia() * axis);  // around the middle of the body
+        if (spin <= 0.0f) continue;                                                      // cannot turn
+        const float away = std::max(arm.LengthSq() - arm.Dot(axis) * arm.Dot(axis), 0.0f);
+        inverse += 1.0f / (1.0f / spin + (inverseMass > 0.0f ? away / inverseMass : 0.0f));
+    }
+    return inverse > 0.0f ? 1.0f / inverse : 0.0f;
+}
+
 // What can change while it holds.
 void PhysicsWorld::Impl::tune(Link& l) {
     const Joint&              j = l.joint;
-    const JPH::SpringSettings spring(JPH::ESpringMode::FrequencyAndDamping, j.stiffness, j.damping);
+    JPH::SpringSettings       spring(JPH::ESpringMode::FrequencyAndDamping, j.stiffness, j.damping);
+    // For motors, Jolt works out the strength of the spring as if a body turned around its middle. A door that is held at its edge would be
+    // much heavier than that, and swing past its goal. So here it follows from what has to be moved.
+    if (const float load = loadOf(l); load > 0.0f && j.stiffness > 0.0f) {
+        const float swing = glm::two_pi<float>() * j.stiffness;
+        spring            = {JPH::ESpringMode::StiffnessAndDamping, load * swing * swing, 2.0f * load * j.damping * swing};
+    }
     const JPH::EMotorState    state = j.motor == Joint::Motor::Speed ? JPH::EMotorState::Velocity : j.motor == Joint::Motor::Position ? JPH::EMotorState::Position : JPH::EMotorState::Off;
     const float               force = j.force > 0.0f ? j.force : FLT_MAX;
     const bool                limits = j.limited && j.min <= j.max;
@@ -1005,7 +941,7 @@ entt::entity moverOf(const Scene& scene, entt::entity e) {
 }
 
 PhysicsWorld::PhysicsWorld(const Scene& scene, const json* saved) {
-    initJolt();
+    shapes::startJolt();
     impl_     = std::make_unique<Impl>(scene.environment.collision);
     Impl& w   = *impl_;
     w.gravity = scene.environment.gravity;
@@ -1215,12 +1151,12 @@ void PhysicsWorld::setVelocity(const Scene& scene, entt::entity e, const glm::ve
         c->state().velocity = v;
         return;
     }
-    if (const JPH::BodyID id = impl_->bodyOf(scene, e); !id.IsInvalid()) impl_->interface().SetLinearVelocity(id, toJolt(v));
+    if (const JPH::BodyID id = impl_->bodyOf(scene, e); impl_->isFree(id)) impl_->interface().SetLinearVelocity(id, toJolt(impl_->allowed(id, v, 0)));
 }
 
 void PhysicsWorld::setAngularVelocity(const Scene& scene, entt::entity e, const glm::vec3& v) {
     if (impl_->characterOf(scene, e)) return;
-    if (const JPH::BodyID id = impl_->bodyOf(scene, e); !id.IsInvalid()) impl_->interface().SetAngularVelocity(id, toJolt(v));
+    if (const JPH::BodyID id = impl_->bodyOf(scene, e); impl_->isFree(id)) impl_->interface().SetAngularVelocity(id, toJolt(impl_->allowed(id, v, 3)));
 }
 
 void PhysicsWorld::applyImpulse(const Scene& scene, entt::entity e, const glm::vec3& impulse, const std::optional<glm::vec3>& point) {
@@ -1229,7 +1165,7 @@ void PhysicsWorld::applyImpulse(const Scene& scene, entt::entity e, const glm::v
         return;
     }
     const JPH::BodyID id = impl_->bodyOf(scene, e);
-    if (id.IsInvalid()) return;
+    if (!impl_->isFree(id)) return;
     if (point) impl_->interface().AddImpulse(id, toJolt(impulse), toJoltPosition(*point));
     else impl_->interface().AddImpulse(id, toJolt(impulse));
 }
@@ -1251,6 +1187,11 @@ glm::vec3 PhysicsWorld::feet(const Scene& scene, entt::entity e) const {
 bool PhysicsWorld::crouching(const Scene& scene, entt::entity e) const {
     const Character* c = impl_->characterOf(scene, e);
     return c && c->state().crouching;
+}
+
+const JPH::Shape* PhysicsWorld::crouchedShape(const Scene& scene, entt::entity e) const {
+    const Character* c = impl_->characterOf(scene, e);
+    return c ? c->crouched() : nullptr;
 }
 
 float PhysicsWorld::lowered(const Scene& scene, entt::entity e) const {

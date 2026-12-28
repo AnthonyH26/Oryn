@@ -1,6 +1,7 @@
 #include "runtime/Runtime.h"
 
 #include "audio/SoundLibrary.h"
+#include "project/Project.h"
 #include "render/MeshLibrary.h"
 #include "runtime/SavedGames.h"
 #include "scene/Scene.h"
@@ -35,6 +36,15 @@ Saves& saves() {
     return s;
 }
 
+struct SettingsPlace {
+    std::vector<GameSetting> all = Project{}.allSettings();
+    std::string              file;
+};
+SettingsPlace& settingsPlace() {
+    static SettingsPlace s;
+    return s;
+}
+
 // New entities get selected, which a running game should not do to the user.
 struct KeepSelection {
     Scene&   scene;
@@ -50,7 +60,7 @@ bool oryn::onGameStart(std::function<void(Game&)> f) {
 }
 
 const char* oryn::eventTypeName(Event::Type type) {
-    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "log", "error"};
+    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error"};
     return kNames[static_cast<int>(type)];
 }
 
@@ -70,7 +80,7 @@ void releaseUnusedAssets(const Scene& scene) {
 }
 
 Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::string& sceneFile)
-    : scene_(scene), camera_(camera), output_(output), game_(*this), sceneFile_(sceneFile.empty() ? "" : files::normalized(sceneFile)) {
+    : scene_(scene), camera_(camera), output_(output), settings_(savedSettings()), game_(*this), sceneFile_(sceneFile.empty() ? "" : files::normalized(sceneFile)) {
     begin();
 }
 
@@ -82,6 +92,9 @@ void Runtime::begin(const nlohmann::ordered_json* saved) {
     if (saved) navigators_->restore(scene_, *physics_, saved->at("navigators"));
     audio_.emplace(output_);
     audio_->setSimulated(simulated_);
+    settingsUsed_ = 0;
+    useSettings();
+    showSettings();
     if (saved) audio_->restore(saved->at("audio"), root());
     particles_.clear();
     if (saved && saved->contains("particles")) particles_.restore(saved->at("particles"));
@@ -104,6 +117,7 @@ void Runtime::endScene() {
     updates_.clear();
     listeners_.clear();
     pending_.clear();
+    listening_ = 0;
     ui_ = {};
 }
 
@@ -145,6 +159,122 @@ void Runtime::changeScene() {
 }
 
 void Runtime::keepSaves(const std::string& folder, const std::string& root) { saves() = {folder, root}; }
+
+void Runtime::keepSettings(std::vector<GameSetting> settings, const std::string& file) { settingsPlace() = {std::move(settings), file}; }
+GameSettings Runtime::savedSettings() { return GameSettings(settingsPlace().all, settingsPlace().file); }
+
+bool Runtime::setSetting(const std::string& name, const ScriptValue& value, std::string& problem) {
+    const bool ok = settings_.set(name, value, problem);
+    useSettings();
+    return ok;
+}
+
+bool Runtime::setKey(const std::string& binding, InputSource key, std::string& problem) {
+    const bool ok = settings_.setKey(binding, key, scene_.environment.input, problem);
+    useSettings();
+    return ok;
+}
+
+void Runtime::resetSettings() {
+    settings_.reset();
+    useSettings();
+}
+
+void Runtime::useSettings() {
+    if (settingsUsed_ == settings_.revision()) return;
+    settingsUsed_ = settings_.revision();
+    settingsAge_  = 0.0f;
+    std::map<std::string, float> volumes;
+    for (const GameSetting& s : settings_.all()) {
+        if (s.name == GameSettings::kVolume) volumes[""] = static_cast<float>(settings_.number(s.name, 1.0));
+        else if (s.name.starts_with("volume:")) volumes[s.name.substr(7)] = static_cast<float>(settings_.number(s.name, 1.0));
+    }
+    std::erase_if(volumes, [](const auto& v) { return v.second == 1.0f; });
+    audio_->setPlayerVolumes(std::move(volumes));
+    for (const std::string& name : settings_.takeChanges()) {
+        oryn::Event e;
+        e.type = oryn::Event::Type::Setting;
+        e.name = name;
+        e.text = settings_.text(name);
+        emit(std::move(e));
+    }
+}
+
+void Runtime::showSettings() {
+    for (const auto [e, ui] : scene_.registry().view<UiElement>().each()) {
+        if (ui.setting.empty() || ui.setting == "defaults" || ui.setting == "close") continue;
+        std::string text;
+        bool        usable = false;
+        if (ui.setting.starts_with("key:")) {
+            const GameSetting* keys = settings_.find(GameSettings::kKeys);
+            const auto         key  = settings_.key(ui.setting.substr(4), scene_.environment.input);
+            usable                  = keys && keys->players && key;
+            text                    = listening_ && listening_ == scene_.id(e) ? "Press a key" : key ? inputSourceLabel(*key) : "";
+        } else if (const GameSetting* s = settings_.find(ui.setting)) {
+            usable = s->players;
+            text   = settings_.text(s->name);
+            if (s->kind == GameSetting::Kind::Number) {
+                ui.min = static_cast<float>(s->min), ui.max = static_cast<float>(s->max);
+                ui.value = static_cast<float>(settings_.number(s->name, 0.0));
+            } else if (s->kind == GameSetting::Kind::Toggle) ui.min = 0.0f, ui.max = 1.0f, ui.value = settings_.on(s->name) ? 1.0f : 0.0f;
+        }
+        // The text of a toggle says what it is for.
+        if ((ui.kind == UiElement::Kind::Text || ui.kind == UiElement::Kind::Button) && ui.text != text) ui.text = text;
+        if (!usable && GameUi::reacts(ui)) ui.enabled = false;
+    }
+}
+
+void Runtime::operate(const GameUi::Action& action) {
+    const entt::entity e       = scene_.findById(action.entity);
+    const UiElement&   ui      = *scene_.find<UiElement>(e);
+    const std::string  setting = ui.setting;
+    std::string        problem;
+    if (setting.empty()) return;
+    if (setting == "defaults") resetSettings();
+    else if (setting == "close") {
+        entt::entity top = e;
+        for (entt::entity x = e; x != entt::null; x = scene_.parent(x)) if (scene_.has<UiElement>(x)) top = x;
+        scene_.find<UiElement>(top)->visible = false;
+    } else if (setting.starts_with("key:")) {
+        listening_ = action.entity;
+        held_.fill(1.0f);  // until they are let go
+    } else if (action.changed) {
+        if (ui.kind == UiElement::Kind::Toggle) setSetting(setting, ui.value > 0.5f, problem);
+        else setSetting(setting, static_cast<double>(ui.value), problem);
+    } else {
+        settings_.next(setting, problem);
+        useSettings();
+    }
+    if (!problem.empty()) game_.log(problem);
+    showSettings();
+}
+
+bool Runtime::listenForKey(const RawInput& raw) {
+    if (!listening_) return false;
+    const entt::entity e  = scene_.findById(listening_);
+    const UiElement*   ui = e == entt::null ? nullptr : scene_.find<UiElement>(e);
+    const GameUi::Item* shown = ui_.find(listening_);
+    if (!ui || !shown) {
+        listening_ = 0;
+        return false;
+    }
+    const std::string binding = ui->setting.substr(4);
+    const auto        now     = settings_.key(binding, scene_.environment.input);
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const auto key  = static_cast<InputSource>(i);
+        const bool down = std::abs(raw[i]) > 0.6f, before = held_[i] > 0.6f;
+        held_[i]        = down ? 1.0f : 0.0f;
+        if (!down || before || !now) continue;
+        if (key == InputSource::Escape || GameSettings::sameDevice(*now, key)) {
+            std::string problem;
+            if (key != InputSource::Escape) setKey(binding, key, problem);
+            listening_ = 0;
+            showSettings();
+            break;
+        }
+    }
+    return true;
+}
 
 std::filesystem::path Runtime::root() const {
     return saves().root.empty() ? files::toPath(sceneFile_).parent_path() : files::toPath(files::normalized(saves().root));
@@ -264,7 +394,11 @@ void Runtime::changeGame() {
 
 void Runtime::useScripts(std::function<std::unique_ptr<ScriptRunner>(Runtime&)> make) { scriptMaker() = std::move(make); }
 
-Runtime::~Runtime() { camera_.arm = Camera{}.arm; }
+Runtime::~Runtime() {
+    camera_.arm = Camera{}.arm;
+    std::string problem;
+    settings_.save(problem);
+}
 
 void Runtime::updateView(float deltaSeconds) {
     CameraSurroundings around;
@@ -276,10 +410,20 @@ void Runtime::updateView(float deltaSeconds) {
 void Runtime::update(float deltaSeconds, const RawInput& input, const std::optional<glm::vec2>& pointer) {
     RawInput                    raw = input;
     std::vector<GameUi::Action> actions;
-    layoutUi().input(scene_, raw, pointer, deltaSeconds, actions);
+    layoutUi();
+    if (listenForKey(raw)) {
+        ui_.ignoreInput();
+        raw.fill(0.0f);
+    } else ui_.input(scene_, raw, pointer, deltaSeconds, actions);
     report(actions);
-    input_.update(scene_.environment.input, raw);
+    if (settings_.keysChanged()) input_.update(settings_.applied(scene_.environment.input), raw);
+    else input_.update(scene_.environment.input, raw);
     advance(deltaSeconds, {});
+    // Not while a slider is being moved.
+    if (settings_.unsaved() && (settingsAge_ += deltaSeconds) > 0.5f) {
+        std::string problem;
+        if (!settings_.save(problem)) game_.log(problem);
+    }
 }
 
 GameUi& Runtime::layoutUi() {
@@ -307,6 +451,7 @@ void Runtime::report(const std::vector<GameUi::Action>& actions) {
             e.text = number;
         }
         emit(std::move(e));
+        operate(a);
     }
 }
 
@@ -334,6 +479,8 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
             const GameCamera& c = *scene_.find<GameCamera>(e);
             look *= c.sensitivity * glm::vec2(c.invertX ? -1.0f : 1.0f, c.invertY ? -1.0f : 1.0f);
         }
+        look *= static_cast<float>(settings_.number(GameSettings::kSensitivity, 1.0)) *
+                glm::vec2(settings_.on(GameSettings::kInvertX) ? -1.0f : 1.0f, settings_.on(GameSettings::kInvertY) ? -1.0f : 1.0f);
         if (look != glm::vec2(0.0f)) camera_.orbit(look.x, look.y);
     }
     runTimers();
@@ -364,6 +511,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     particles_.update(scene_, deltaSeconds, true);
     if (!nextSave_.empty() || !nextGame_.empty()) changeGame();
     if (!nextScene_.empty()) changeScene();
+    showSettings();
 }
 
 void Runtime::reportPhysics() {
@@ -983,6 +1131,18 @@ void                   Game::setValue(const std::string& name, const ScriptValue
 std::optional<ScriptValue> Game::value(const std::string& name) const {
     const auto it = runtime_.values_.find(name);
     return it == runtime_.values_.end() ? std::nullopt : std::optional(it->second);
+}
+
+const GameSettings&        Game::settings() const { return runtime_.settings_; }
+std::optional<ScriptValue> Game::setting(const std::string& name) const { return runtime_.settings_.value(name); }
+bool                       Game::setSetting(const std::string& name, const ScriptValue& value) {
+    std::string problem;
+    return runtime_.setSetting(name, value, problem);
+}
+void Game::resetSettings() { runtime_.resetSettings(); }
+bool Game::setKey(const std::string& binding, InputSource key) {
+    std::string problem;
+    return runtime_.setKey(binding, key, problem);
 }
 
 void Game::log(const std::string& text) {

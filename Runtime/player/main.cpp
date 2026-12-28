@@ -3,6 +3,7 @@
 //     OrynPlayer.exe MyGame.oryn
 #include "assets/Files.h"
 #include "audio/AudioOutput.h"
+#include "core/Display.h"
 #include "core/InputDevices.h"
 #include "core/Window.h"
 #include "project/Project.h"
@@ -102,8 +103,10 @@ int main(int argc, char** argv) {
         if (finished) log = ErrorLog(project.name);
         project.use();
         Runtime::keepSaves(savedGamesFolder(project, path, finished), project.folder);
+        Runtime::keepSettings(project.allSettings(), playerSettingsFile(project, path, finished));
+        const GameSettings wanted = Runtime::savedSettings();
 
-        Window        window(project.window.width, project.window.height, title.c_str(), project.window.fullscreen);
+        Window        window(project.window.width, project.window.height, title.c_str(), wanted.on(GameSettings::kFullscreen));
         VulkanContext context(window);
         Renderer      renderer(context, window);
         SceneState    state;
@@ -114,9 +117,14 @@ int main(int argc, char** argv) {
         if (!message.empty()) log.add(message);
         scene.load(std::move(state));
 
+        std::vector<GameSetting> settings = project.allSettings();  // now with what this display can do
+        for (GameSetting& s : settings) if (s.name == GameSettings::kResolution) s.options = displayResolutions(window);
+        Runtime::keepSettings(std::move(settings), playerSettingsFile(project, path, finished));
+
         InputDevices devices(window);
         AudioOutput  output;
         Runtime      runtime(scene, camera, &output, path);
+        Display      display(window, renderer, project.window.width, project.window.height);
         runtime.freeUnused         = true;
         renderer.settings.gameView = true;
 
@@ -125,6 +133,7 @@ int main(int argc, char** argv) {
         auto last = std::chrono::steady_clock::now();
         while (!window.shouldClose() && !runtime.quitRequested()) {
             window.pollEvents();
+            display.apply(runtime.settings());
             if (window.isMinimized()) {
                 devices.captureMouse(false);
                 runtime.audio().setRunning(false);
@@ -162,6 +171,7 @@ int main(int argc, char** argv) {
 
             renderer.settings.hidden = runtime.cameras().hiddenNow(scene);
             renderer.drawFrame(scene, camera, runtime.particles(), {runtime.layoutUi().draw(scene, {0.0f, 0.0f}), {{0, 0}, size}}, nullptr);
+            display.wait();
         }
         vkDeviceWaitIdle(context.device);
     } catch (const std::exception& e) {

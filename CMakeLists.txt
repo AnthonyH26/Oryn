@@ -279,7 +279,7 @@ set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers, which become part of the program
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
-set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp ui.vert ui.frag particles.comp particles.vert particles.frag)
+set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})
     set(out ${SHADER_OUT_DIR}/${shader}.inc)
@@ -305,6 +305,7 @@ endfunction()
 
 add_library(runtime STATIC
     Runtime/game/Input.cpp
+    Runtime/game/GameSettings.cpp
     Runtime/animation/Animation.cpp
     Runtime/audio/SoundLibrary.cpp
     Runtime/audio/AudioMixer.cpp
@@ -324,11 +325,14 @@ add_library(runtime STATIC
     Runtime/scene/CameraDirector.cpp
     Runtime/physics/Character.cpp
     Runtime/physics/PhysicsWorld.cpp
+    Runtime/physics/Shapes.cpp
+    Runtime/physics/BodyOutlines.cpp
     Runtime/navigation/NavMesh.cpp
     Runtime/navigation/Navigators.cpp
     Runtime/particles/Particles.cpp
     Runtime/ui/Font.cpp
-    Runtime/ui/GameUi.cpp)
+    Runtime/ui/GameUi.cpp
+    Runtime/ui/SettingsMenu.cpp)
 engine_settings(runtime)
 target_include_directories(runtime SYSTEM PRIVATE ${stb_SOURCE_DIR})
 # The font of games' user interfaces, which comes with Dear ImGui, as a list of numbers.
@@ -344,6 +348,7 @@ target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::n
 add_library(graphics STATIC
     Runtime/core/Window.cpp
     Runtime/core/InputDevices.cpp
+    Runtime/core/Display.cpp
     Runtime/render/VulkanContext.cpp
     Runtime/render/Swapchain.cpp
     Runtime/render/GpuMemory.cpp
@@ -499,7 +504,7 @@ add_executable(engine_tests
     tests/audio_tests.cpp
     tests/script_tests.cpp
     tests/project_tests.cpp
-    tests/block_tests.cpp tests/ui_tests.cpp tests/save_tests.cpp
+    tests/block_tests.cpp tests/ui_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
     tests/recovery_tests.cpp
     Editor/editor/Recovery.cpp
     Editor/core/FileTypes.cpp)
@@ -514,6 +519,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history recovery ecs hierarchy cameras obj io physics joints navigation gameui particles saves character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

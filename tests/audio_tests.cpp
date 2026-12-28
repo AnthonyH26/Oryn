@@ -236,6 +236,13 @@ void testGame() {
     runtime.step(0.6f, {});
     CHECK(game.volume("Master") == 0.0f && audio.heard()[0].volume == 0.0f);
     game.setVolume("Master", 1.0f);
+    // The player's own volumes come on top of those.
+    CHECK(game.setSetting("volume", 0.5) && game.setSetting("volume:Effects", 0.5) && game.setSetting("volume:Music", 0.0));
+    runtime.step(0.1f, {});
+    CHECK(near(audio.heard()[0].volume, full * 0.125f, 0.001f) && game.volume("Effects") == 0.5f);
+    game.resetSettings();
+    runtime.step(0.1f, {});
+    CHECK(near(audio.heard()[0].volume, full * 0.5f, 0.001f));
 
     // From code.
     oryn::Entity entity = game.entity(p.scene.id(radio));

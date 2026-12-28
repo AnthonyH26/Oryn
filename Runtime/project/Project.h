@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/GameSettings.h"
 #include "game/Input.h"
 
 #include <optional>
@@ -29,6 +30,9 @@ struct Project {
     std::vector<std::string>                include;   // files and folders for the finished game that nothing refers to
     std::vector<std::string>                leaveOut;  // scenes that are not for the finished game
     std::optional<std::vector<InputAction>> input;     // of all scenes that have none of their own
+    // What its players can change, and settings of its own. The others stay at what they are. `window` says how the game starts, so
+    // the start of full screen and of the resolution doesn't count.
+    std::vector<GameSetting>                settings;
 
     bool operator==(const Project&) const = default;
     explicit operator bool() const { return !folder.empty(); }
@@ -37,6 +41,10 @@ struct Project {
     std::string              filePath() const { return folder.empty() ? "" : path(file); }
     std::string              relative(const std::string& path) const;  // "" if it is not inside of the folder
     std::vector<std::string> scenes() const;                           // all .scene files in scenes/, and the start scene
+
+    std::vector<GameSetting> allSettings() const;  // those of the engine, too, and as the game starts with them. Without a project, players can change all
+
+    bool letPlayersChooseAll();  // makes everything that the engine knows changeable if nothing is so far; false if something was
 
     void use() const;  // makes its input mapping the default; Project{}.use() goes back to that of the engine
 };
@@ -54,6 +62,9 @@ Project createProject(const std::string& parent, const std::string& name);
 
 // Where the games of a project are saved, or those of a scene without one. Finished games have a folder of their own.
 std::string savedGamesFolder(const Project& project, const std::string& scene, bool finished);
+
+// The file in which the settings of the player are kept; the same rules.
+std::string playerSettingsFile(const Project& project, const std::string& scene, bool finished);
 
 // "" if it can be used as the name of a project, and so of a file; otherwise why not.
 std::string projectNameProblem(const std::string& name);

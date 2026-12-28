@@ -123,7 +123,7 @@ public:
     std::string character;
     std::string playerModel() const override { return character; }
     glm::vec3 freeSpot(float) const override { return {float(theScene.entities().size()) * 3.0f, 0, 0}; }
-    void      capture(bool, CaptureCallback done) override {
+    void      capture(bool, bool, CaptureCallback done) override {
         CapturedImage image{200, 100, std::vector<uint8_t>(200 * 100 * 3, 128)};
         done(image, "");
     }
@@ -615,6 +615,10 @@ void testBlockTools() {
     CHECK(r["elements"][3]["problem"].get<std::string>().find("screen") != std::string::npos && r["elements"][3]["value"] == 1 && r["elements"][1]["size"][0] > 200);
     CHECK(call("create_entities", {{"entities", {{{"ui", {{"kind", "window"}}}}}}}).is_string());
     call("step_simulation", {{"seconds", 0.1}});
+    call("player_settings", {{"set", {{"volume", 0.25}}}});
+    call("step_simulation", {{"seconds", 0.02}});  // events come with the next frame
+    r = call("get_events", json::object());
+    CHECK(std::any_of(r["list"].begin(), r["list"].end(), [](const json& e) { return e["type"] == "setting" && e["setting"] == "volume" && e["text"] == "25 %" && !e.contains("entity"); }));
     r = call("change_game", {{"click", {"Play"}}});
     CHECK(r["clicked"] == json::array({"Play"}) && host.game->events().back().type == oryn::Event::Type::Click);
     CHECK(call("change_game", {{"click", {"Title"}}}).get<std::string>().find("only buttons") != std::string::npos);

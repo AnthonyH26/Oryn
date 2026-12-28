@@ -320,6 +320,7 @@ void Editor::startPlaying() {
     listening_    = -1;
     previewed_    = 0;
     Runtime::keepSaves(savesFolder(), project_.folder);
+    Runtime::keepSettings(project_.allSettings(), playerSettingsFile(project_, scenePath_, false));
     particles_.clear();
     runtime_      = std::make_unique<Runtime>(scene_, camera_, &output_, scenePath_);
     listen("");

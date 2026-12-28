@@ -158,6 +158,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawRecoveryPrompt();
     drawNewProject();
     drawProject();
+    drawGameSettings();
     drawPerformance();
     drawInput();
     drawEvents();
@@ -173,6 +174,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawViewportOverlay();
     drawGizmo();            // before picking so ImGuizmo::IsOver() is current
     handleViewportInput();
+    drawCollisionShapes();  // with the final camera
     handleDrops();
     thumbnails_->endFrame(*assets_);
 
@@ -297,6 +299,8 @@ void Editor::drawMenuBar() {
     if (ImGui::BeginMenu("View")) {
         ImGui::MenuItem("Assets", nullptr, &showAssets_);
         ImGui::MenuItem("Project", nullptr, &showProject_, static_cast<bool>(project_));
+        ImGui::MenuItem("Game Settings", nullptr, &showGameSettings_, static_cast<bool>(project_));
+        ImGui::SetItemTooltip("What the players can change, such as volumes and keys, and what it is at first");
         ImGui::MenuItem("Performance", nullptr, &showPerformance_);
         ImGui::MenuItem("Animation", nullptr, &showAnimation_);
         ImGui::SetItemTooltip("States, transitions, layers and more of the selected object");
@@ -314,6 +318,8 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Whether the menus and displays of the game are shown while editing");
         ImGui::MenuItem("Walkable Ground", nullptr, &showWalkable_);
         ImGui::SetItemTooltip("Shows where characters with a Navigator can walk. The settings are in Environment");
+        ImGui::MenuItem("Collision Shapes", nullptr, &showCollision_);
+        ImGui::SetItemTooltip("Draws what objects really collide as, also while playing.\nGreen: static. Orange: dynamic. Yellow: triggers. Blue: players");
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();
@@ -976,6 +982,25 @@ void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
     }
 }
 
+// The renderer draws them, so that they are hidden by what is in front of them.
+void Editor::drawCollisionShapes() {
+    std::vector<DebugLine>& lines = renderer_.lines;
+    lines.clear();
+    const ImVec2       size     = ImGui::GetIO().DisplaySize;
+    const glm::mat4    viewProj = camera_.projection(size.x / std::max(size.y, 1.0f)) * camera_.view();
+    const PhysicsWorld* physics = playing() ? &runtime_->physics() : nullptr;
+    if (showCollision_ || std::exchange(collisionOnce_, false)) outlines_.collect(scene_, physics, viewProj, lines);
+    else if (!playing() && !lookThrough_) {
+        // What cannot be seen otherwise: trigger areas, and the selected one if it isn't just like its mesh.
+        const entt::entity selected = scene_.selected;
+        for (const auto [e, body] : scene_.registry().view<const RigidBody>().each()) {
+            const bool mesh = scene_.has<MeshRenderer>(e), own = body.shape != RigidBody::Shape::Mesh;
+            if (e == selected ? !mesh || own : !mesh && body.type == RigidBody::Type::Trigger) outlines_.collect(scene_, nullptr, viewProj, lines, e);
+        }
+    }
+    for (DebugLine& l : lines) l.width = ui::px(1.5f);
+}
+
 void Editor::drawPhysics(RigidBody& body, bool player) {
     static const char* const kTypes[] = {"Static", "Dynamic", "Trigger"};
     ImGui::BeginDisabled(player);
@@ -986,9 +1011,54 @@ void Editor::drawPhysics(RigidBody& body, bool player) {
     ImGui::EndDisabled();
 
     chooseLayer(body.layer);
+
+    using Shape = RigidBody::Shape;
+    static const char* const kShapes[] = {"Like the mesh", "Box", "Sphere", "Capsule", "Cylinder", "Hull"};
+    static const char* const kTips[]   = {"Exactly like the mesh. Of something that moves, its convex hull; of a figure, an upright capsule", nullptr, nullptr,
+                                          "A cylinder with round ends", nullptr, "As if the mesh was wrapped in paper. Faster than the exact mesh of a static object"};
+    ui::propertyLabel("Shape");
+    if (ImGui::BeginCombo("##shape", kShapes[static_cast<int>(body.shape)])) {
+        for (int i = 0; i < static_cast<int>(Shape::Count); ++i) {
+            if (ImGui::Selectable(kShapes[i], i == static_cast<int>(body.shape))) body.shape = static_cast<Shape>(i);
+            if (kTips[i]) ImGui::SetItemTooltip("%s", kTips[i]);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("What it collides as. View > Collision Shapes draws those of all objects");
+    if (body.shape != Shape::Mesh) {
+        const auto percent = [](const char* label, glm::vec3& value, float least, const char* tip) {
+            glm::vec3 shown = value * 100.0f;
+            ui::propertyLabel(label);
+            ImGui::PushID(label);
+            if (ImGui::DragFloat3("##value", &shown.x, 0.5f, least, 100000.0f, "%.0f %%", ImGuiSliderFlags_AlwaysClamp)) value = shown / 100.0f;
+            ImGui::PopID();
+            ImGui::SetItemTooltip("%s", tip);
+        };
+        percent("Size", body.shapeSize, 0.1f, "Of the size of the object: 100 % is just as large.\nA sphere is as large as the longest of the three");
+        percent("Place", body.shapeOffset, -100000.0f, "From the middle of the object, in parts of its size");
+        if (body.shape == Shape::Capsule || body.shape == Shape::Cylinder) {
+            ui::propertyLabel("Along");
+            ImGui::Combo("##axis", &body.shapeAxis, "X\0Y\0Z\0");
+        }
+    }
     if (player || body.type == RigidBody::Type::Dynamic) {
         ui::propertyLabel("Mass");
         ImGui::DragFloat("##mass", &body.mass, 0.05f, 0.01f, 100000.0f, "%.2f kg", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (!player && body.type == RigidBody::Type::Dynamic) {
+        const auto locks = [](const char* label, glm::bvec3& value, const char* tip) {
+            ui::propertyLabel(label);
+            ImGui::PushID(label);
+            for (int i = 0; i < 3; ++i) {
+                static const char* const kAxes[] = {"X", "Y", "Z"};
+                if (i) ImGui::SameLine(0.0f, ui::px(14));
+                ImGui::Checkbox(kAxes[i], &value[i]);
+                ImGui::SetItemTooltip("%s", tip);
+            }
+            ImGui::PopID();
+        };
+        locks("Can't move", body.lockMove, "Directions of the world in which it stays where it is.\nWith Z, a game that is seen from the side stays flat");
+        locks("Can't turn", body.lockTurn, "Axes of the world around which it doesn't turn. With X and Z, it stays upright");
     }
     if (player || body.type == RigidBody::Type::Trigger) return;  // slides along walls and doesn't bounce
     ui::propertyLabel("Friction");
@@ -1386,10 +1456,6 @@ void Editor::drawViewportOverlay() {
         dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
         dl->AddCircle(center, ui::px(kLightIconRadius), e == selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
         ui::drawIcon(dl, ui::Icon::Sound, center, ui::px(15), ui::color::kText);
-    }
-    // Bodies that cannot be seen: trigger areas, and the selected one.
-    for (const auto [e, body] : scene_.registry().view<const RigidBody>().each()) {
-        if (!scene_.has<MeshRenderer>(e) && (e == selected || body.type == RigidBody::Type::Trigger)) drawBody(e, e == selected);
     }
     if (selected != entt::null && scene_.has<Joint>(selected)) drawJointLines(selected);
     for (const auto [e, camera] : scene_.registry().view<const GameCamera>().each()) {

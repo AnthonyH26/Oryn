@@ -61,6 +61,7 @@ private:
     void screenshot(const json& args, const Respond& respond);
     json project() const;
     json setProject(const json& args, std::string& summary);
+    json playerSettings(const json& args, std::string& summary);
     void buildGame(const json& args, const Respond& respond);
 
     json state() const;

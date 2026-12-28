@@ -273,7 +273,13 @@ json makeEntityProperties() {
                  {"mass", number("Kilograms", 0.01, 100000)},
                  {"friction", number("Surface friction", 0, 2)},
                  {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)},
-                 {"layer", text("Collision layer, default \"Default\"; see collisionLayers in set_environment")}})},
+                 {"layer", text("Collision layer, default \"Default\"; see collisionLayers in set_environment")},
+                 {"shape", choice("What it collides as. mesh (default): exactly like the mesh, or its convex hull if dynamic. hull: always the convex hull. Simple shapes are faster and roll and slide better. Check with collision_shapes of screenshot", {"mesh", "box", "sphere", "capsule", "cylinder", "hull"})},
+                 {"shapeSize", vector3("Not for mesh: as parts of the size of the entity, default [1,1,1] = just as large. The trunk of a tree: a cylinder with [0.15,1,0.15]")},
+                 {"shapeOffset", vector3("Not for mesh: from the middle of the entity, also as parts of its size; [0,-0.25,0] is a quarter of its height lower")},
+                 {"shapeAxis", choice("capsule and cylinder: along which axis of the entity it lies, default y", {"x", "y", "z"})},
+                 {"lockMove", text("dynamic: directions of the world in which it cannot move, such as \"z\" for a game seen from the side; \"\" = free")},
+                 {"lockTurn", text("dynamic: axes of the world around which it cannot turn; \"xz\" stays upright, \"xyz\" never turns")}})},
             {"joint", component("Connects the rigidBody of the entity (or of the one it is part of) with another one. They keep their place relative to each other from the start of the game, except for what the type allows. A car: wheels with hinges, axis along the axle, motor speed",
                 {{"type", choice("hinge (default) turns around axis, slider moves along it, ball turns freely around anchor, spring keeps the distance between anchor and targetAnchor, fixed is glued", {"fixed", "hinge", "slider", "ball", "spring"})},
                  {"target", {{"type", {"string", "integer", "null"}}, {"description", "Name or id of the other entity; null = the world"}}},
@@ -311,7 +317,8 @@ json makeEntityProperties() {
                  {"text", text("On anything; may have several lines")}, {"textColor", vector3("sRGB, 0 to 1")}, {"fontSize", number("Default 32", 1, 1000)}, {"align", choice("Of the text", {"left", "center", "right"})},
                  {"image", text("Image file; paths work as for `model`")},
                  {"value", {{"type", {"number", "boolean"}}, {"description", "Of a slider or bar, from min to max; of a toggle, true or false"}}}, {"min", number("Default 0", -1e9, 1e9)}, {"max", number("Default 1", -1e9, 1e9)},
-                 {"step", number("Slider: only multiples of this; 0 = any value", 0, 1e9)}, {"fillColor", vector3("sRGB: of a bar or slider up to its value, or of a toggle that is on")}})},
+                 {"step", number("Slider: only multiples of this; 0 = any value", 0, 1e9)}, {"fillColor", vector3("sRGB: of a bar or slider up to its value, or of a toggle that is on")},
+                 {"setting", text("Shows and changes this setting of the player by itself, without a script; see set_project. slider: a number, toggle: on or off, button: the next of several, or \"key:Jump/Space\" (action and key of the input mapping) to wait for another key, \"defaults\" to set everything back, \"close\" to hide the menu that it is in; text and bar: only show it. \"\" = none. add_settings_menu makes a whole menu of these")}})},
             {"particles", component("Sends out particles along the +Y of the entity: fire, smoke, sparks, and with other values rain, snow, dust or explosions. The effect sets everything else to what suits it. Fire does not light its surroundings, so give the entity a light as well. For something short, such as a hit: rate 0 and a burst, or in a script entity.burst(count)",
                 {{"effect", choice("Default fire", {"fire", "smoke", "sparks"})}, {"active", flag("Default true. false: sends out no more; those that are there live on")},
                  {"rate", number("Per second", 0, 100000)}, {"burst", {{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}, {"description", "So many at once when it becomes active"}}},
@@ -419,7 +426,7 @@ json makeDefinitions() {
         tool("get_performance", "Get performance",
              "Returns frame rate, CPU and GPU time per frame in milliseconds, how much is drawn, and memory use. Averages and counts of the last half second.", {}, none, true),
         tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it.",
-             {{"full_window", flag("Include the editor's panels")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
+             {{"full_window", flag("Include the editor's panels")}, {"collision_shapes", flag("Also draw what bodies collide as: green = static, orange = dynamic, yellow = trigger, blue = players; faint behind other things")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
              none, true),
         tool("list_assets", "List assets",
              "Returns the models, textures, sounds and scripts in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
@@ -445,7 +452,23 @@ json makeDefinitions() {
               {"window", {{"type", "object"}, {"properties", {{"width", {{"type", "integer"}}}, {"height", {{"type", "integer"}}}, {"fullscreen", flag("Covers the whole display")}}}, {"additionalProperties", false}}},
               {"include", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All files and folders for the finished game that no scene uses and no script names, such as those whose names scripts put together"}}},
               {"leaveOut", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All scenes that do not belong to the finished game"}}},
+              {"settings", {{"type", "array"}, {"description", "Adds or changes settings of the players, which are kept for each of them. Known to the engine, which does what they say: fullscreen and resolution (they start as in window), vsync, fps_limit (\"None\", 30, 60...), volume and volume:<sound group> (0 to 1), sensitivity (0.1 to 3), invert_x, invert_y, keys (whether players can change the input mapping; no start). Others are the game's own, such as difficulty, for scripts: game.settings[\"difficulty\"]"},
+                            {"items", {{"type", "object"}, {"required", {"name"}}, {"additionalProperties", false},
+                                       {"properties", {{"name", text("Such as volume or difficulty")}, {"label", text("For people, in menus")},
+                                                       {"kind", choice("Own settings; otherwise as start and options say", {"toggle", "number", "choice"})},
+                                                       {"start", {{"type", {"boolean", "number", "string"}}, {"description", "What it is until a player changes it"}}}, {"min", number("number", -1e9, 1e9)}, {"max", number("number", -1e9, 1e9)},
+                                                       {"options", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "choice: what there is to choose from"}}},
+                                                       {"players", flag("Whether players can change it. Default false for those of the engine, true for others")}}}}}}},
+              {"removeSettings", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Names. Those of the engine are then as usual, and players cannot change them"}}},
               {"input", choice("scene: the input mapping of the current scene becomes that of all scenes without one of their own. default: back to that of the engine", {"scene", "default"})}}, none),
+        tool("add_settings_menu", "Add settings menu",
+             "Adds a menu with everything that players can change: sliders, toggles and buttons that work without a script, and can be changed like other entities. If players of the open project cannot change anything yet, "
+             "they can change everything that the engine knows from then on. The menu is visible at once; set visible of its ui to false, and to true in a script when the game should open it (its Back button hides it again).", {}, none),
+        tool("player_settings", "Player settings",
+             "Returns what the player has set in this project, such as volumes and keys, and changes it if asked to, as if in the settings menu of the game; also while it is running. Which settings there are is decided by set_project.",
+             {{"set", {{"type", "object"}, {"description", "Values by name, such as {\"volume:Music\": 0.3, \"invert_y\": true}"}}},
+              {"keys", {{"type", "object"}, {"description", "Another key for one of the input mapping: {\"Jump/Space\": \"F\"}. An action that uses it already gets the old one"}}},
+              {"reset", flag("First sets everything back to how the game starts")}}, none),
         tool("build_game", "Build game",
              "Makes a finished game from the open project: a folder with a program that runs without the editor, and only the assets that are used, prepared for fast loading. Only what has been saved is in it. "
              "Answers when it is done or after 40 seconds; then ask get_project for the rest.",
@@ -631,6 +654,16 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         return project();
     }
     if (name == "set_project") return setProject(args, summary);
+    if (name == "player_settings") return playerSettings(args, summary);
+    if (name == "add_settings_menu") {
+        if (host_.isPlaying()) throw std::runtime_error("stop the game first");
+        std::string        message;
+        const entt::entity menu = host_.addSettingsMenu(message);
+        if (menu == entt::null) throw std::runtime_error(message);
+        host_.commitEdit();
+        summary = "added a settings menu";
+        return {{"id", host_.scene().id(menu)}, {"name", host_.scene().name(menu)}, {"entities", host_.scene().subtree(menu).size()}, {"note", message}};
+    }
     if (name == "create_project" || name == "open_project") {
         requireNoUnsavedChanges(args);
         std::string message;
@@ -1279,7 +1312,8 @@ json AgentTools::gameEvents(uint64_t since, size_t limit) const {
         if (e.type == T::Animation) j["text"] = e.text;
         if (e.type == T::SoundStart || e.type == T::SoundEnd) j["file"] = e.text;
         if (e.type == T::Log || e.type == T::Error) j["text"] = e.text;
-        const bool general = e.type == T::Log || (e.type == T::Error && !e.entity);  // not about an entity
+        if (e.type == T::Setting) j["setting"] = e.name, j["text"] = e.text;
+        const bool general = e.type == T::Log || e.type == T::Setting || (e.type == T::Error && !e.entity);  // not about an entity
         if (!general && (e.entity || (e.type != T::SoundStart && e.type != T::SoundEnd))) j["entity"] = who(e.entity, e.name);
         if (e.type == T::CollisionBegin || e.type == T::CollisionEnd || e.type == T::TriggerEnter || e.type == T::TriggerExit) j["other"] = who(e.other, e.otherName);
         if ((e.type == T::Arrive || e.type == T::Change) && !e.text.empty()) j["text"] = e.text;
@@ -1768,6 +1802,7 @@ json AgentTools::project() const {
     json j = {{"file", p->filePath()}, {"folder", p->folder}, {"name", p->name}, {"startScene", p->startScene}, {"assets", p->assets},
               {"window", {{"width", p->window.width}, {"height", p->window.height}, {"fullscreen", p->window.fullscreen}}},
               {"scenes", p->scenes()}, {"include", p->include}, {"leaveOut", p->leaveOut}, {"ownInput", p->input.has_value()}};
+    for (const GameSetting& s : p->allSettings()) j["settings"].push_back(SceneJson::toJson(s));
     const GameBuild made = host_.gameBuild();
     if (const json b = buildJson(made); !b.is_null() && made.project == p->folder) j["build"] = b;
     return j;
@@ -1791,6 +1826,19 @@ json AgentTools::setProject(const json& args, std::string& summary) {
         *list = args[key].get<std::vector<std::string>>();
         for (const std::string& f : *list) if (!std::filesystem::exists(files::toPath(p.path(f)), ec)) throw std::runtime_error("there is no file or folder " + f);
     }
+    if (args.contains("settings")) for (json s : args["settings"]) {
+        const std::string name = s.at("name").get<std::string>();
+        const auto        old  = std::find_if(p.settings.begin(), p.settings.end(), [&](const GameSetting& x) { return x.name == name; });
+        if ((name == GameSettings::kFullscreen || name == GameSettings::kResolution) && s.contains("start")) throw std::runtime_error("the start of " + name + " follows from \"window\"");
+        if (old != p.settings.end()) {  // what isn't said stays as it is
+            json whole = SceneJson::toJson(*old);
+            for (const auto& [key, value] : s.items()) whole[key] = value;
+            *old = SceneJson::readSetting(whole);
+        } else p.settings.push_back(SceneJson::readSetting(s));
+    }
+    if (args.contains("removeSettings")) for (const json& s : args["removeSettings"]) {
+        if (std::erase_if(p.settings, [&](const GameSetting& x) { return x.name == s.get<std::string>(); }) == 0) throw std::runtime_error("the project has no setting " + s.dump());
+    }
     if (args.contains("input")) {
         const std::string input = args["input"].get<std::string>();
         if (input == "scene") p.input = host_.scene().environment.input.actions;
@@ -1801,6 +1849,39 @@ json AgentTools::setProject(const json& args, std::string& summary) {
     if (!host_.changeProject(p, message)) throw std::runtime_error(message);
     summary = "changed the project";
     return project();
+}
+
+json AgentTools::playerSettings(const json& args, std::string& summary) {
+    Runtime*        game = host_.runtime();
+    GameSettings    kept = game ? GameSettings() : host_.playerSettings();
+    const InputMap& map  = host_.scene().environment.input;
+    std::string     problem;
+    const auto      check = [&](bool ok) { if (!ok) throw std::runtime_error(problem); };
+    if (args.value("reset", false)) game ? game->resetSettings() : kept.reset();
+    if (args.contains("set")) for (const auto& [name, v] : args["set"].items()) {
+        if (!v.is_boolean() && !v.is_number() && !v.is_string()) throw std::runtime_error("the setting \"" + name + "\" needs a number, a text, true or false");
+        const ScriptValue value = v.is_boolean() ? ScriptValue(v.get<bool>()) : v.is_number() ? ScriptValue(v.get<double>()) : ScriptValue(v.get<std::string>());
+        check(game ? game->setSetting(name, value, problem) : kept.set(name, value, problem));
+    }
+    if (args.contains("keys")) for (const auto& [binding, v] : args["keys"].items()) {
+        InputSource key{};
+        if (!v.is_string() || !findInputSource(v.get<std::string>(), key)) throw std::runtime_error("there is no key " + v.dump());
+        check(game ? game->setKey(binding, key, problem) : kept.setKey(binding, key, map, problem));
+    }
+    if (!game) check(kept.save(problem));
+    const GameSettings& now = game ? game->settings() : kept;
+    json                j   = {{"settings", json::object()}, {"cannotChange", json::array()}, {"keys", json::object()}};
+    for (const GameSetting& s : now.all()) {
+        if (!s.players) j["cannotChange"].push_back(s.name);
+        if (s.kind != GameSetting::Kind::Keys) j["settings"][s.name] = SceneJson::toJson(*now.value(s.name));
+    }
+    for (const InputAction& a : map.actions) for (const InputBinding& b : a.bindings) {
+        const std::string binding = a.name + "/" + inputSourceName(b.source);
+        if (const auto key = now.key(binding, map); key && *key != b.source) j["keys"][binding] = inputSourceName(*key);
+    }
+    const bool changes = args.contains("set") || args.contains("keys") || args.value("reset", false);
+    summary            = changes ? "changed the player's settings" : "read the player's settings";
+    return j;
 }
 
 void AgentTools::buildGame(const json& args, const Respond& respond) {
@@ -1847,7 +1928,7 @@ void AgentTools::previewAsset(const json& args, const Respond& respond) {
 
 void AgentTools::screenshot(const json& args, const Respond& respond) {
     const int maxWidth = std::clamp(args.value("max_width", 1024), 64, 1920);
-    host_.capture(args.value("full_window", false), [respond, maxWidth](const CapturedImage& image, const std::string& error) {
+    host_.capture(args.value("full_window", false), args.value("collision_shapes", false), [respond, maxWidth](const CapturedImage& image, const std::string& error) {
         if (!error.empty()) return respond(textResult("Error: " + error, true), "failed: " + error);
         const CapturedImage  small = shrink(image, maxWidth);
         std::vector<uint8_t> jpeg;

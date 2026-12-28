@@ -12,7 +12,7 @@ import traceback as _traceback
 import types as _types
 
 _CALLBACKS = ("start", "update", "on_collision", "on_collision_end", "on_trigger_enter", "on_trigger_exit",
-              "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_load", "on_destroy")
+              "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_setting", "on_load", "on_destroy")
 _folders = set()
 
 

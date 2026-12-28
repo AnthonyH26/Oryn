@@ -53,6 +53,8 @@ public:
     // Lets the pointer (in pixels from the upper left corner), the keyboard and gamepads work the elements, after layout().
     // Removes from `raw` what the game should not react to.
     void input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& pointer, float deltaSeconds, std::vector<Action>& actions);
+    // Instead of input(), while everything that is pressed is for something else. It does nothing here or in the game until it is let go.
+    void ignoreInput();
     // As if the user had clicked it. False if that is not possible at the moment, with the reason in `problem`.
     bool press(Scene& scene, EntityId id, std::vector<Action>& actions, std::string& problem);
 
