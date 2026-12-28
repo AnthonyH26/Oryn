@@ -48,6 +48,47 @@ Transform WorldTransform::asTransform() const {
     return t;
 }
 
+void UiElement::setKind(Kind k) {
+    const UiElement old = *this;
+    *this     = UiElement{};
+    kind      = k;
+    visible   = old.visible, enabled = old.enabled, order = old.order;
+    anchor    = old.anchor, offset = old.offset, stretch = old.stretch;
+    text      = old.text, image = old.image, imageId = old.imageId;
+    value     = old.value, min = old.min, max = old.max, step = old.step;
+    if (k == Kind::Panel) return;
+    layout  = Layout::Free;
+    padding = 0.0f;
+    radius  = 0.0f;
+    switch (k) {
+        case Kind::Text: opacity = 0.0f; break;
+        case Kind::Picture: color = glm::vec3(1.0f), opacity = 1.0f; break;
+        case Kind::Button: size = {320.0f, 72.0f}, padding = 12.0f, radius = 12.0f, color = {0.23f, 0.51f, 0.96f}, opacity = 1.0f; break;
+        case Kind::Slider: size = {320.0f, 36.0f}, radius = 8.0f, color = glm::vec3(0.35f, 0.38f, 0.45f), opacity = 1.0f; break;
+        case Kind::Toggle: align = Align::Left, color = glm::vec3(0.35f, 0.38f, 0.45f), opacity = 1.0f; break;
+        case Kind::Bar: size = {320.0f, 32.0f}, padding = 4.0f, radius = 10.0f, fontSize = 20.0f, fillColor = {0.30f, 0.78f, 0.42f}; break;
+        default: break;
+    }
+}
+
+void ParticleEmitter::setEffect(Effect e) {
+    const ParticleEmitter old = *this;
+    *this    = ParticleEmitter{};
+    effect   = e;
+    active   = old.active;
+    texture  = old.texture, textureId = old.textureId;
+    attached = old.attached;
+    if (e == Effect::Smoke) {
+        rate = 14.0f, lifetime = 5.0f, variation = 0.35f, area = {0.3f, 0.05f, 0.3f}, speed = 0.9f, spread = 30.0f, gravity = -0.02f, drag = 0.35f, turbulence = 0.35f;
+        size = 0.5f, endSize = 2.4f, spin = 25.0f, color = glm::vec3(0.42f), endColor = glm::vec3(0.62f), opacity = 0.5f, fadeIn = 0.15f, brightness = 1.0f;
+        additive = false, lit = true, detail = 0.8f;
+    } else if (e == Effect::Sparks) {
+        rate = 80.0f, warm = false, lifetime = 1.0f, variation = 0.6f, area = glm::vec3(0.0f), speed = 5.0f, spread = 80.0f, gravity = 1.0f, drag = 0.3f, turbulence = 0.0f;
+        size = 0.03f, endSize = 0.015f, stretch = 0.03f, spin = 0.0f, color = {1.0f, 0.85f, 0.5f}, endColor = {1.0f, 0.35f, 0.05f}, opacity = 1.0f, fadeIn = 0.0f, brightness = 2.5f;
+        detail = 0.0f;
+    }
+}
+
 void GameCamera::setMode(Mode m) {
     static const glm::vec3 kOffsets[] = {{0, 0, 0}, {0, 4, 7}, {0, 0.4f, 0}, {0, 0.6f, 0}};
     mode   = m;

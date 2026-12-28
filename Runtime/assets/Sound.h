@@ -33,6 +33,7 @@ public:
 
     // Appends up to so many frames; fewer only at the end, which a loop doesn't have.
     void read(std::vector<float>& out, size_t frames, bool loop);
+    void seek(uint64_t frame);
 
 private:
     struct Decoder;

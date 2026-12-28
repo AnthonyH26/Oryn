@@ -5,7 +5,9 @@
 #include "project/Project.h"
 #include "assets/AssetDatabase.h"
 #include "core/InputDevices.h"
+#include "render/Renderer.h"
 #include "render/VkCommon.h"
+#include "ui/GameUi.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
 #include "scene/History.h"
@@ -23,7 +25,6 @@
 struct ImDrawData;
 struct ImVec2;
 class PluginManager;
-class Renderer;
 class ThumbnailAtlas;
 class VulkanContext;
 class Window;
@@ -42,6 +43,8 @@ public:
 
     // Builds the UI for this frame and applies user input; returns the draw data to render.
     ImDrawData* frame(float deltaSeconds);
+    Renderer::Overlay gameUi() const;  // to be drawn beneath it
+    Particles&        particles() { return runtime_ ? runtime_->particles() : particles_; }
 
     void openScene(const std::string& path);
     void openProjectOf(const std::string& path);  // a project, or the one that a scene belongs to, if any
@@ -70,6 +73,23 @@ private:
     void drawMaterial(Surface& surface, const MeshRenderer* mesh);
     void drawLight(Light& light);
     void drawPhysics(RigidBody& body, bool player);
+    void drawJoint(entt::entity e);
+    void drawJointLines(entt::entity e);
+    void chooseEntity(const char* label, EntityId& id, entt::entity self, const char* none, const std::function<bool(entt::entity)>& suits = {});
+    void chooseLayer(std::string& layer);
+    void drawLayers();  // what collides with what
+    void drawSavedGames();
+    void drawNavigator(entt::entity e);
+    void drawUi(entt::entity e);
+    void drawAddUiMenu();
+    void addUi(UiElement::Kind kind);
+    void drawParticles(entt::entity e);
+    void drawAddParticlesMenu();
+    void addEffect(ParticleEmitter::Effect effect);
+    void updateGameUi();  // what is drawn over the picture, while playing or editing
+    bool editGameUi();    // selects and moves elements with the mouse; true if it was for them
+    void drawUiFrame();   // around the selected one
+    void drawWalkable();  // the ground that characters can walk on, and where they go
     void drawPlayer(PlayerController& player);
     void drawAnimation(entt::entity e);
     void drawAttachment(entt::entity e);
@@ -172,6 +192,7 @@ private:
     Runtime*    runtime() override { return runtime_.get(); }
     glm::vec3   freeSpot(float radius) const override;
     std::string playerModel() const override;
+    std::string savesFolder() const override { return savedGamesFolder(project_, scenePath_, false); }
     std::string soundOutput() const override;
     entt::entity viewedCamera() const override;
     void         viewCamera(entt::entity camera, float blendSeconds) override;
@@ -266,6 +287,23 @@ private:
     std::string                   listenPath_;
     bool                          showMixer_ = false;
     std::string                   newGroup_;
+    bool                          showLayers_ = false;
+    std::string                   newLayer_;
+    bool                          showSaves_ = false;
+    std::string                   saveName_;
+    std::vector<oryn::SavedGame>  saves_;       // as read at that time
+    double                        savesRead_ = 0.0;
+    NavMesh                       ground_;  // shown while editing
+    std::vector<glm::vec3>        groundTriangles_;
+    double                        groundTime_ = 0.0;
+    bool                          showWalkable_ = false;
+    GameUi                        gameUi_;  // while editing
+    bool                          showGameUi_ = true, recapture_ = false;  // recapture_: once the menu is closed
+    EntityId                      uiDragged_ = 0;
+    bool                          uiResized_ = false;
+    glm::vec2                     uiStart_{0.0f}, uiMoved_{0.0f};
+    std::vector<UiQuad>           uiQuads_;
+    Particles                     particles_;  // while not playing
     std::unique_ptr<Runtime>      runtime_;  // exists only while playing
     bool                          paused_ = false;
     SceneSnapshot                 playBackup_;

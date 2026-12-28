@@ -399,7 +399,78 @@ class Parity(Script):
     Play p;
     p.add("Parity", {{path, {{"source", scripting::api()}, {"known", known}}}});
     p.run(0.05f);
-    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 11);
+    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 15);
+}
+
+// A menu with one script for all of its buttons.
+void testMenuScript() {
+    const std::string path = write("menu.py", R"PY(from oryn import Script, game
+class Menu(Script):
+    def start(self):
+        self.play = game.spawn(name="Play", parent=self.entity, ui={"kind": "button", "text": "Play"})
+        self.volume = game.spawn(name="Volume", parent=self.entity, ui={"kind": "slider", "value": 0.5})
+        self.music = game.spawn(name="Music", parent=self.entity, ui={"kind": "toggle", "text": "Music"})
+        game.time_scale = 0
+        assert self.play.ui.size == [320, 72] and self.entity.ui.visible and self.play.ui.text_color.x == 1
+        self.play.ui.anchor = (0, 0.5)
+        assert self.play.ui.anchor == [0, 0.5]
+        assert game.click(self.music) and self.music.ui.value == 1 and not game.click(self.volume)
+        assert game.click(self.play)
+    def update(self, dt): assert dt == 0 or not self.entity.ui.visible
+    def on_change(self, event): print("change", event.name, event.text, event.entity.ui.value)
+    def on_click(self, event):
+        print("click", event.name, event.entity.ui.text)
+        self.entity.ui.visible = False
+        game.time_scale = 1
+)PY");
+    Play p;
+    const entt::entity menu = p.scene.addUi(UiElement::Kind::Panel);
+    p.scene.registry().emplace<Scripts>(menu, Scripts{{{path, {}}}});
+    p.run(0.5f);
+    CHECK(p.ok() && p.logs() == std::vector<std::string>({"change Music 1 1.0", "click Play Play"}));
+    CHECK(!p.scene.find<UiElement>(menu)->visible && p.game->game().time() > 0.4f);
+}
+
+// Joints, path finding and collision layers from scripts.
+void testBlocksInScripts() {
+    const std::string path = write("blocks.py", R"PY(from oryn import Script, Vec3, game
+class Blocks(Script):
+    def start(self):
+        self.guard = game.spawn("Cylinder", (0, 0.9, -3), scale=(0.8, 1.8, 0.8), rigid_body=None, navigator={"speed": 4})
+        self.wall = game.spawn("Cube", (0, 1, 0), scale=(10, 2, 0.5), rigid_body={"type": "static", "layer": "Walls"})
+        assert len(game.find_path((0, 0, -3), (0, 0, 3))) >= 4 and game.find_path((0, 0, -3), (900, 0, 0)) == []
+        assert game.nearest_walkable((0, 0, 0.2)).z > 0.5 and game.nearest_walkable((900, 0, 0)) is None
+        assert (game.random_walkable((0, 0, 5), 2) - Vec3(0, 0, 5)).length < 2.1
+        assert self.guard.go_to((0, 0, 3)) and self.guard.navigating
+        game.on("arrive", lambda e: print("arrive", e.name, e.text or "there", round(self.guard.position.z)))
+        try: self.wall.go_to((1, 0, 0))
+        except RuntimeError as e: print(e)
+        assert game.raycast((0, 1, 5), (0, 0, -1), layers=["Walls"]).entity == self.wall
+        assert game.raycast((0, 1, 5), (0, 0, -1), layers=["Other"]) is None
+        self.door = game.spawn("Cube", (20, 1.2, 0), scale=(1, 2, 0.1), joint={"type": "hinge", "anchor": (-0.5, 0, 0), "motor": "position", "damping": 1})
+        self.door.joint.goal = 45
+        self.lamp = game.spawn("Sphere", (30, 5, 0), joint={"type": "ball", "anchor": (0, 1, 0), "break_force": 100})
+        self.lamp.apply_impulse((0, -20, 0))
+        game.on("jointBreak", lambda e: print("broke", e.entity == self.lamp, self.lamp.joint))
+        self.hit = game.spawn(name="Hit", position=(0, 3, 0), particles={"effect": "sparks", "rate": 0, "end_color": (1, 0, 0)})
+        self.hit.burst(100)
+        self.hit.particles.lifetime = 2
+        assert self.hit.particles.end_color == (1, 0, 0) and self.hit.particles.additive and self.hit.particles.texture == ""
+        try: self.wall.burst(5)
+        except RuntimeError as e: print(e)
+        game.after(5, self.check)
+    def check(self):
+        print("angle", round(self.door.joint_position), self.door.joint.motor)
+        self.guard.navigator.target = self.entity
+        assert not self.guard.navigating
+)PY");
+    Play p;
+    p.scene.environment.collision.names = {"Default", "Walls", "Other"};
+    p.add("Boss", {{path, {}}});
+    p.run(9.0f);
+    const auto logs = p.logs();
+    for (const char* expected : {"no navigator component", "no particles component", "arrive Cylinder there 3", "broke True None", "angle 45 position"}) CHECK(contains(logs, expected));
+    CHECK(p.ok() && std::count_if(logs.begin(), logs.end(), [](const std::string& s) { return s.find("arrive") == 0; }) == 2 && logs.back().find("unreachable") != std::string::npos);
 }
 
 }  // namespace
@@ -408,6 +479,8 @@ void testScripts() {
     scripting::install();
     testDescribe();
     testRunning();
+    testBlocksInScripts();
+    testMenuScript();
     testInterface();
     testEvents();
     testErrors();

@@ -15,6 +15,7 @@ struct RenderStats {
     uint32_t drawCalls = 0;     // for the picture
     uint32_t lights = 0;        // that reach into the picture
     uint32_t shadowMaps = 0;    // that had to be drawn again
+    uint32_t particles = 0;     // that may be alive
     uint64_t triangles = 0;
     uint64_t gpuMemoryUsed = 0, gpuMemoryReserved = 0;
     uint32_t gpuAllocations = 0;

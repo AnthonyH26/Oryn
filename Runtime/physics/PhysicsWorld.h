@@ -2,12 +2,15 @@
 
 #include "scene/Components.h"
 
-#include <entt/entity/fwd.hpp>
+#include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 class Scene;
@@ -17,6 +20,17 @@ struct PlayerInput {
     bool      jump = false;  // pressed this frame
     bool      sprint = false, crouch = false, walk = false;  // held
 };
+
+// What a character with a Navigator does, instead of what the player wants.
+struct CharacterMove {
+    glm::vec3 move{0.0f};  // horizontal, length <= 1
+    float     speed = 0.0f, acceleration = 0.0f, turnSpeed = 0.0f;  // see Navigator
+};
+using CharacterMoves = std::unordered_map<entt::entity, CharacterMove>;
+
+// The entity whose moving body `e` belongs to; null if it does not move. Everything beneath a moving body is part of
+// that body, except for characters, which always have their own.
+entt::entity moverOf(const Scene& scene, entt::entity e);
 
 // Two bodies began or stopped touching. Entities are given by id, because they may be gone by now; 0 is the floor.
 // Everything that is part of one body is reported as the entity that moves it.
@@ -38,11 +52,14 @@ struct RayHit {
 // change during the game, it has to be told; see below.
 class PhysicsWorld {
 public:
-    explicit PhysicsWorld(const Scene& scene);
+    // `saved` is what save() returned for the same scene; then everything goes on as it was.
+    explicit PhysicsWorld(const Scene& scene, const nlohmann::ordered_json* saved = nullptr);
     ~PhysicsWorld();
 
+    nlohmann::ordered_json save(const Scene& scene) const;
+
     // Advances in fixed steps and writes interpolated transforms back to the scene.
-    void update(Scene& scene, float deltaSeconds, const PlayerInput& input);
+    void update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves = {});
     // What happened in the last update, in an order that does not depend on threads.
     const std::vector<Contact>& contacts() const;
 
@@ -62,8 +79,16 @@ public:
     void      setAngularVelocity(const Scene& scene, entt::entity e, const glm::vec3& v);
     void      applyImpulse(const Scene& scene, entt::entity e, const glm::vec3& impulse, const std::optional<glm::vec3>& point);
 
+    // After its Joint was added, changed or removed.
+    void  jointChanged(const Scene& scene, entt::entity e);
+    float jointPosition(const Scene& scene, entt::entity e) const;  // degrees or metres from the start; of springs, the length
+    // Those that could not hold any longer in the last update. They no longer have an effect, but the components are still there.
+    const std::vector<EntityId>& brokenJoints() const;
+
     // Whether the entity's body stands on something; for players, that is not too steep. True without a moving body.
     bool grounded(const Scene& scene, entt::entity e) const;
+    // The lowest point of an entity's own body, in its middle; or its position, if it has none that moves.
+    glm::vec3 feet(const Scene& scene, entt::entity e) const;
     // Of players. They stay down for as long as there is no room to stand up.
     bool  crouching(const Scene& scene, entt::entity e) const;
     float lowered(const Scene& scene, entt::entity e) const;  // by how many metres the head is lower than usual; changes smoothly
@@ -72,8 +97,9 @@ public:
     bool carried(entt::entity e) const;
     void push(entt::entity e, const glm::vec3& by, float turn);
 
-    // The first body on the way, except trigger areas and the body of `ignored`.
-    std::optional<RayHit> raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored) const;
+    // The first body on the way, except trigger areas and the body of `ignored`. Only those in the given layers, if any.
+    std::optional<RayHit> raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored,
+                                  std::span<const std::string> layers = {}) const;
     // How far a ball gets on the way from one point to another before it touches something that doesn't move, from 0 to 1.
     float clearance(const glm::vec3& from, const glm::vec3& to, float radius) const;
 

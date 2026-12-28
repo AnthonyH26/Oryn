@@ -7,13 +7,30 @@
 
 namespace scripting {
 
+// A function that a script wants to be called later.
+struct Later {
+    PyObject*             f;
+    std::filesystem::path folder;
+    ScriptHost*           host;
+
+    explicit Later(nb::handle function);
+    Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* host);
+    ~Later() { Py_DECREF(f); }
+    Later(const Later&)            = delete;
+    Later& operator=(const Later&) = delete;
+
+    bool operator()(nb::handle argument = {}) const;  // false after an error, which has been reported
+};
+
 // Runs the scripts of one game.
 class ScriptHost final : public ScriptRunner {
 public:
     explicit ScriptHost(Runtime& runtime);
     ~ScriptHost() override;
 
-    void                start() override;
+    void                start(const json& data, const json* saved) override;
+    json                data(std::vector<std::string>& problems) override;
+    json                save(std::vector<std::string>& problems) override;
     void                update(float deltaSeconds) override;
     void                event(const oryn::Event& e) override;
     void                changed(EntityId entity) override;
@@ -25,8 +42,15 @@ public:
     nb::object find(EntityId entity, const std::string& className);  // the running script, or None
     void       report(EntityId entity, const Problem& problem);
 
+    // Timers and listeners of scripts, which go on in saved games.
+    oryn::TimerId after(float seconds, nb::handle f);
+    oryn::TimerId every(float seconds, nb::handle f);
+    void          on(oryn::Event::Type type, EntityId only, nb::handle f);
+    nb::object    sharedData();  // game.data: a dict that is kept when the scene changes
+    void          setSharedData(nb::handle dict);
+
 private:
-    enum Callback { Start, Update, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, Destroy, kCallbacks };
+    enum Callback { Start, Update, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, JointBreak, Arrive, Click, Change, Load, Destroy, kCallbacks };
     static const char* const kNames[kCallbacks];
 
     struct Module {
@@ -44,6 +68,19 @@ private:
         Problem     problem;  // it has stopped, if there is one
     };
 
+    struct Registered {
+        std::weak_ptr<Later> f;  // gone when the timer is
+        oryn::TimerId        timer = 0;  // 0: a listener
+        oryn::Event::Type    type  = oryn::Event::Type::Log;
+        EntityId             only  = 0;
+    };
+    std::function<void()> once(std::shared_ptr<Later> f);
+    std::function<void()> again(std::shared_ptr<Later> f, oryn::TimerId id);
+    void                  listen(std::shared_ptr<Later> f, oryn::Event::Type type, EntityId only);
+    void                  keep(Registered r);
+    void                  restore(const json& saved, std::vector<Instance*>& made);
+    json                  encode(const std::vector<Instance*>& instances, const std::vector<std::shared_ptr<Later>>& functions, bool carry, std::vector<std::string>& problems);
+
     Module& load(const std::string& path);
     void    create(Instance& i);
     void    bind(Instance& i);
@@ -57,6 +94,10 @@ private:
     std::unordered_map<std::string, Module>               modules_;    // by path
     std::vector<std::unique_ptr<Instance>>                instances_;  // in the order in which they run
     std::unordered_map<EntityId, std::vector<Instance*>>  byEntity_;
+    std::vector<Registered>                               registered_;
+    size_t                                                registeredLimit_ = 64;  // to clear away what is gone
+    nb::object                                            data_;     // game.data, once somebody has asked for it
+    json                                                  kept_;     // until then
     bool                                                  swept_ = true;
     int                                                   depth_ = 0;  // of loops over the instances
 };

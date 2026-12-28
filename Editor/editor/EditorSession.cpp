@@ -165,6 +165,8 @@ void Editor::startPlaying() {
     paused_       = false;
     listening_    = -1;
     previewed_    = 0;
+    Runtime::keepSaves(savesFolder(), project_.folder);
+    particles_.clear();
     runtime_      = std::make_unique<Runtime>(scene_, camera_, &output_, scenePath_);
     listen("");
 }
@@ -173,6 +175,7 @@ void Editor::startPlaying() {
 void Editor::stopPlaying() {
     if (!playing()) return;
     captureMouse(false);
+    recapture_ = false;
     runtime_.reset();
     paused_ = false;
     playBackup_.restore(scene_, playSelected_);
@@ -181,16 +184,26 @@ void Editor::stopPlaying() {
 }
 
 void Editor::updatePlay(float deltaSeconds) {
-    if (devices_.mouseCaptured() && (paused_ || !mouseLook() || !devices_.focused())) captureMouse(false);
+    if (devices_.mouseCaptured() && (paused_ || !mouseLook() || !devices_.focused())) {
+        recapture_ = playing() && !paused_ && runtime_->ui().interactive() && devices_.focused();  // a menu has opened
+        captureMouse(false);
+    } else if (recapture_ && playing() && !paused_ && mouseLook() && devices_.focused()) {
+        recapture_ = false;
+        captureMouse(true);
+    }
     if (!playing() || paused_) return;
 
     RawInput       input = devices_.read();
     const ImGuiIO& io    = ImGui::GetIO();
     auto           mute  = [&](InputSource first, InputSource last) { std::fill(input.begin() + static_cast<int>(first), input.begin() + static_cast<int>(last) + 1, 0.0f); };
-    if (io.WantTextInput) mute(InputSource::A, InputSource::RightAlt);
+    if (io.WantTextInput) mute(InputSource::A, InputSource::Escape);
     if (io.KeyCtrl) for (const InputSource s : {InputSource::N, InputSource::O, InputSource::P}) mute(s, s);  // shortcuts of the editor
     if (!devices_.mouseCaptured() && io.WantCaptureMouse) mute(InputSource::MouseLeft, InputSource::MouseWheel);
-    runtime_->update(deltaSeconds, input);
+    const float              dots  = std::max(io.DisplayFramebufferScale.x, 1e-3f);
+    std::optional<glm::vec2> pointer;
+    if (!devices_.mouseCaptured() && !io.WantCaptureMouse && devices_.focused()) pointer = devices_.pointer() - viewportPos_ * dots;
+    runtime_->setScreen(viewportSize_ * dots);
+    runtime_->update(deltaSeconds, input, pointer);
     if (runtime_->quitRequested()) {
         stopPlaying();
         notify("The game has ended itself");

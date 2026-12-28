@@ -4,6 +4,8 @@
 #include "scene/Components.h"
 #include "scene/Scene.h"
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <functional>
 #include <map>
 #include <optional>
@@ -44,6 +46,9 @@ struct Fired {
 };
 
 void start(Scene& scene);  // everything from the beginning
+// What plays where, by the ids of the entities; and back again, after start().
+nlohmann::ordered_json save(const Scene& scene);
+void                   restore(Scene& scene, const nlohmann::ordered_json& saved);
 void update(Scene& scene, float deltaSeconds, const Context& context, std::vector<Fired>& fired,
             std::vector<entt::entity>* moved = nullptr);  // those whose transforms were changed by root motion
 // Without a game: shows the pose with which each one starts, unless it is previewed.
@@ -74,6 +79,7 @@ std::optional<Animator> locomotion(const Rig& rig, float scale);
 bool setUpWalking(Scene& scene, entt::entity e);
 // The same, and makes it a player that turns to where it walks, at a speed that suits the clips.
 bool setUpPlayer(Scene& scene, entt::entity e);
+bool setUpNavigator(Scene& scene, entt::entity e);  // the same for a Navigator
 float      duration(const Rig& rig, const Animator& animator, const std::string& name);  // of a state or clip, in seconds
 // What does not fit to the model or to itself, such as a clip that doesn't exist; "" if all is well.
 std::string problem(const Animator& animator, const Rig* rig);

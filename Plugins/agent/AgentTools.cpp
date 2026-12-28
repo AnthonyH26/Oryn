@@ -7,6 +7,7 @@
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
 #include "runtime/Runtime.h"
+#include "runtime/SavedGames.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
 #include "scene/Scene.h"
@@ -164,6 +165,9 @@ json vector3(const char* description) {
 }
 json text(const char* description) { return {{"type", "string"}, {"description", description}}; }
 json flag(const char* description) { return {{"type", "boolean"}, {"description", description}}; }
+json vector2(const char* description) {
+    return {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2}, {"description", description}};
+}
 json choice(const char* description, json values) { return {{"type", "string"}, {"enum", std::move(values)}, {"description", description}}; }
 json entityRef() { return {{"type", {"string", "integer"}}, {"description", "Name, or id from get_scene"}}; }
 json discard() { return flag("Required if there are unsaved changes, which will be lost. Ask the user first."); }
@@ -243,7 +247,22 @@ json entityProperties() {
                 {{"type", choice("static never moves, dynamic falls and can be pushed, trigger is an area that things pass through and that reports what enters and leaves (see step_simulation). Bodies beneath a dynamic one become part of it and move with it, whatever their type", {"static", "dynamic", "trigger"})},
                  {"mass", number("Kilograms", 0.01, 100000)},
                  {"friction", number("Surface friction", 0, 2)},
-                 {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)}})},
+                 {"bounciness", number("0 no bounce, 1 full bounce", 0, 1)},
+                 {"layer", text("Collision layer, default \"Default\"; see collisionLayers in set_environment")}})},
+            {"joint", component("Connects the rigidBody of the entity (or of the one it is part of) with another one. They keep their place relative to each other from the start of the game, except for what the type allows. A car: wheels with hinges, axis along the axle, motor speed",
+                {{"type", choice("hinge (default) turns around axis, slider moves along it, ball turns freely around anchor, spring keeps the distance between anchor and targetAnchor, fixed is glued", {"fixed", "hinge", "slider", "ball", "spring"})},
+                 {"target", {{"type", {"string", "integer", "null"}}, {"description", "Name or id of the other entity; null = the world"}}},
+                 {"anchor", vector3("Where the joint is: metres from the centre of the entity, turned with it. For a door, its edge")},
+                 {"axis", vector3("Direction, turned with the entity; default [0,1,0]")},
+                 {"limited", flag("hinge, slider: only from min to max; true if these are given")},
+                 {"min", number("Degrees or metres from the start, 0 or less", -100000, 0)}, {"max", number("0 or more", 0, 100000)},
+                 {"motor", choice("hinge, slider: off (default), speed = keeps `speed`, position = goes to `goal` like a spring, for doors, steering and suspensions", {"off", "speed", "position"})},
+                 {"speed", number("Degrees or metres per second", -100000, 100000)}, {"goal", number("Degrees or metres from the start", -100000, 100000)},
+                 {"force", number("The most that the motor can do in N or Nm; 0 (default) = no limit", 0, 1e9)}, {"friction", number("N or Nm that slow it down, default 0", 0, 1e9)},
+                 {"stiffness", number("spring, and motor position: swings per second, default 2; 0 = rigid", 0, 30)}, {"damping", number("0 swings forever, 1 not at all; default 0.5", 0, 10)},
+                 {"targetAnchor", vector3("spring: the other end, from the centre of the target or in the world")}, {"length", number("spring: metres; 0 (default) = as at the start", 0, 100000)},
+                 {"breakForce", number("N at which it breaks and is gone, with the event jointBreak; 0 (default) = never", 0, 1e9)},
+                 {"collide", flag("Whether the two can touch each other, default false")}})},
             {"player", component("Controlled with WASD, Space, Shift (sprint), C (crouch) and Alt (walk) while playing. Climbs stairs and slopes. Models with a skeleton collide as an upright capsule. Seen by an orbiting view unless the scene has a camera",
                 {{"moveSpeed", number("m/s, default 5. New players that are characters get the speeds that suit their clips", 0, 100)},
                  {"sprintSpeed", number("m/s while the action Sprint is held, default 8", 0, 100)}, {"walkSpeed", number("m/s while Walk is held, default 1.5", 0, 100)},
@@ -254,6 +273,40 @@ json entityProperties() {
                  {"stepHeight", number("Metres; walks up steps of up to this height, default 0.35", 0, 10)}, {"maxSlope", number("Degrees; slides down what is steeper, default 50", 0, 89)},
                  {"pushForce", number("Newtons against dynamic bodies in its way, default 300", 0, 1000000)},
                  {"turnSpeed", number("Degrees per second at which it turns its +Z to where it walks; default 0 = keeps its direction, but 720 for new players that are characters", 0, 100000)}})},
+            {"ui", component("A part of the game's menus and displays, over the picture. It lies within its parent, if that has a ui too, and otherwise on the screen, which is 1080 units high whatever its size (and usually 1920 wide). A menu is a panel with buttons as children, which it puts in a column. The kind sets fitting looks and a size. Clicks cause the event click, and on_click in a script of the button or anything above it. While something can be clicked, the pointer is free and the mouse doesn't turn the view. See get_ui",
+                {{"kind", choice("Default panel. A bar shows a value; a slider and a toggle change theirs", {"panel", "text", "image", "button", "slider", "toggle", "bar"})},
+                 {"visible", flag("Default true; with everything in it")}, {"enabled", flag("Default true; otherwise it is dim and doesn't react")},
+                 {"order", {{"type", "integer"}, {"description", "Higher ones are in front, or come later in a column; default 0: as in the hierarchy"}}},
+                 {"anchor", vector2("Where in the parent or on the screen: [0,0] upper left corner, [0.5,0.5] centre (default), [1,1] lower right corner. In a column, only the first number counts, in a row the second")},
+                 {"offset", vector2("Units to the right and down from there")}, {"size", vector2("Width and height in units; 0 = as large as its contents")},
+                 {"stretch", vector2("Added to the size: this part of the parent's width and height, so [1,1] fills it; along a column or row its share of the room that is left")},
+                 {"layout", choice("How those within it are placed: each by its anchor and offset, or one after the other (default for panels: column)", {"free", "column", "row"})},
+                 {"gap", number("Between those in a column or row", -10000, 10000)}, {"padding", number("Around the contents or text", 0, 10000)},
+                 {"color", vector3("sRGB, 0 to 1: background, or tint of the image")}, {"opacity", number("Of the background or image", 0, 1)}, {"radius", number("Of the corners", 0, 10000)},
+                 {"text", text("On anything; may have several lines")}, {"textColor", vector3("sRGB, 0 to 1")}, {"fontSize", number("Default 32", 1, 1000)}, {"align", choice("Of the text", {"left", "center", "right"})},
+                 {"image", text("Image file; paths work as for `model`")},
+                 {"value", {{"type", {"number", "boolean"}}, {"description", "Of a slider or bar, from min to max; of a toggle, true or false"}}}, {"min", number("Default 0", -1e9, 1e9)}, {"max", number("Default 1", -1e9, 1e9)},
+                 {"step", number("Slider: only multiples of this; 0 = any value", 0, 1e9)}, {"fillColor", vector3("sRGB: of a bar or slider up to its value, or of a toggle that is on")}})},
+            {"particles", component("Sends out particles along the +Y of the entity: fire, smoke, sparks, and with other values rain, snow, dust or explosions. The effect sets everything else to what suits it. Fire does not light its surroundings, so give the entity a light as well. For something short, such as a hit: rate 0 and a burst, or in a script entity.burst(count)",
+                {{"effect", choice("Default fire", {"fire", "smoke", "sparks"})}, {"active", flag("Default true. false: sends out no more; those that are there live on")},
+                 {"rate", number("Per second", 0, 100000)}, {"burst", {{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}, {"description", "So many at once when it becomes active"}}},
+                 {"duration", number("Seconds after which it stops; 0 = never", 0, 1e6)}, {"warm", flag("Starts as if it had been running for a while")},
+                 {"lifetime", number("Seconds that a particle lives, at most", 0.02, 120)}, {"variation", number("How much lifetimes, speeds and sizes differ", 0, 1)},
+                 {"area", vector3("Metres: the box around the entity in which they start; multiplied by its scale")}, {"speed", number("m/s", 0, 1000)},
+                 {"spread", number("Degrees: whole angle of the cone; 360 = in all directions", 0, 360)}, {"gravity", number("1 = falls like everything else, negative = rises", -100, 100)},
+                 {"drag", number("How fast the air slows them down, per second", 0, 100)}, {"turbulence", number("m/s²: swirls them around", 0, 1000)},
+                 {"size", number("Metres, at first", 0, 1000)}, {"endSize", number("Metres, at last", 0, 1000)},
+                 {"stretch", number("Seconds: they are as long as the way they go in this time, such as 0.03 for sparks and rain", 0, 10)}, {"spin", number("Degrees per second, at most", 0, 10000)},
+                 {"color", vector3("sRGB, 0 to 1, at first")}, {"endColor", vector3("sRGB, 0 to 1, at last")}, {"opacity", number("They always fade out at the end", 0, 1)},
+                 {"fadeIn", number("Part of the life in which they appear", 0, 1)}, {"brightness", number("Multiplies the colours", 0, 1000)},
+                 {"additive", flag("true: adds its light to what is behind it, like fire; false: covers it, like smoke")}, {"lit", flag("By the lights of the scene; without any it is black")},
+                 {"detail", number("0 = smooth and round, 1 = ragged", 0, 1)}, {"attached", flag("The particles move along with the entity")},
+                 {"texture", text("Image file instead of the round spot; paths work as for `model`; \"\" = none")}})},
+            {"navigator", component("Walks by itself, climbing stairs and avoiding others: to where change_game (goTo) or a script (entity.go_to) sends it, or after target. The way is found on the ground and on static bodies; see find_path. For characters such as enemies; the keyboard doesn't control it. New models with walking clips get suitable animations and speed. When it is there: event arrive",
+                {{"speed", number("m/s, default 3.5", 0, 100)}, {"acceleration", number("m/s², default 20", 0.1, 10000)}, {"turnSpeed", number("Degrees per second at which its +Z turns to where it walks, default 720; 0 = keeps its direction", 0, 100000)},
+                 {"stopDistance", number("Metres from the goal at which it stops, default 0.3", 0, 1000)},
+                 {"target", {{"type", {"string", "integer", "null"}}, {"description", "Name or id of an entity that it follows all the time; null = none"}}},
+                 {"avoid", flag("Default true: walks around others who walk")}})},
             {"camera", component("Shows the game while playing. For a cutscene, use several fixed cameras with startTime and duration; the camera that started last is used",
                 {{"mode", choice("fixed (default): at the entity, looking along its -Z. follow: target + offset, looking at the target. firstPerson: at target + offset, turned with the mouse, target hidden. thirdPerson: orbits target + offset. The entity's rotation is where the last two look at first", {"fixed", "follow", "firstPerson", "thirdPerson"})},
                  {"target", {{"type", {"string", "integer", "null"}}, {"description", "Name or id of the entity to follow or, if fixed, to keep turning towards. null: the player, or nothing if fixed"}}},
@@ -283,6 +336,8 @@ json gameItem(bool existing) {
     properties["fade"]            = number("Seconds for play, default 0.2", 0, 60);
     properties["parameters"]      = {{"type", "object"}, {"description", "Animation parameters to set, by name: numbers or true/false"}};
     properties["playSound"]       = flag("true plays its sound from the beginning, false stops it");
+    properties["goTo"]            = {{"type", {"array", "null"}}, {"items", {{"type", "number"}}}, {"minItems", 3}, {"maxItems", 3}, {"description", "Sends an entity with a navigator to this place in the world; null stops it"}};
+    properties["burst"]           = {{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}, {"description", "So many particles at once, from an entity with particles"}};
     properties["impulse"]         = vector3("Push in newton seconds: the speed changes by impulse / mass");
     json item = {{"type", "object"}, {"properties", std::move(properties)}, {"additionalProperties", false}};
     if (existing) item["required"] = {"entity"};
@@ -311,10 +366,10 @@ std::string lowerCase(std::string s) {
 
 const char* AgentTools::instructions() {
     return "Controls a running 3D game engine whose editor a person may be using at the same time; they see every change live.\n"
-           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, animation, light, rigidBody, player, camera, sound, listener, attachment, scripts), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
+           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, animation, light, rigidBody, joint, player, navigator, camera, sound, listener, attachment, ui, particles, scripts), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
-           "\"stop\" to restore the scene. The scene cannot be edited while playing, but change_game acts on the running game.\n"
+           "\"stop\" to restore the scene. The scene cannot be edited while playing, but change_game acts on the running game. saved_games keeps a moment of it to go on from there again.\n"
            "Use list_assets to find models, textures and sounds, and preview_asset to look at one before using it.\n"
            "Game logic is written in Python: read get_script_api, then use write_script, give the file to an entity with its scripts component, and try it with "
            "step_simulation, which reports what scripts print and their errors. Changed scripts take effect at once, even while playing.\n"
@@ -378,7 +433,7 @@ json AgentTools::definitions() {
              {{"updates", {{"type", "array"}, {"items", updateItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"updates"}),
         tool("delete_entities", "Delete entities", "Removes entities with everything beneath them in the hierarchy. Can be undone.",
              {{"entities", {{"type", "array"}, {"items", entityRef()}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
-        tool("set_environment", "Set environment", "Changes the sky, gravity, floor, fog, exposure and sound volumes. The sun is an entity: the oldest directional light, \"Sun\" in new scenes. Change it with update_entities; its rotation is [-degrees above the horizon, compass direction, 0]. Without any light, a scene is dark.",
+        tool("set_environment", "Set environment", "Changes the sky, gravity, floor, fog, exposure, collision layers, walkable ground and sound volumes. The sun is an entity: the oldest directional light, \"Sun\" in new scenes. Change it with update_entities; its rotation is [-degrees above the horizon, compass direction, 0]. Without any light, a scene is dark.",
              {{"ambient", number("Strength of the sky light, default 1. It only shines while the scene has a directional light, even one of intensity 0", 0, 100)},
               {"background", vector3("Background colour, sRGB, 0 to 1")},
               {"gravity", number("m/s^2 downwards, default 9.81", -1000, 1000)},
@@ -386,6 +441,10 @@ json AgentTools::definitions() {
               {"exposure", number("Brightness of the picture, default 1", 0, 100)},
               {"fog", number("Density per metre, default 0 = none; 0.03 is light", 0, 10)},
               {"fogColor", vector3("sRGB; use the background colour to let things fade into it")},
+              {"collisionLayers", {{"type", "object"}, {"description", "At most 16. For each name the layers that it passes through, such as {\"Debris\": [\"Debris\", \"Player\"]}; [] = collides with all. Adds or changes these; null removes one. A rigidBody is in one layer"}}},
+              {"navigation", {{"type", "object"}, {"description", "Whom the walkable ground is made for"}, {"additionalProperties", false},
+                              {"properties", {{"radius", number("Metres to keep from walls, default 0.4", 0.1, 10)}, {"height", number("Room that is needed above the ground, default 1.8", 0.2, 50)},
+                                              {"climb", number("Highest step, default 0.35", 0.05, 10)}, {"slope", number("Steepest slope in degrees, default 45", 0, 85)}}}}},
               {"audio", {{"type", "object"}, {"description", "Volumes of the scene"}, {"additionalProperties", false},
                          {"properties", {{"volume", number("Of everything, default 1", 0, 10)},
                                          {"groups", {{"type", "object"}, {"description", "Volume by name, such as {\"Music\": 0.5}. Adds or changes these; null removes one"}}}}}}}}, none),
@@ -418,11 +477,24 @@ json AgentTools::definitions() {
              {{"create", {{"type", "array"}, {"items", gameItem(false)}, {"maxItems", kMaxBatch}, {"description", "Like create_entities, plus velocity, angularVelocity and impulse"}}},
               {"change", {{"type", "array"}, {"items", gameItem(true)}, {"maxItems", kMaxBatch}, {"description", "Like update_entities, plus velocity, angularVelocity and impulse. A new position moves things there at once"}}},
               {"destroy", {{"type", "array"}, {"items", entityRef()}, {"maxItems", kMaxBatch}}},
-              {"volumes", {{"type", "object"}, {"description", "Of sound groups by name; Master is that of everything"}}}}, none),
+              {"volumes", {{"type", "object"}, {"description", "Of sound groups by name; Master is that of everything"}}},
+              {"click", {{"type", "array"}, {"items", entityRef()}, {"maxItems", kMaxBatch}, {"description", "Buttons and toggles of the game's user interface that the player clicks, one after the other; see get_ui"}}}}, none),
+        tool("saved_games", "Saved games",
+             "Saves the running game with everything that goes on in it, or goes on in a saved one, such as to try out the same moment again and again, or to test that the scripts of a game can be saved. "
+             "Loading starts the game if it is not running, and leaves it paused. Returns the list of saved games, and in `warning` what scripts have that cannot be saved.",
+             {{"action", choice("", {"list", "save", "load", "delete"})}, {"name", text("Such as Slot 1; a game that is there already gets replaced")}}, {"action"}),
         tool("raycast", "Cast ray",
              "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers.",
              {{"from", vector3("Start in the world")}, {"direction", vector3("Of any length")}, {"to", vector3("Instead of direction: end in the world")},
-              {"distance", number("Default 1000, or as far as `to`", 0.001, 100000)}, {"ignore", entityRef()}}, {"from"}, true),
+              {"distance", number("Default 1000, or as far as `to`", 0.001, 100000)}, {"ignore", entityRef()},
+              {"layers", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Only bodies in these collision layers"}}}}, {"from"}, true),
+        tool("find_path", "Find path",
+             "Tells whether and how a character can walk from one place to another, around walls, up stairs and slopes; also to check that a level can be completed. Works while editing, too. Only static bodies and the floor count as ground.",
+             {{"from", {{"type", {"array", "string", "integer"}}, {"items", {{"type", "number"}}}, {"description", "Position in the world, or an entity"}}},
+              {"to", {{"type", {"array", "string", "integer"}}, {"items", {{"type", "number"}}}, {"description", "Position in the world, or an entity"}}}}, {"from", "to"}, true),
+        tool("get_ui", "Get user interface",
+             "Lists the parts of the game's user interface that are shown, in the order in which they are drawn, with the place and size that they really have on the screen, in units; also while editing. Tells which ones can be clicked and what is wrong, such as something outside of the screen. Click with change_game.",
+             nullptr, none, true),
         tool("get_events", "Get game events", "Returns the latest collisions, triggers, animation events, created and destroyed entities and log messages of the running game.",
              {{"since", {{"type", "integer"}, {"minimum", 0}, {"description", "Only those after this number, which is `last` of an earlier answer"}}},
               {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 100"}}}}, none, true),
@@ -482,7 +554,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         return {{"fps", ms(p.fps)}, {"frameMs", ms(p.frameMs)}, {"cpuRenderMs", ms(r.cpuMs)},
                 {"gpuMs", {{"total", ms(r.gpuMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}}},
                 {"objects", r.objects}, {"objectsDrawn", r.drawn}, {"trianglesDrawn", r.triangles}, {"drawCalls", r.drawCalls},
-                {"lightsInView", r.lights}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
+                {"particles", r.particles}, {"lightsInView", r.lights}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
                 {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations}}}};
     }
     if (name == "list_assets") return listAssets(args, summary);
@@ -526,7 +598,10 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "step_simulation") return stepSimulation(args, summary);
     if (name == "save_scene") return saveScene(args, summary);
     if (name == "change_game") return changeGame(args, summary);
+    if (name == "saved_games") return savedGames(args, summary);
     if (name == "raycast") return raycast(args, summary);
+    if (name == "find_path") return findPath(args, summary);
+    if (name == "get_ui") return getUi(summary);
     if (name == "get_model") {
         MeshRenderer    mesh;
         const Animator* animator = nullptr;
@@ -718,7 +793,7 @@ json AgentTools::resolveTarget(json item) const {
         const auto target = owner.is_object() ? owner.find("target") : owner.end();
         if (owner.is_object() && target != owner.end() && !target->is_null()) *target = host_.scene().id(findEntity(*target));
     };
-    if (const auto camera = item.find("camera"); camera != item.end()) resolve(*camera);
+    for (const char* key : {"camera", "joint", "navigator"}) if (const auto it = item.find(key); it != item.end()) resolve(*it);
     if (const auto animator = item.find("animation"); animator != item.end() && animator->is_object()) {
         if (const auto ik = animator->find("ik"); ik != animator->end() && ik->is_array()) for (json& x : *ik) resolve(x);
     }
@@ -888,6 +963,15 @@ entt::entity AgentTools::makeEntity(const json& description, const std::filesyst
         e          = scene.addCamera(parsed.get<GameCamera>()->mode, t);
     } else if (given("sound")) {
         e = scene.addSound(parsed.get<AudioSource>()->path, parsed.get<AudioSource>()->soundId, {host_.camera().target.x, 1.0f, host_.camera().target.z});
+    } else if (const auto& ui = parsed.get<UiElement>()) {
+        e              = scene.addUi(ui->kind);
+        UiElement& own = *scene.find<UiElement>(e);
+        own.text.clear();  // without the samples
+        own.value = 0.0f;
+        if (!item.contains("position")) item["position"] = {0, 0, 0};
+    } else if (const auto& particles = parsed.get<ParticleEmitter>()) {
+        e = scene.addEffect(particles->effect, host_.freeSpot(0.6f) + glm::vec3(0, 0.1f, 0));
+        scene.registry().remove<Light>(e);  // that is for the agent to say
     } else {
         e = scene.addEmpty(host_.freeSpot(0.92f) + glm::vec3(0, 0.5f, 0));
     }
@@ -895,6 +979,7 @@ entt::entity AgentTools::makeEntity(const json& description, const std::filesyst
     apply(scene, e, item, dir);
     // Explicit values win over those that suit the clips.
     if (character && !item.contains("animation") && animation::setUpPlayer(scene, e)) change(scene, e, {{"player", item["player"]}}, dir);
+    if (given("navigator") && !given("player") && !item.contains("animation") && animation::setUpNavigator(scene, e)) change(scene, e, {{"navigator", item["navigator"]}}, dir);
     checkName(scene, e);
     return e;
 }
@@ -1058,10 +1143,11 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     }
     json players = json::array();
     for (const entt::entity e : scene.entities()) {
-        if (!scene.has<PlayerController>(e)) continue;
+        if (!scene.has<PlayerController>(e) && !scene.has<Navigator>(e)) continue;
         const oryn::Entity player = host_.runtime()->game().entity(scene.id(e));
         json               p      = {{"id", scene.id(e)}, {"name", scene.name(e)}, {"velocity", SceneJson::toJson(player.velocity())}, {"grounded", player.grounded()}, {"crouching", player.crouching()}};
         if (scene.has<Animator>(e)) p["animation"] = player.animation();
+        if (const auto goal = host_.runtime()->navigators().goal(scene.id(e))) p["goal"] = SceneJson::toJson(*goal);
         players.push_back(std::move(p));
         if (players.size() == 50) break;
     }
@@ -1118,6 +1204,8 @@ json AgentTools::gameEvents(uint64_t since, size_t limit) const {
         const bool general = e.type == T::Log || (e.type == T::Error && !e.entity);  // not about an entity
         if (!general && (e.entity || (e.type != T::SoundStart && e.type != T::SoundEnd))) j["entity"] = who(e.entity, e.name);
         if (e.type == T::CollisionBegin || e.type == T::CollisionEnd || e.type == T::TriggerEnter || e.type == T::TriggerExit) j["other"] = who(e.other, e.otherName);
+        if ((e.type == T::Arrive || e.type == T::Change) && !e.text.empty()) j["text"] = e.text;
+        if (e.type == T::JointBreak) j["other"] = e.other ? who(e.other, e.otherName) : json("world");
         if (e.type == T::CollisionBegin) {
             j["point"] = SceneJson::toJson(e.point);
             j["speed"] = e.speed;
@@ -1158,6 +1246,58 @@ json AgentTools::audio(size_t limit) const {
     return result;
 }
 
+json AgentTools::getUi(std::string& summary) const {
+    const Scene& scene = host_.scene();
+    GameUi       own;
+    if (!host_.runtime()) own.layout(scene, {1920.0f, 1080.0f});
+    const GameUi& ui   = host_.runtime() ? host_.runtime()->layoutUi() : own;
+    json          list = json::array();
+    for (const GameUi::Item& i : ui.items()) {
+        const UiElement& el = *scene.find<UiElement>(i.entity);
+        json j = SceneJson::component(scene, i.entity, "ui", baseDir(host_.sceneFile()));
+        json item = {{"id", i.id}, {"name", scene.name(i.entity)}, {"kind", j["kind"]}, {"position", {i.position.x, i.position.y}}, {"size", {i.size.x, i.size.y}}};
+        if (scene.parent(i.entity) != entt::null) item["parent"] = scene.name(scene.parent(i.entity));
+        if (!el.text.empty()) item["text"] = el.text;
+        if (j.contains("value")) item["value"] = el.value;
+        if (GameUi::reacts(el)) item["clickable"] = i.enabled && ui.at(i.position + i.size * 0.5f, scene) && scene.isWithin(ui.at(i.position + i.size * 0.5f, scene)->entity, i.entity);
+        const glm::vec2 end = i.position + i.size;
+        if (i.position.x < -0.5f || i.position.y < -0.5f || end.x > ui.units().x + 0.5f || end.y > ui.units().y + 0.5f) item["problem"] = "reaches out of the screen";
+        else if (const GameUi::Item* p = scene.parent(i.entity) == entt::null ? nullptr : ui.find(scene.id(scene.parent(i.entity)))) {
+            if (i.position.x < p->position.x - 0.5f || i.position.y < p->position.y - 0.5f || end.x > p->position.x + p->size.x + 0.5f || end.y > p->position.y + p->size.y + 0.5f) item["problem"] = "reaches out of its parent";
+        }
+        list.push_back(std::move(item));
+    }
+    summary = "looked at the user interface";
+    return {{"screen", {ui.units().x, ui.units().y}}, {"elements", std::move(list)}, {"pointerFree", ui.interactive()}};
+}
+
+json AgentTools::findPath(const json& args, std::string& summary) const {
+    const Scene& scene = host_.scene();
+    Runtime*     game  = host_.runtime();
+    if (!game) ground_.update(scene);
+    const NavMesh& ground = game ? game->navigators().ground(scene) : ground_;
+    const auto     place  = [&](const char* key) {
+        glm::vec3 p(0.0f);
+        if (args.at(key).is_array()) SceneJson::read(args, key, p);
+        else p = scene.world(findEntity(args[key])).position;
+        return p;
+    };
+    const glm::vec3     from = place("from"), to = place("to");
+    const NavMesh::Path path = ground.path(from, to);
+    summary                  = "looked for a path";
+    if (path.points.empty()) return {{"reachable", false}, {"problem", "there is no walkable ground at the start"}};
+    json  points = json::array();
+    float length = 0.0f;
+    for (size_t i = 0; i < path.points.size(); ++i) {
+        points.push_back(SceneJson::toJson(path.points[i]));
+        if (i) length += glm::distance(path.points[i - 1], path.points[i]);
+    }
+    json result = {{"reachable", path.complete}, {"length", length}, {"points", std::move(points)}};
+    if (!path.complete) result["problem"] = "the path ends as near to the goal as one can get";
+    if (ground.info().cut) result["note"] = "the scene is so large that only its middle has walkable ground";
+    return result;
+}
+
 json AgentTools::raycast(const json& args, std::string& summary) const {
     glm::vec3 from(0.0f), direction(0.0f);
     SceneJson::read(args, "from", from);
@@ -1175,11 +1315,12 @@ json AgentTools::raycast(const json& args, std::string& summary) const {
     const Scene&          scene  = host_.scene();
     const entt::entity    ignore = args.contains("ignore") ? findEntity(args["ignore"]) : entt::entity{entt::null};
     std::optional<RayHit> hit;
+    const auto            layers = args.value("layers", std::vector<std::string>{});
     if (Runtime* runtime = host_.runtime()) {
-        const auto h = runtime->game().raycast(from, direction, distance, ignore == entt::null ? oryn::Entity() : runtime->game().entity(scene.id(ignore)));
+        const auto h = runtime->game().raycast(from, direction, distance, ignore == entt::null ? oryn::Entity() : runtime->game().entity(scene.id(ignore)), layers);
         if (h) hit = RayHit{h->entity ? scene.findById(h->entity.id()) : entt::entity{entt::null}, h->point, h->normal, h->distance};
     } else {
-        hit = PhysicsWorld(scene).raycast(scene, from, direction, distance, ignore);
+        hit = PhysicsWorld(scene).raycast(scene, from, direction, distance, ignore, layers);
     }
     summary = "cast a ray";
     if (!hit) return {{"hit", false}};
@@ -1212,6 +1353,38 @@ json AgentTools::setInput(const json& args, std::string& summary) {
     return {{"actions", SceneJson::toJson(map)}};
 }
 
+json AgentTools::savedGames(const json& args, std::string& summary) {
+    const SavedGames  saves(host_.savesFolder());
+    const std::string action = args.value("action", ""), name = args.value("name", "");
+    std::string       problem;
+    if (action != "list" && action != "save" && action != "load" && action != "delete") throw std::runtime_error("\"action\" must be list, save, load or delete");
+    if (action != "list") if (const std::string wrong = SavedGames::nameProblem(name); !wrong.empty()) throw std::runtime_error(wrong);
+    if (action == "save") {
+        if (!host_.runtime()) throw std::runtime_error("the game is not running; use control_play or step_simulation first");
+        if (!host_.runtime()->saveGame(name, problem)) throw std::runtime_error("the game could not be saved: " + problem);
+        summary = "saved the game as " + name;
+    } else if (action == "load") {
+        if (!saves.exists(name)) throw std::runtime_error("there is no saved game \"" + name + "\"");
+        const bool started = !host_.isPlaying();
+        host_.play();
+        host_.pause();
+        if (!host_.runtime()->loadGame(name, problem)) {
+            if (started) host_.stop();
+            throw std::runtime_error(problem);
+        }
+        summary = "loaded the game " + name;
+    } else if (action == "delete") {
+        if (!saves.remove(name)) throw std::runtime_error("there is no saved game \"" + name + "\"");
+        summary = "deleted the saved game " + name;
+    } else summary = "listed the saved games";
+    json list = json::array();
+    for (const oryn::SavedGame& s : saves.list()) list.push_back({{"name", s.name}, {"scene", s.scene}, {"date", s.date}, {"time", s.time}});
+    json result = {{"savedGames", std::move(list)}, {"play", !host_.isPlaying() ? "stopped" : host_.isPaused() ? "paused" : "playing"}};
+    if (!problem.empty()) result["warning"] = problem;
+    if (action == "load") result["note"] = "the entities have the ids that they had when the game was saved; see get_scene";
+    return result;
+}
+
 json AgentTools::changeGame(const json& args, std::string& summary) {
     Runtime* runtime = host_.runtime();
     if (!runtime) throw std::runtime_error("the game is not running; use control_play or step_simulation first, or update_entities to change the scene itself");
@@ -1241,6 +1414,8 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
         float                    fade = 0.2f;
         json                     parameters;
         std::optional<bool>      sound;
+        std::optional<json>      goTo;
+        int                      burst = 0;
     };
     auto takeMotion = [](json& item) {
         Motion m;
@@ -1256,9 +1431,12 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
         m.fade       = std::clamp(item.value("fade", 0.2f), 0.0f, 60.0f);
         m.parameters = item.value("parameters", json::object());
         if (item.contains("playSound")) m.sound = item["playSound"].get<bool>();
-        for (const char* key : {"play", "fade", "parameters", "playSound"}) item.erase(key);
+        if (item.contains("goTo")) m.goTo = item["goTo"];
+        m.burst = std::clamp(item.value("burst", 0), 0, 100000);
+        for (const char* key : {"play", "fade", "parameters", "playSound", "goTo", "burst"}) item.erase(key);
         return m;
     };
+    json unreachable = json::array();
     auto applyMotion = [&](entt::entity e, const Motion& m) {
         oryn::Entity entity = runtime->game().entity(scene.id(e));
         if (m.velocity) entity.setVelocity(*m.velocity);
@@ -1267,6 +1445,17 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
         for (const auto& [name, value] : m.parameters.items()) {
             const float v = value.is_boolean() ? (value.get<bool>() ? 1.0f : 0.0f) : value.get<float>();
             if (!entity.setParameter(name, v)) throw std::runtime_error("there is no animation parameter \"" + name + "\"");
+        }
+        if (m.goTo) {
+            if (!scene.has<Navigator>(e)) throw std::runtime_error("goTo needs an entity with a navigator");
+            glm::vec3 to(0.0f);
+            if (!m.goTo->is_null()) SceneJson::read({{"goTo", *m.goTo}}, "goTo", to);
+            if (m.goTo->is_null()) entity.stop();
+            else if (!entity.goTo(to)) unreachable.push_back(scene.name(e));
+        }
+        if (m.burst) {
+            if (!scene.has<ParticleEmitter>(e)) throw std::runtime_error("burst needs an entity with particles");
+            entity.burst(m.burst);
         }
         if (m.sound && !*m.sound) entity.stopSound();
         if (m.sound && *m.sound && !entity.playSound()) throw std::runtime_error("the entity has no sound that can be played");
@@ -1342,8 +1531,16 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
             result[key].push_back(std::move(j));
         }
     }
+    if (!unreachable.empty()) result["unreachable"] = unreachable;  // they go as near as they can
     if (destroyed) result["destroyed"] = destroyed;
-    if (count == 0) throw std::runtime_error("give \"create\", \"change\", \"destroy\" or \"volumes\"");
+    each("click", [&](const json& ref) {
+        std::string        problem;
+        const entt::entity e = findEntity(ref);
+        if (!runtime->click(scene.id(e), problem)) throw std::runtime_error("\"" + scene.name(e) + "\" cannot be clicked: " + problem);
+        runtime->flush();
+        result["clicked"].push_back(scene.name(e));
+    });
+    if (count == 0) throw std::runtime_error("give \"click\", \"create\", \"change\", \"destroy\" or \"volumes\"");
     summary = "changed the running game";
     return result;
 }

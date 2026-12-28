@@ -3,8 +3,13 @@
 #include "animation/Animation.h"
 #include "audio/GameAudio.h"
 #include "game/Game.h"
+#include "navigation/Navigators.h"
+#include "particles/Particles.h"
 #include "physics/PhysicsWorld.h"
 #include "scene/CameraDirector.h"
+#include "ui/GameUi.h"
+
+#include <nlohmann/json.hpp>
 
 #include <deque>
 #include <functional>
@@ -22,7 +27,13 @@ class ScriptRunner {
 public:
     virtual ~ScriptRunner() = default;
 
-    virtual void start()                      = 0;
+    using json = nlohmann::ordered_json;
+
+    // `data` is what data() returned in the last scene, or null. `saved` is what save() returned, and takes the place of the scripts' start().
+    virtual void start(const json& data, const json* saved) = 0;
+    // What a script has that cannot be saved is added to `problems`.
+    virtual json data(std::vector<std::string>& problems) = 0;  // what is kept when the scene changes
+    virtual json save(std::vector<std::string>& problems) = 0;  // everything, with its timers and listeners
     virtual void update(float deltaSeconds)   = 0;
     virtual void event(const oryn::Event& e)  = 0;
     virtual void changed(EntityId entity)     = 0;  // it was created, or its component has changed
@@ -48,13 +59,29 @@ public:
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
 
-    void update(float deltaSeconds, const RawInput& input);
+    // The pointer is in pixels from the upper left corner of the game's picture; none while it is hidden or somewhere else.
+    void update(float deltaSeconds, const RawInput& input, const std::optional<glm::vec2>& pointer = {});
+    void setScreen(const glm::vec2& pixels) { screen_ = glm::max(pixels, glm::vec2(1.0f)); }  // the size of the game's picture
     // Advances by an exact time in steps of 1/60 s, as if these actions were held all the time.
-    void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove = {});
+    void step(float seconds, const std::map<std::string, glm::vec2>& actions = {}, const std::optional<glm::vec2>& worldMove = {});
 
     // How scripts are run from now on, in every game. Without this, they are ignored.
     static void   useScripts(std::function<std::unique_ptr<ScriptRunner>(Runtime&)> make);
     ScriptRunner* scripts() { return scripts_.get(); }  // may be null
+
+    // Where games are saved from now on. The names of files in them are relative to `root`, which is the project's folder; without one,
+    // the folder of the scene. Scripts of saved games only run if they are in `root`.
+    static void                  keepSaves(const std::string& folder, const std::string& root);
+    // Between frames, and at once. The problem is empty if all went well; after loading, it can also be a warning.
+    bool                         saveGame(const std::string& name, std::string& problem);
+    bool                         loadGame(const std::string& name, std::string& problem);
+    // For the ScriptRunner, whose timers go on in a saved game.
+    struct TimerState {
+        double due;
+        float  interval;
+    };
+    std::optional<TimerState> timer(oryn::TimerId id) const;
+    void                      addTimer(oryn::TimerId id, const TimerState& t, std::function<void()> f) { timers_.push_back({id, t.due, t.interval, std::move(f)}); }
 
     Scene&                scene() { return scene_; }
     void                  emit(oryn::Event event);  // delivered at the end of the frame
@@ -68,12 +95,17 @@ public:
     oryn::Game&           game() { return game_; }
     GameAudio&            audio() { return *audio_; }
     const GameAudio&      audio() const { return *audio_; }
+    Navigators&           navigators() { return *navigators_; }
+    Particles&            particles() { return particles_; }
+    const GameUi&         ui() const { return ui_; }
+    GameUi&               layoutUi();  // with everything at its current place
+    bool                  click(EntityId element, std::string& problem);  // see Game::click()
     CameraDirector&       cameras() { return director_; }
     const CameraDirector& cameras() const { return director_; }
     // Moves the view without advancing the game, after the user turned it.
     void                  updateView(float deltaSeconds = 0.0f);
     // Whether the mouse turns the view.
-    bool                  mouseLook() const { return CameraDirector::mouseLook(scene_, director_.active()); }
+    bool                  mouseLook() const { return !ui_.interactive() && CameraDirector::mouseLook(scene_, director_.active()); }
 
     // The latest ones, oldest first, and how many there have been.
     const std::deque<oryn::Event>& events() const { return events_; }
@@ -106,16 +138,29 @@ private:
     void deliver();
     void animate(float deltaSeconds);
     void updateAudio(float deltaSeconds);
-    void begin();
+    void navigate(float deltaSeconds);
+    void reportPhysics();
+    void report(const std::vector<GameUi::Action>& actions);
+    void begin(const nlohmann::ordered_json* saved = nullptr);
+    void endScene();  // the scripts, and all that game code has registered
     void changeScene();
+    void changeGame();  // saves or loads one, if game code asked for it
+    void tell(const std::vector<std::string>& problems);
+    std::filesystem::path root() const;
 
     Scene&                             scene_;
     Camera&                            camera_;
     AudioOutput*                       output_;
     std::optional<PhysicsWorld>        physics_;   // these start afresh with another scene
+    std::optional<Navigators>          navigators_;
+    CharacterMoves                     moves_;
     CameraDirector                     director_;
+    GameUi                             ui_;
+    glm::vec2                          screen_{1920.0f, 1080.0f};
+    float                              timeScale_ = 1.0f;
     Input                              input_;
     std::optional<GameAudio>           audio_;
+    Particles                          particles_;
     oryn::Game                         game_;
     double                             time_  = 0.0;
     float                              delta_ = 0.0f;
@@ -126,7 +171,11 @@ private:
     std::vector<oryn::Event>           pending_;
     std::deque<oryn::Event>            events_;
     uint64_t                           eventCount_ = 0;
-    std::string                        sceneFile_, nextScene_;
+    uint32_t                           random_     = 1;
+    std::string                        sceneFile_, nextScene_, nextSave_, nextGame_;
+    bool                               restored_ = false;
+    nlohmann::ordered_json             scriptData_;  // while the scene changes
+    std::map<std::string, ScriptValue> values_;
     int                                sceneChanges_ = 0;
     bool                               simulated_ = false, quit_ = false;
     std::unique_ptr<ScriptRunner>      scripts_;  // the first to go

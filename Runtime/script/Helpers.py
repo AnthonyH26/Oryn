@@ -1,14 +1,18 @@
 # The part of the module oryn that is easier to write in Python. Runs inside the engine, in the namespace of that module.
 import ast as _ast
+import collections as _collections
+import enum as _enum
+import functools as _functools
 import json as _json
 import linecache as _linecache
+import math as _math
 import os as _os
 import sys as _sys
 import traceback as _traceback
 import types as _types
 
 _CALLBACKS = ("start", "update", "on_collision", "on_collision_end", "on_trigger_enter", "on_trigger_exit",
-              "on_animation", "on_sound_end", "on_destroy")
+              "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_load", "on_destroy")
 _folders = set()
 
 
@@ -107,6 +111,232 @@ def _attach(cls, entity):
 
 def _rebase(script, cls):
     script.__class__ = cls
+
+
+# ---- Saved games ----
+#
+# What scripts have, as JSON: simple values as they are, others as {"$kind": ...}. Lists, dictionaries and objects are in a table,
+# so that two scripts which share one still do afterwards. Reading never runs anything that is not in the game's own scripts.
+
+_SKIP = object()
+
+
+def _own(thing):
+    """Whether a class or function comes from a script."""
+    module = _sys.modules.get(getattr(thing, "__module__", None) or "")
+    return _os.path.dirname(getattr(module, "__file__", None) or "") in _folders
+
+
+def _find(module, name):
+    found = _sys.modules.get(module)
+    if found is None or _os.path.dirname(getattr(found, "__file__", None) or "") not in _folders:
+        raise LookupError(f"there is no script {module}.py any more")
+    for part in name.split("."):
+        found = getattr(found, part)
+    if not _own(found):
+        raise LookupError(f"{name} is not from a script")
+    return found
+
+
+class _Saver:
+    def __init__(self, scripts, carry):
+        self.scripts = {id(s): i for i, s in enumerate(scripts) if s is not None}
+        self.carry = carry  # into another scene, where the entities do not exist
+        self.objects, self.known, self.todo, self.problems = [], {}, [], []
+        self.where, self.quiet = "", False
+
+    def fail(self, what):
+        text = f"{self.where} {what}"
+        if not self.quiet and text not in self.problems:
+            self.problems.append(text)
+        return _SKIP
+
+    def value(self, v):
+        t = type(v)
+        if v is None or t is bool:
+            return v
+        if t is int:
+            return v if -2**63 <= v < 2**63 else {"$int": hex(v)}
+        if t is float:
+            return v if _math.isfinite(v) else {"$float": repr(v)}
+        if t is str:
+            return v if v.isascii() or v == v.encode(errors="ignore").decode() else self.fail("contains text that is not valid")
+        if t is tuple:
+            return {"$tuple": [self.item(x) for x in v]}
+        if t is bytes:
+            return {"$bytes": v.hex()}
+        if t is Vec3:
+            return {"$vec": [v.x, v.y, v.z]}
+        if t is Entity:
+            return None if self.carry else {"$entity": v.id}
+        if t is Component:
+            return None if self.carry else {"$component": list(_component_of(v))}
+        if isinstance(v, Script):
+            return {"$script": self.scripts[id(v)]} if id(v) in self.scripts else None
+        if t in (list, dict, set, _collections.deque):
+            return {"$ref": self.reference(v)}
+        if t is _types.FunctionType or isinstance(v, type):
+            try:
+                if _find(v.__module__, v.__qualname__) is v:
+                    return {"$global": [v.__module__, v.__qualname__]}
+            except (LookupError, AttributeError):
+                pass
+            return self.fail("contains a function or class that has no name of its own, such as a lambda, which cannot be saved")
+        if t is _types.MethodType:
+            owner = self.value(v.__self__)
+            return owner if owner is _SKIP or owner is None else {"$method": [owner, v.__name__]}
+        if t is _functools.partial:
+            function = self.value(v.func)
+            return function if function is _SKIP or function is None else {"$partial": [function, [self.item(x) for x in v.args], [[k, self.item(x)] for k, x in v.keywords.items()]]}
+        if isinstance(v, _enum.Enum) and _own(t) and v.name in t.__members__:
+            return {"$enum": [t.__module__, t.__qualname__, v.name]}
+        if _own(t) and not isinstance(v, _enum.Enum) and "<locals>" not in t.__qualname__ and hasattr(v, "__dict__") and t.__basicsize__ <= _Plain.__basicsize__:
+            return {"$ref": self.reference(v)}
+        return self.fail(f"contains a {t.__name__}, which cannot be saved")
+
+    def item(self, v):
+        v = self.value(v)
+        return None if v is _SKIP else v
+
+    def reference(self, v):
+        n = self.known.get(id(v))
+        if n is None:
+            n = self.known[id(v)] = len(self.objects)
+            self.objects.append(None)
+            self.todo.append((n, v, self.where, self.quiet))
+        return n
+
+    def attributes(self, v):
+        found = {}
+        for name, x in list(vars(v).items()):
+            x = _SKIP if name == "entity" and isinstance(v, Script) else self.value(x)
+            if x is not _SKIP:
+                found[name] = x
+        return found
+
+    def finish(self):
+        while self.todo:
+            n, v, self.where, self.quiet = self.todo.pop()
+            t = type(v)
+            if t is dict:
+                pairs = [(self.value(k), self.item(x)) for k, x in list(v.items())]
+                self.objects[n] = ["dict", [[k, x] for k, x in pairs if k is not _SKIP]]
+            elif t in (list, set):
+                self.objects[n] = [t.__name__, [x for x in map(self.value if t is set else self.item, list(v)) if x is not _SKIP]]
+            elif t is _collections.deque:
+                self.objects[n] = ["deque", [self.item(x) for x in v], v.maxlen]
+            else:
+                self.objects[n] = ["object", self.attributes(v), t.__module__, t.__qualname__]
+
+
+class _Plain:
+    pass
+
+
+def _save(scripts, functions, data, carry):
+    s = _Saver(scripts, carry)
+    state = {"scripts": [], "functions": []}
+    for script in scripts:
+        found = {}
+        for name, v in list(vars(script).items()):
+            if name == "entity":
+                continue
+            s.where, s.quiet = f"Saved game: {type(script).__module__}.py: self.{name}", name.startswith("_")  # those know what they do
+            v = s.value(v)
+            if v is not _SKIP:
+                found[name] = v
+        state["scripts"].append(found)
+    for f in functions:
+        code = getattr(f, "__code__", None)
+        s.where, s.quiet = "", True
+        v = s.value(f)
+        if v is _SKIP:
+            place = f"{_os.path.basename(code.co_filename)}, line {code.co_firstlineno}: " if code else ""
+            s.problems.append(f"Saved game: {place}this timer or listener will be gone, as only methods of scripts and other functions with a name can be saved")
+        state["functions"].append(None if v is _SKIP else v)
+    s.where, s.quiet = "Saved game: game.data" if not carry else "game.data", False
+    state["data"] = s.item(data)
+    s.finish()
+    state["objects"] = s.objects
+    return _json.dumps(state), s.problems
+
+
+class _Loader:
+    def __init__(self, objects, scripts):
+        self.scripts, self.made, self.problems = scripts, [], []
+        for spec in objects:
+            kind = spec[0]
+            if kind == "object":
+                cls = self.attempt(lambda: _find(spec[2], spec[3]))
+                self.made.append(object.__new__(cls) if isinstance(cls, type) else None)
+            else:
+                self.made.append(_collections.deque(maxlen=spec[2]) if kind == "deque" else {"list": list, "dict": dict, "set": set}[kind]())
+        # Those with a hash of their own first.
+        for wanted in ("object", "list", "deque", "dict", "set"):
+            for made, spec in zip(self.made, objects):
+                if spec[0] != wanted or made is None:
+                    continue
+                if wanted == "object":
+                    vars(made).update({k: self.value(v) for k, v in spec[1].items()})
+                elif wanted == "dict":
+                    made.update((self.value(k), self.value(v)) for k, v in spec[1])
+                elif wanted == "set":
+                    made.update(map(self.value, spec[1]))
+                else:
+                    made.extend(map(self.value, spec[1]))
+
+    def attempt(self, f):
+        try:
+            return f()
+        except (LookupError, AttributeError, TypeError, ValueError) as error:
+            text = f"Saved game: {error}"
+            if text not in self.problems:
+                self.problems.append(text)
+            return None
+
+    def value(self, j):
+        if not isinstance(j, dict):
+            return j
+        (kind, x), = j.items()
+        if kind == "$ref":
+            return self.made[x]
+        if kind == "$tuple":
+            return tuple(map(self.value, x))
+        if kind == "$vec":
+            return Vec3(*x)
+        if kind == "$entity":
+            return _entity(x)
+        if kind == "$component":
+            return _component(*x)
+        if kind == "$script":
+            return self.scripts[x]
+        if kind == "$int":
+            return int(x, 16)
+        if kind == "$float":
+            return float(x)
+        if kind == "$bytes":
+            return bytes.fromhex(x)
+        if kind == "$global":
+            return self.attempt(lambda: _find(*x))
+        if kind == "$enum":
+            return self.attempt(lambda: _find(x[0], x[1])[x[2]])
+        if kind == "$method":
+            owner = self.value(x[0])
+            return None if owner is None or x[1].startswith("__") else self.attempt(lambda: _types.MethodType(getattr(type(owner), x[1]), owner))
+        if kind == "$partial":
+            function = self.value(x[0])
+            return None if function is None else _functools.partial(function, *map(self.value, x[1]), **{k: self.value(v) for k, v in x[2]})
+        raise ValueError(f"unknown kind of value {kind}")
+
+
+def _restore(text, scripts):
+    state = _json.loads(text)
+    loader = _Loader(state["objects"], scripts)
+    for script, found in zip(scripts, state["scripts"]):
+        if script is not None:
+            vars(script).update({k: loader.value(v) for k, v in found.items()})
+    data = loader.value(state["data"])
+    return [loader.value(f) for f in state["functions"]], data if isinstance(data, dict) else {}, loader.problems
 
 
 def _callbacks(script):

@@ -1,6 +1,7 @@
 #include "scene/SceneIO.h"
 
 #include "audio/SoundLibrary.h"
+#include "core/Jobs.h"
 #include "game/Game.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
@@ -70,6 +71,17 @@ const char* shapeName(int i) { return primitiveName(static_cast<PrimitiveType>(i
 }  // namespace
 
 json SceneJson::toJson(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
+json SceneJson::toJson(const glm::quat& q) { return json::array({q.w, q.x, q.y, q.z}); }
+
+void SceneJson::read(const json& j, const char* key, glm::quat& out) {
+    const auto it = j.find(key);
+    if (it == j.end()) return;
+    if (!it->is_array() || it->size() != 4) throw std::runtime_error(std::string("\"") + key + "\" must have 4 numbers");
+    const glm::quat q((*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>(), (*it)[3].get<float>());
+    const float     length = glm::length(q);
+    if (!std::isfinite(length) || length < 1e-6f) throw std::runtime_error(std::string("\"") + key + "\" is not a rotation");
+    out = std::abs(length - 1.0f) < 1e-5f ? q : q / length;
+}
 
 void SceneJson::read(const json& j, const char* key, glm::vec3& out) {
     const auto it = j.find(key);
@@ -100,12 +112,16 @@ template <> constexpr const char* kKey<MeshRenderer>     = "mesh";
 template <> constexpr const char* kKey<Surface>          = "material";
 template <> constexpr const char* kKey<Light>       = "light";
 template <> constexpr const char* kKey<RigidBody>        = "rigidBody";
+template <> constexpr const char* kKey<Joint>            = "joint";
 template <> constexpr const char* kKey<PlayerController> = "player";
+template <> constexpr const char* kKey<Navigator>        = "navigator";
 template <> constexpr const char* kKey<GameCamera>       = "camera";
 template <> constexpr const char* kKey<Animator>         = "animation";
 template <> constexpr const char* kKey<BoneAttachment>   = "attachment";
 template <> constexpr const char* kKey<AudioSource>      = "sound";
 template <> constexpr const char* kKey<AudioListener>    = "listener";
+template <> constexpr const char* kKey<UiElement>        = "ui";
+template <> constexpr const char* kKey<ParticleEmitter>  = "particles";
 template <> constexpr const char* kKey<Scripts>          = "scripts";
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
@@ -184,7 +200,9 @@ void read(const json& j, Light& c, Context&) {
 }
 
 json toJson(const RigidBody& c, const std::filesystem::path&) {
-    return {{"type", bodyName(static_cast<int>(c.type))}, {"mass", c.mass}, {"friction", c.friction}, {"bounciness", c.bounciness}};
+    json j = {{"type", bodyName(static_cast<int>(c.type))}, {"mass", c.mass}, {"friction", c.friction}, {"bounciness", c.bounciness}};
+    if (c.layer != "Default") j["layer"] = c.layer;
+    return j;
 }
 
 void read(const json& j, RigidBody& c, Context&) {
@@ -192,6 +210,180 @@ void read(const json& j, RigidBody& c, Context&) {
     SceneJson::read(j, "mass", c.mass, 0.01f, 100000.0f);
     SceneJson::read(j, "friction", c.friction, 0.0f, 2.0f);
     SceneJson::read(j, "bounciness", c.bounciness, 0.0f, 1.0f);
+    read(j, "layer", c.layer);
+}
+
+const char* const kJoints[] = {"fixed", "hinge", "slider", "ball", "spring"};
+const char* const kMotors[] = {"off", "speed", "position"};
+const char*       jointName(int i) { return kJoints[i]; }
+const char*       motorName(int i) { return kMotors[i]; }
+
+json toJson(const Joint& c, const std::filesystem::path&) {
+    using Type      = Joint::Type;
+    json       j    = {{"type", jointName(static_cast<int>(c.type))}, {"target", c.target ? json(c.target) : json()}, {"anchor", SceneJson::toJson(c.anchor)}};
+    const bool axis = c.type == Type::Hinge || c.type == Type::Slider;
+    if (axis) {
+        j["axis"]    = SceneJson::toJson(c.axis);
+        j["limited"] = c.limited;
+        if (c.limited) j["min"] = c.min, j["max"] = c.max;
+        j["motor"] = motorName(static_cast<int>(c.motor));
+        if (c.motor == Joint::Motor::Speed) j["speed"] = c.speed;
+        if (c.motor == Joint::Motor::Position) j["goal"] = c.goal;
+        if (c.motor != Joint::Motor::Off) j["force"] = c.force;
+        j["friction"] = c.friction;
+    }
+    if (c.type == Type::Spring) j["targetAnchor"] = SceneJson::toJson(c.targetAnchor), j["length"] = c.length;
+    if (c.type == Type::Spring || (axis && c.motor == Joint::Motor::Position)) j["stiffness"] = c.stiffness, j["damping"] = c.damping;
+    j["breakForce"] = c.breakForce;
+    j["collide"]    = c.collide;
+    return j;
+}
+
+void read(const json& j, Joint& c, Context&) {
+    readEnum(j, "type", c.type, jointName);
+    if (const auto it = j.find("target"); it != j.end()) c.target = it->is_null() ? 0 : it->get<EntityId>();
+    SceneJson::read(j, "anchor", c.anchor);
+    SceneJson::read(j, "axis", c.axis);
+    if (glm::length(c.axis) < 1e-6f) throw std::runtime_error("\"axis\" needs a direction");
+    read(j, "limited", c.limited);
+    if ((j.contains("min") || j.contains("max")) && !j.contains("limited")) c.limited = true;
+    SceneJson::read(j, "min", c.min, -100000.0f, 0.0f);
+    SceneJson::read(j, "max", c.max, 0.0f, 100000.0f);
+    readEnum(j, "motor", c.motor, motorName);
+    SceneJson::read(j, "speed", c.speed, -100000.0f, 100000.0f);
+    SceneJson::read(j, "goal", c.goal, -100000.0f, 100000.0f);
+    SceneJson::read(j, "force", c.force, 0.0f, 1e9f);
+    SceneJson::read(j, "friction", c.friction, 0.0f, 1e9f);
+    SceneJson::read(j, "stiffness", c.stiffness, 0.0f, 30.0f);
+    SceneJson::read(j, "damping", c.damping, 0.0f, 10.0f);
+    SceneJson::read(j, "targetAnchor", c.targetAnchor);
+    SceneJson::read(j, "length", c.length, 0.0f, 100000.0f);
+    SceneJson::read(j, "breakForce", c.breakForce, 0.0f, 1e9f);
+    read(j, "collide", c.collide);
+}
+
+const char* const kUiKinds[] = {"panel", "text", "image", "button", "slider", "toggle", "bar"};
+const char* const kLayouts[] = {"free", "column", "row"};
+const char* const kAligns[]  = {"left", "center", "right"};
+const char*       uiKindName(int i) { return kUiKinds[i]; }
+const char*       layoutName(int i) { return kLayouts[i]; }
+const char*       alignName(int i) { return kAligns[i]; }
+
+json toJson(const glm::vec2& v) { return json::array({v.x, v.y}); }
+void read(const json& j, const char* key, glm::vec2& out, float min, float max) {
+    const auto it = j.find(key);
+    if (it == j.end()) return;
+    if (!it->is_array() || it->size() != 2) throw std::runtime_error(std::string("\"") + key + "\" must have 2 numbers");
+    const glm::vec2 v((*it)[0].get<float>(), (*it)[1].get<float>());
+    if (!std::isfinite(v.x) || !std::isfinite(v.y)) throw std::runtime_error("number out of range");
+    out = glm::clamp(v, glm::vec2(min), glm::vec2(max));
+}
+
+json toJson(const UiElement& c, const std::filesystem::path& dir) {
+    using Kind = UiElement::Kind;
+    json j = {{"kind", uiKindName(static_cast<int>(c.kind))}, {"visible", c.visible}, {"enabled", c.enabled}, {"order", c.order}, {"anchor", toJson(c.anchor)}, {"offset", toJson(c.offset)},
+              {"size", toJson(c.size)}, {"stretch", toJson(c.stretch)}, {"layout", layoutName(static_cast<int>(c.layout))}, {"gap", c.gap}, {"padding", c.padding},
+              {"color", SceneJson::toJson(c.color)}, {"opacity", c.opacity}, {"radius", c.radius}};
+    if (c.kind == Kind::Picture || !c.image.empty()) j["image"] = c.image.empty() ? "" : relativePath(c.image, dir);
+    j["text"]      = c.text;
+    j["textColor"] = SceneJson::toJson(c.textColor);
+    j["fontSize"]  = c.fontSize;
+    j["align"]     = alignName(static_cast<int>(c.align));
+    if (c.kind == Kind::Slider || c.kind == Kind::Bar || c.kind == Kind::Toggle) {
+        j["value"]     = c.value;
+        j["fillColor"] = SceneJson::toJson(c.fillColor);
+        if (c.kind != Kind::Toggle) j["min"] = c.min, j["max"] = c.max;
+        if (c.kind == Kind::Slider) j["step"] = c.step;
+    }
+    return j;
+}
+
+void read(const json& j, UiElement& c, Context& ctx) {
+    UiElement::Kind kind = c.kind;
+    readEnum(j, "kind", kind, uiKindName);
+    if (kind != c.kind) c.setKind(kind);
+    read(j, "visible", c.visible);
+    read(j, "enabled", c.enabled);
+    read(j, "order", c.order);
+    read(j, "anchor", c.anchor, -10.0f, 10.0f);
+    read(j, "offset", c.offset, -100000.0f, 100000.0f);
+    read(j, "size", c.size, 0.0f, 100000.0f);
+    read(j, "stretch", c.stretch, 0.0f, 100.0f);
+    readEnum(j, "layout", c.layout, layoutName);
+    SceneJson::read(j, "gap", c.gap, -10000.0f, 10000.0f);
+    SceneJson::read(j, "padding", c.padding, 0.0f, 10000.0f);
+    SceneJson::read(j, "color", c.color);
+    SceneJson::read(j, "opacity", c.opacity, 0.0f, 1.0f);
+    SceneJson::read(j, "radius", c.radius, 0.0f, 10000.0f);
+    read(j, "text", c.text);
+    SceneJson::read(j, "textColor", c.textColor);
+    SceneJson::read(j, "fontSize", c.fontSize, 1.0f, 1000.0f);
+    readEnum(j, "align", c.align, alignName);
+    if (j.contains("image")) {
+        std::string path, error;
+        read(j, "image", path);
+        c.image   = path.empty() ? "" : absolutePath(path, ctx.dir);
+        c.imageId = path.empty() ? -1 : TextureLibrary::load(c.image, true, error);
+        if (!path.empty() && c.imageId < 0) ctx.warning = "Image \"" + path + "\" is missing or unreadable: " + error;
+    }
+    SceneJson::read(j, "min", c.min, -1e9f, 1e9f);
+    SceneJson::read(j, "max", c.max, -1e9f, 1e9f);
+    if (const auto it = j.find("value"); it != j.end() && it->is_boolean()) c.value = it->get<bool>() ? 1.0f : 0.0f;
+    else SceneJson::read(j, "value", c.value, -1e9f, 1e9f);
+    SceneJson::read(j, "step", c.step, 0.0f, 1e9f);
+    SceneJson::read(j, "fillColor", c.fillColor);
+}
+
+const char* const kEffects[] = {"fire", "smoke", "sparks"};
+const char*       effectName(int i) { return kEffects[i]; }
+
+json toJson(const ParticleEmitter& c, const std::filesystem::path& dir) {
+    return {{"effect", effectName(static_cast<int>(c.effect))}, {"active", c.active}, {"rate", c.rate}, {"burst", c.burst}, {"duration", c.duration}, {"warm", c.warm},
+            {"lifetime", c.lifetime}, {"variation", c.variation}, {"area", SceneJson::toJson(c.area)}, {"speed", c.speed}, {"spread", c.spread}, {"gravity", c.gravity},
+            {"drag", c.drag}, {"turbulence", c.turbulence}, {"size", c.size}, {"endSize", c.endSize}, {"stretch", c.stretch}, {"spin", c.spin},
+            {"color", SceneJson::toJson(c.color)}, {"endColor", SceneJson::toJson(c.endColor)}, {"opacity", c.opacity}, {"fadeIn", c.fadeIn}, {"brightness", c.brightness},
+            {"additive", c.additive}, {"lit", c.lit}, {"detail", c.detail}, {"attached", c.attached}, {"texture", c.texture.empty() ? "" : relativePath(c.texture, dir)}};
+}
+
+void read(const json& j, ParticleEmitter& c, Context& ctx) {
+    ParticleEmitter::Effect effect = c.effect;
+    readEnum(j, "effect", effect, effectName);
+    if (effect != c.effect) c.setEffect(effect);
+    read(j, "active", c.active);
+    SceneJson::read(j, "rate", c.rate, 0.0f, 100000.0f);
+    read(j, "burst", c.burst);
+    c.burst = std::clamp(c.burst, 0, 100000);
+    SceneJson::read(j, "duration", c.duration, 0.0f, 1e6f);
+    read(j, "warm", c.warm);
+    SceneJson::read(j, "lifetime", c.lifetime, 0.02f, 120.0f);
+    SceneJson::read(j, "variation", c.variation, 0.0f, 1.0f);
+    SceneJson::read(j, "area", c.area);
+    c.area = glm::clamp(c.area, glm::vec3(0.0f), glm::vec3(10000.0f));
+    SceneJson::read(j, "speed", c.speed, 0.0f, 1000.0f);
+    SceneJson::read(j, "spread", c.spread, 0.0f, 360.0f);
+    SceneJson::read(j, "gravity", c.gravity, -100.0f, 100.0f);
+    SceneJson::read(j, "drag", c.drag, 0.0f, 100.0f);
+    SceneJson::read(j, "turbulence", c.turbulence, 0.0f, 1000.0f);
+    SceneJson::read(j, "size", c.size, 0.0f, 1000.0f);
+    SceneJson::read(j, "endSize", c.endSize, 0.0f, 1000.0f);
+    SceneJson::read(j, "stretch", c.stretch, 0.0f, 10.0f);
+    SceneJson::read(j, "spin", c.spin, 0.0f, 10000.0f);
+    SceneJson::read(j, "color", c.color);
+    SceneJson::read(j, "endColor", c.endColor);
+    SceneJson::read(j, "opacity", c.opacity, 0.0f, 1.0f);
+    SceneJson::read(j, "fadeIn", c.fadeIn, 0.0f, 1.0f);
+    SceneJson::read(j, "brightness", c.brightness, 0.0f, 1000.0f);
+    read(j, "additive", c.additive);
+    read(j, "lit", c.lit);
+    SceneJson::read(j, "detail", c.detail, 0.0f, 1.0f);
+    read(j, "attached", c.attached);
+    if (j.contains("texture")) {
+        std::string path, error;
+        read(j, "texture", path);
+        c.texture   = path.empty() ? "" : absolutePath(path, ctx.dir);
+        c.textureId = path.empty() ? -1 : TextureLibrary::load(c.texture, true, error);
+        if (!path.empty() && c.textureId < 0) ctx.warning = "Image \"" + path + "\" is missing or unreadable: " + error;
+    }
 }
 
 json toJson(const PlayerController& c, const std::filesystem::path&) {
@@ -216,6 +408,20 @@ void read(const json& j, PlayerController& c, Context&) {
     SceneJson::read(j, "maxSlope", c.maxSlope, 0.0f, 89.0f);
     SceneJson::read(j, "pushForce", c.pushForce, 0.0f, 1000000.0f);
     SceneJson::read(j, "turnSpeed", c.turnSpeed, 0.0f, 100000.0f);
+}
+
+json toJson(const Navigator& c, const std::filesystem::path&) {
+    return {{"speed", c.speed}, {"acceleration", c.acceleration}, {"turnSpeed", c.turnSpeed}, {"stopDistance", c.stopDistance},
+            {"target", c.target ? json(c.target) : json()}, {"avoid", c.avoid}};
+}
+
+void read(const json& j, Navigator& c, Context&) {
+    SceneJson::read(j, "speed", c.speed, 0.0f, 100.0f);
+    SceneJson::read(j, "acceleration", c.acceleration, 0.1f, 10000.0f);
+    SceneJson::read(j, "turnSpeed", c.turnSpeed, 0.0f, 100000.0f);
+    SceneJson::read(j, "stopDistance", c.stopDistance, 0.0f, 1000.0f);
+    if (const auto it = j.find("target"); it != j.end()) c.target = it->is_null() ? 0 : it->get<EntityId>();
+    read(j, "avoid", c.avoid);
 }
 
 json toJson(const GameCamera& c, const std::filesystem::path&) {
@@ -700,11 +906,46 @@ void SceneJson::read(const json& j, AudioSettings& audio) {
     }
 }
 
+json SceneJson::toJson(const CollisionLayers& c) {
+    json j = json::object();
+    for (const std::string& a : c.names) {
+        j[a] = json::array();
+        for (const std::string& b : c.names) if (!c.collide(a, b)) j[a].push_back(b);
+    }
+    return j;
+}
+
+// Two layers pass through each other if one of those that are given says so.
+void SceneJson::read(const json& j, CollisionLayers& c) {
+    if (!j.is_object()) throw std::runtime_error("\"collisionLayers\" must be an object with a list of layers for each name");
+    for (const auto& [name, list] : j.items()) {
+        if (name.empty()) throw std::runtime_error("a collision layer needs a name");
+        const bool there = std::find(c.names.begin(), c.names.end(), name) != c.names.end();
+        if (list.is_null()) {
+            if (there && c.names.front() == name) throw std::runtime_error("the layer \"" + name + "\" cannot be removed");
+            c.remove(name);
+        } else if (!there) c.names.push_back(name);
+    }
+    if (c.names.size() > CollisionLayers::kMax) throw std::runtime_error("there can be at most " + std::to_string(CollisionLayers::kMax) + " collision layers");
+    const auto lists = [&](const std::string& a, const std::string& b) {
+        const auto it = j.find(a);
+        return it != j.end() && it->is_array() && std::find(it->begin(), it->end(), json(b)) != it->end();
+    };
+    for (const auto& [name, list] : j.items()) {
+        if (list.is_null()) continue;
+        for (const std::string& other : list.get<std::vector<std::string>>()) {
+            if (std::find(c.names.begin(), c.names.end(), other) == c.names.end()) throw std::runtime_error("there is no collision layer \"" + other + "\"");
+        }
+        for (const std::string& other : c.names) c.setCollide(name, other, !lists(name, other) && !lists(other, name));
+    }
+}
+
 json SceneJson::toJson(const Environment& env) {
     return {{"ambient", env.ambient},
             {"background", toJson(env.background)}, {"gravity", env.gravity},
             {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"fog", env.fog},
-            {"fogColor", toJson(env.fogColor)}, {"audio", toJson(env.audio)}};
+            {"fogColor", toJson(env.fogColor)}, {"audio", toJson(env.audio)}, {"collisionLayers", toJson(env.collision)},
+            {"navigation", {{"radius", env.navigation.radius}, {"height", env.navigation.height}, {"climb", env.navigation.climb}, {"slope", env.navigation.slope}}}};
 }
 
 void SceneJson::read(const json& j, Environment& env) {
@@ -716,6 +957,13 @@ void SceneJson::read(const json& j, Environment& env) {
     read(j, "fog", env.fog, 0.0f, 10.0f);
     read(j, "fogColor", env.fogColor);
     if (const auto audio = j.find("audio"); audio != j.end()) read(*audio, env.audio);
+    if (const auto layers = j.find("collisionLayers"); layers != j.end()) read(*layers, env.collision);
+    if (const auto n = j.find("navigation"); n != j.end()) {
+        read(*n, "radius", env.navigation.radius, 0.1f, 10.0f);
+        read(*n, "height", env.navigation.height, 0.2f, 50.0f);
+        read(*n, "climb", env.navigation.climb, 0.05f, 10.0f);
+        read(*n, "slope", env.navigation.slope, 0.0f, 85.0f);
+    }
 }
 
 json SceneJson::toJson(const InputAction& a) {
@@ -791,6 +1039,8 @@ void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&
         visit(FileUse::Model, mesh != item.end() ? *mesh : item, "model");
         for (const MapKey& k : kMaps) visit(k.slot == TextureSlot::Color ? FileUse::ColorMap : FileUse::DataMap, material != item.end() ? *material : item, k.key);
         if (sound != item.end()) visit(FileUse::Sound, *sound, "file");
+        if (const auto ui = item.find("ui"); ui != item.end()) visit(FileUse::ColorMap, *ui, "image");
+        if (const auto particles = item.find("particles"); particles != item.end()) visit(FileUse::ColorMap, *particles, "texture");
         if (json* files = list(item, "animation", "clipFiles")) {
             for (json& path : *files) if (path.is_string() && !path.get_ref<const std::string&>().empty()) f(FileUse::Clips, path, *files);
         }
@@ -803,6 +1053,69 @@ void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&
     }
 }
 
+json SceneJson::toJson(const SceneState& state, const std::filesystem::path& dir) {
+    json j;
+    j["version"]     = kVersion;
+    j["environment"] = toJson(state.environment);
+    if (!(state.environment.input == InputMap{})) j["input"] = toJson(state.environment.input);
+    std::vector<json> list(state.entities.size());
+    jobs::parallelFor(list.size(), 64, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            list[i] = {{"id", state.entities[i].id}};
+            list[i].update(toJson(state.entities[i], dir));
+        }
+    });
+    j["entities"] = json::array();
+    j["entities"].get_ref<json::array_t&>().assign(std::make_move_iterator(list.begin()), std::make_move_iterator(list.end()));
+    return j;
+}
+
+void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& dir, std::string& warning) {
+    if (!j.is_object() || !j.contains("entities")) throw std::runtime_error("this is not a scene file");
+    const int version = j.value("version", 1);
+    if (version > kVersion) throw std::runtime_error("the scene was made by a newer version");
+
+    // Read all models and textures at once on all cores. Reading the entities below then finds them.
+    {
+        std::set<std::string>                  models, clips, sounds;
+        std::set<std::pair<std::string, bool>> textures;
+        forEachFile(j, [&](FileUse use, json& value, json&) {
+            const std::string asset = absolutePath(value.get<std::string>(), dir);
+            if (use == FileUse::Model) models.insert(asset);
+            else if (use == FileUse::Clips) clips.insert(asset);
+            else if (use == FileUse::Sound) sounds.insert(asset);
+            else if (use == FileUse::ColorMap || use == FileUse::DataMap) textures.insert({asset, use == FileUse::ColorMap});
+        });
+        const std::vector<std::string>       paths(models.begin(), models.end());
+        std::vector<TextureLibrary::Request> requests;
+        for (const auto& [map, srgb] : textures) requests.push_back({map, srgb});
+        MeshLibrary::preload(paths);
+        MeshLibrary::preloadClips({clips.begin(), clips.end()});
+        TextureLibrary::preload(requests);
+        SoundLibrary::preload({sounds.begin(), sounds.end()});
+    }
+
+    SceneState loaded;
+    const json environment = j.value("environment", json::object());
+    loaded.entities.reserve(j.at("entities").size() + 1);
+    if (version < 6) loaded.entities.push_back(upgradeSun(environment));  // the first, so that it is Scene::sun()
+    for (const json& item : j.at("entities")) {
+        EntityData e;
+        ::read(item, "id", e.id);
+        ::read(item, "parent", e.parent);
+        json upgraded;
+        if (version < 3) upgraded = upgradeV2(version < 2 ? upgradeV1(item) : item);
+        read(version < 3 ? upgraded : item, e, dir, warning);
+        loaded.entities.push_back(std::move(e));
+    }
+
+    // Those of the file are all there are.
+    if (const auto audio = environment.find("audio"); audio != environment.end() && audio->contains("groups")) loaded.environment.audio.groups.clear();
+    read(environment, loaded.environment);
+    if (const auto it = j.find("input"); it != j.end()) read(*it, loaded.environment.input);
+    state = std::move(loaded);
+}
+
 bool saveScene(const std::string& path, const SceneState& state, const Camera& camera, std::string& message) {
     try {
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
@@ -810,14 +1123,7 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
         j["version"]     = kVersion;
         j["camera"]      = {{"target", SceneJson::toJson(camera.target)}, {"yaw", camera.yaw}, {"pitch", camera.pitch},
                             {"distance", camera.distance}};
-        j["environment"] = SceneJson::toJson(state.environment);
-        if (!(state.environment.input == InputMap{})) j["input"] = SceneJson::toJson(state.environment.input);
-        j["entities"]    = json::array();
-        for (const EntityData& e : state.entities) {
-            json entity = {{"id", e.id}};
-            entity.update(SceneJson::toJson(e, file.parent_path()));
-            j["entities"].push_back(std::move(entity));
-        }
+        j.update(SceneJson::toJson(state, file.parent_path()));
         const std::string text = j.dump(2, ' ', false, json::error_handler_t::replace);
 
         // Write a temporary file first, so a failed save cannot destroy the previous version.
@@ -843,50 +1149,9 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         std::ifstream               in(file, std::ios::binary);
         if (!in) throw std::runtime_error("the file could not be opened");
         json j = json::parse(in);
-        if (!j.is_object() || !j.contains("entities")) throw std::runtime_error("this is not a scene file");
-        const int version = j.value("version", 1);
-        if (version > kVersion) throw std::runtime_error("the scene was made by a newer version");
-
-        // Read all models and textures at once on all cores. Reading the entities below then finds them.
-        {
-            std::set<std::string>                  models, clips, sounds;
-            std::set<std::pair<std::string, bool>> textures;
-            SceneJson::forEachFile(j, [&](SceneJson::FileUse use, json& value, json&) {
-                using Use              = SceneJson::FileUse;
-                const std::string asset = absolutePath(value.get<std::string>(), file.parent_path());
-                if (use == Use::Model) models.insert(asset);
-                else if (use == Use::Clips) clips.insert(asset);
-                else if (use == Use::Sound) sounds.insert(asset);
-                else if (use == Use::ColorMap || use == Use::DataMap) textures.insert({asset, use == Use::ColorMap});
-            });
-            const std::vector<std::string>       paths(models.begin(), models.end());
-            std::vector<TextureLibrary::Request> requests;
-            for (const auto& [map, srgb] : textures) requests.push_back({map, srgb});
-            MeshLibrary::preload(paths);
-            MeshLibrary::preloadClips({clips.begin(), clips.end()});
-            TextureLibrary::preload(requests);
-            SoundLibrary::preload({sounds.begin(), sounds.end()});
-        }
-
         SceneState  loaded;
         std::string warning;
-        const json  environment = j.value("environment", json::object());
-        loaded.entities.reserve(j.at("entities").size() + 1);
-        if (version < 6) loaded.entities.push_back(upgradeSun(environment));  // the first, so that it is Scene::sun()
-        for (const json& item : j.at("entities")) {
-            EntityData e;
-            ::read(item, "id", e.id);
-            ::read(item, "parent", e.parent);
-            json upgraded;
-            if (version < 3) upgraded = upgradeV2(version < 2 ? upgradeV1(item) : item);
-            SceneJson::read(version < 3 ? upgraded : item, e, file.parent_path(), warning);
-            loaded.entities.push_back(std::move(e));
-        }
-
-        // Those of the file are all there are.
-        if (const auto audio = environment.find("audio"); audio != environment.end() && audio->contains("groups")) loaded.environment.audio.groups.clear();
-        SceneJson::read(environment, loaded.environment);
-        if (const auto it = j.find("input"); it != j.end()) SceneJson::read(*it, loaded.environment.input);
+        SceneJson::read(j, loaded, file.parent_path(), warning);
 
         Camera     cam = camera;
         const json jc  = j.value("camera", json::object());

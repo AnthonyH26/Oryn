@@ -19,13 +19,17 @@ struct AudioMixer::State {
 AudioMixer::AudioMixer()  = default;
 AudioMixer::~AudioMixer() = default;
 
-AudioMixer::Voice AudioMixer::play(std::shared_ptr<const SoundData> sound, const Control& control) {
+AudioMixer::Voice AudioMixer::play(std::shared_ptr<const SoundData> sound, const Control& control, float seconds) {
     if (!sound || sound->frames == 0) return 0;
     auto state     = std::make_unique<State>();
     state->sound   = std::move(sound);
     state->control = control;
-    if (state->sound->streamed()) {
+    const double from = std::clamp(std::floor(static_cast<double>(seconds) * kSoundRate), 0.0, static_cast<double>(state->sound->frames - 1));
+    state->time       = from;
+    if (!state->sound->streamed()) state->position = from;
+    else {
         state->stream = std::make_unique<SoundStream>(state->sound);
+        if (from > 0.0) state->stream->seek(static_cast<uint64_t>(from));
         state->pending.reserve(kBlock * 8);
     }
     const std::lock_guard lock(mutex_);

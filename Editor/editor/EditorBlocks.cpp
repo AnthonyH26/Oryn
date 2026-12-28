@@ -1,0 +1,612 @@
+// The building blocks of games in the editor: joints, collision layers, navigation, and menus and displays.
+#include "editor/Editor.h"
+
+#include "editor/Theme.h"
+#include "runtime/SavedGames.h"
+
+#include <imgui.h>
+#include <ImGuizmo.h>
+#include <misc/cpp/imgui_stdlib.h>
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+
+namespace {
+
+bool dragVec2(const char* label, glm::vec2& value, float step, float min, float max, const char* format, const char* tip) {
+    ui::propertyLabel(label);
+    ImGui::PushID(label);
+    const bool changed = ImGui::DragFloat2("##value", &value.x, step, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+    ImGui::PopID();
+    ImGui::SetItemTooltip("%s", tip);
+    return changed;
+}
+
+void color(const char* label, glm::vec3& value) {
+    ui::propertyLabel(label);
+    ImGui::PushID(label);
+    ImGui::ColorEdit3("##value", &value.x);
+    ImGui::PopID();
+}
+
+void checkbox(const char* id, bool* value) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::Checkbox(id, value);
+    ImGui::PopStyleVar();
+}
+
+void drag(const char* label, float* value, float step, float min, float max, const char* format, const char* tip = nullptr) {
+    ui::propertyLabel(label);
+    ImGui::PushID(label);
+    ImGui::DragFloat("##value", value, step, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+    ImGui::PopID();
+    if (tip) ImGui::SetItemTooltip("%s", tip);
+}
+
+template <typename Enum>
+void combo(const char* label, Enum& value, const char* items, const char* tip) {
+    ui::propertyLabel(label);
+    ImGui::PushID(label);
+    int i = static_cast<int>(value);
+    if (ImGui::Combo("##value", &i, items)) value = static_cast<Enum>(i);
+    ImGui::PopID();
+    ImGui::SetItemTooltip("%s", tip);
+}
+
+}  // namespace
+
+void Editor::chooseEntity(const char* label, EntityId& id, entt::entity self, const char* none, const std::function<bool(entt::entity)>& suits) {
+    const entt::entity chosen = id ? scene_.findById(id) : entt::entity{entt::null};
+    ui::propertyLabel(label);
+    ImGui::PushID(label);
+    if (ImGui::BeginCombo("##entity", chosen == entt::null ? none : scene_.name(chosen).c_str(), ImGuiComboFlags_HeightLarge)) {
+        if (ImGui::Selectable(none, chosen == entt::null)) id = 0;
+        for (const entt::entity other : scene_.entities()) {
+            if (other == self || (suits && !suits(other))) continue;
+            ImGui::PushID(static_cast<int>(scene_.id(other)));
+            if (ImGui::Selectable(scene_.name(other).c_str(), other == chosen)) id = scene_.id(other);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::PopID();
+}
+
+void Editor::drawJoint(entt::entity e) {
+    using Type  = Joint::Type;
+    using Motor = Joint::Motor;
+    Joint& j    = *scene_.find<Joint>(e);
+    combo("Type", j.type, "Fixed\0Hinge\0Slider\0Ball\0Spring\0",
+          "Fixed: glued together\nHinge: turns around the axis, like a door or a wheel\nSlider: moves along the axis, like a drawer or a lift\n"
+          "Ball: turns freely around the anchor, like a chain\nSpring: keeps a distance between two points");
+    chooseEntity("Connects to", j.target, e, "The world", [this](entt::entity x) {
+        for (; x != entt::null; x = scene_.parent(x)) if (scene_.has<RigidBody>(x) || scene_.has<PlayerController>(x)) return true;
+        return false;
+    });
+    ImGui::SetItemTooltip("Another object with physics, or a fixed place in the world");
+    bool solid = false;
+    for (entt::entity x = e; x != entt::null; x = scene_.parent(x)) solid |= scene_.has<RigidBody>(x);
+    if (!solid) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color::kDanger), "This object needs the component Physics for the joint to work.");
+        ImGui::PopTextWrapPos();
+    }
+    ui::propertyLabel("Anchor");
+    ui::dragVec3("anchor", &j.anchor.x, 0.01f, 0.0f, 0.0f, "%.2f");
+    ImGui::SetItemTooltip("Where the joint is, in metres from the centre of the object");
+    const bool axis = j.type == Type::Hinge || j.type == Type::Slider;
+    if (axis) {
+        ui::propertyLabel("Axis");
+        glm::vec3 edited = j.axis;
+        if (ui::dragVec3("axis", &edited.x, 0.01f, -1.0f, 1.0f, "%.2f") && glm::length(edited) > 1e-4f) j.axis = edited;
+        const bool  hinge = j.type == Type::Hinge;
+        const float far   = hinge ? 180.0f : 1000.0f;
+        ui::propertyLabel("Limits");
+        checkbox("##limited", &j.limited);
+        ImGui::SetItemTooltip("How far it can go from where it starts");
+        if (j.limited) {
+            drag("From", &j.min, hinge ? 0.5f : 0.01f, -far, 0.0f, hinge ? "%.0f°" : "%.2f m");
+            drag("To", &j.max, hinge ? 0.5f : 0.01f, 0.0f, far, hinge ? "%.0f°" : "%.2f m");
+        }
+        combo("Motor", j.motor, "None\0Keeps a speed\0Goes to a position\0", "Drives the joint. Scripts can change it at any time: a door opens when its goal changes");
+        if (j.motor == Motor::Speed) drag("Speed", &j.speed, hinge ? 1.0f : 0.01f, -100000.0f, 100000.0f, hinge ? "%.0f°/s" : "%.2f m/s");
+        if (j.motor == Motor::Position) drag("Goal", &j.goal, hinge ? 0.5f : 0.01f, -far, far, hinge ? "%.0f°" : "%.2f m");
+        if (j.motor != Motor::Off) drag("Strength", &j.force, 1.0f, 0.0f, 1e9f, j.force > 0.0f ? hinge ? "%.0f Nm" : "%.0f N" : "Unlimited", "The most that the motor can do. 0: whatever is needed");
+        drag("Friction", &j.friction, 0.1f, 0.0f, 1e9f, hinge ? "%.1f Nm" : "%.1f N", "Slows it down when nothing drives it");
+    }
+    if (j.type == Type::Spring) {
+        ui::propertyLabel("Other end");
+        ui::dragVec3("targetAnchor", &j.targetAnchor.x, 0.01f, 0.0f, 0.0f, "%.2f");
+        ImGui::SetItemTooltip("In metres from the centre of the other object, or a place in the world");
+        drag("Length", &j.length, 0.01f, 0.0f, 100000.0f, j.length > 0.0f ? "%.2f m" : "As at the start");
+    }
+    if (j.type == Type::Spring || (axis && j.motor == Motor::Position)) {
+        drag("Stiffness", &j.stiffness, 0.05f, 0.0f, 30.0f, j.stiffness > 0.0f ? "%.1f Hz" : "Rigid", "How often it would swing in a second");
+        drag("Damping", &j.damping, 0.01f, 0.0f, 10.0f, "%.2f", "0: swings on and on. 1: doesn't swing");
+    }
+    drag("Breaks at", &j.breakForce, 5.0f, 0.0f, 1e9f, j.breakForce > 0.0f ? "%.0f N" : "Never", "A body of 1 kg pulls with about 10 N when it hangs");
+    ui::propertyLabel("Can touch");
+    checkbox("##collide", &j.collide);
+    ImGui::SetItemTooltip("Whether the two objects collide with each other");
+}
+
+void Editor::drawJointLines(entt::entity e) {
+    const Joint&         j  = *scene_.find<Joint>(e);
+    const WorldTransform w  = scene_.world(e);
+    ImDrawList*          dl = ImGui::GetBackgroundDrawList();
+    const ImU32          color = ui::color::kAccent;
+    const glm::vec3      at = w.position + w.rotation * j.anchor;
+    glm::vec2            p, q;
+    if (!projectToScreen(at, p)) return;
+    dl->AddCircleFilled(ImVec2(p.x, p.y), ui::px(4), color);
+    if (j.type == Joint::Type::Hinge || j.type == Joint::Type::Slider) {
+        const glm::vec3 axis = w.rotation * glm::normalize(j.axis) * 0.6f;
+        if (projectToScreen(at + axis, q)) dl->AddLine(ImVec2(p.x, p.y), ImVec2(q.x, q.y), color, ui::px(2));
+        if (projectToScreen(at - axis, q)) dl->AddLine(ImVec2(p.x, p.y), ImVec2(q.x, q.y), color, ui::px(2));
+    }
+    const entt::entity target = j.target ? scene_.findById(j.target) : entt::entity{entt::null};
+    if (target == entt::null && j.type != Joint::Type::Spring) return;
+    const WorldTransform t = target == entt::null ? WorldTransform{} : scene_.world(target);
+    if (projectToScreen(t.position + (j.type == Joint::Type::Spring ? t.rotation * j.targetAnchor : glm::vec3(0.0f)), q)) {
+        dl->AddLine(ImVec2(p.x, p.y), ImVec2(q.x, q.y), (color & 0x00ffffff) | 0x80000000, ui::px(1.5f));
+        dl->AddCircle(ImVec2(q.x, q.y), ui::px(4), color, 0, ui::px(1.5f));
+    }
+}
+
+void Editor::drawNavigator(entt::entity e) {
+    Navigator& n = *scene_.find<Navigator>(e);
+    chooseEntity("Follows", n.target, e, "Nobody");
+    ImGui::SetItemTooltip("Nobody: it only goes where scripts send it, with entity.go_to()");
+    drag("Speed", &n.speed, 0.05f, 0.0f, 100.0f, "%.1f m/s");
+    drag("Acceleration", &n.acceleration, 0.2f, 0.1f, 10000.0f, "%.0f m/s²");
+    drag("Turns", &n.turnSpeed, 2.0f, 0.0f, 100000.0f, n.turnSpeed > 0.0f ? "%.0f deg/s" : "No", "How fast it turns to look where it walks. 0: it keeps its direction");
+    drag("Stops at", &n.stopDistance, 0.01f, 0.0f, 1000.0f, "%.2f m", "So far away from the goal");
+    ui::propertyLabel("Avoid others");
+    checkbox("##avoid", &n.avoid);
+    ImGui::SetItemTooltip("Walks around players and others with a Navigator");
+    ui::propertyLabel("");
+    if (ImGui::Button(showWalkable_ ? "Hide walkable ground" : "Show walkable ground", ImVec2(-FLT_MIN, 0))) showWalkable_ = !showWalkable_;
+}
+
+// ---- Particles ----
+
+void Editor::drawAddParticlesMenu() {
+    if (ImGui::MenuItem("Fire")) addEffect(ParticleEmitter::Effect::Fire);
+    ImGui::SetItemTooltip("With a light");
+    if (ImGui::MenuItem("Smoke")) addEffect(ParticleEmitter::Effect::Smoke);
+    if (ImGui::MenuItem("Sparks")) addEffect(ParticleEmitter::Effect::Sparks);
+}
+
+void Editor::addEffect(ParticleEmitter::Effect effect) {
+    scene_.addEffect(effect, freeSpot(0.6f) + glm::vec3(0.0f, effect == ParticleEmitter::Effect::Sparks ? 0.5f : 0.1f, 0.0f));
+}
+
+void Editor::drawParticles(entt::entity e) {
+    ParticleEmitter&        p      = *scene_.find<ParticleEmitter>(e);
+    ParticleEmitter::Effect effect = p.effect;
+    combo("Effect", effect, "Fire\0Smoke\0Sparks\0", "Sets everything below to what suits it");
+    if (effect != p.effect) p.setEffect(effect);
+    ui::propertyLabel("Active");
+    checkbox("##active", &p.active);
+    ImGui::SetItemTooltip("Sends out particles along the green arrow of the object. Scripts can switch it: entity.particles.active = True");
+    ImGui::SameLine();
+    if (ImGui::Button("Restart")) particles().restart(scene_.id(e));
+    drag("Per second", &p.rate, std::max(p.rate * 0.01f, 0.05f), 0.0f, 100000.0f, "%.1f");
+    ui::propertyLabel("Burst");
+    ImGui::DragInt("##burst", &p.burst, 0.5f, 0, 100000, "%d", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("So many at once when it becomes active");
+    drag("Duration", &p.duration, 0.05f, 0.0f, 1e6f, p.duration > 0.0f ? "%.1f s" : "Forever");
+    ui::propertyLabel("Warm");
+    checkbox("##warm", &p.warm);
+    ImGui::SetItemTooltip("Starts as if it had been running for a while");
+
+    ImGui::SeparatorText("Movement");
+    drag("Lifetime", &p.lifetime, 0.02f, 0.02f, 120.0f, "%.2f s");
+    drag("Variation", &p.variation, 0.005f, 0.0f, 1.0f, "%.2f", "How much lifetimes, speeds and sizes differ");
+    ui::propertyLabel("Area");
+    ui::dragVec3("area", &p.area.x, 0.01f, 0.0f, 10000.0f, "%.2f");
+    ImGui::SetItemTooltip("The box in which they start, in metres. For rain: a wide one, high above");
+    drag("Speed", &p.speed, 0.02f, 0.0f, 1000.0f, "%.2f m/s");
+    drag("Spread", &p.spread, 0.5f, 0.0f, 360.0f, "%.0f°", "The angle of the cone. 360: in all directions");
+    drag("Gravity", &p.gravity, 0.005f, -100.0f, 100.0f, "%.2f", "1: they fall like everything else. Negative: they rise");
+    drag("Air drag", &p.drag, 0.01f, 0.0f, 100.0f, "%.2f");
+    drag("Turbulence", &p.turbulence, 0.02f, 0.0f, 1000.0f, "%.2f", "Swirls them around");
+    drag("Spin", &p.spin, 1.0f, 0.0f, 10000.0f, "%.0f°/s");
+    ui::propertyLabel("Move along");
+    checkbox("##attached", &p.attached);
+    ImGui::SetItemTooltip("The particles move and turn with the object, instead of staying behind");
+
+    ImGui::SeparatorText("Looks");
+    drag("Size", &p.size, 0.005f, 0.0f, 1000.0f, "%.3f m", "At first");
+    drag("Size at end", &p.endSize, 0.005f, 0.0f, 1000.0f, "%.3f m");
+    drag("Stretch", &p.stretch, 0.001f, 0.0f, 10.0f, "%.3f s", "Draws them as long as the way they go in this time: sparks and rain");
+    color("Color", p.color);
+    color("Color at end", p.endColor);
+    drag("Brightness", &p.brightness, 0.01f, 0.0f, 1000.0f, "%.2f");
+    drag("Opacity", &p.opacity, 0.005f, 0.0f, 1.0f, "%.2f");
+    drag("Fade in", &p.fadeIn, 0.005f, 0.0f, 1.0f, "%.2f", "The part of their life in which they appear");
+    drag("Ragged", &p.detail, 0.005f, 0.0f, 1.0f, "%.2f", "0: smooth and round. Without a texture");
+    ui::propertyLabel("Shines");
+    checkbox("##additive", &p.additive);
+    ImGui::SetItemTooltip("Adds its light to what is behind it, like fire. Otherwise it covers it, like smoke");
+    ui::propertyLabel("Lit");
+    checkbox("##lit", &p.lit);
+    ImGui::SetItemTooltip("By the lights of the scene. Otherwise it always has its own color");
+    Surface chosen;  // the texture chooser is made for materials
+    chosen.colorMap = {p.texture, p.textureId};
+    drawTextureSlot(chosen, TextureSlot::Color, "Texture");
+    p.texture = chosen.colorMap.path, p.textureId = chosen.colorMap.id;
+}
+
+// ---- User interface of the game ----
+
+void Editor::drawAddUiMenu() {
+    using Kind = UiElement::Kind;
+    const auto item = [&](const char* name, Kind kind, const char* tip) {
+        if (ImGui::MenuItem(name)) addUi(kind);
+        ImGui::SetItemTooltip("%s", tip);
+    };
+    item("Panel", Kind::Panel, "Holds others, one below the other, beside each other or anywhere");
+    item("Text", Kind::Text, "Such as a score or a title");
+    item("Button", Kind::Button, "Can be clicked: on_click() in a script");
+    item("Picture", Kind::Picture, "An image file");
+    item("Slider", Kind::Slider, "Such as the volume: on_change() in a script");
+    item("Toggle", Kind::Toggle, "On or off");
+    item("Bar", Kind::Bar, "Such as health or progress; scripts set its value");
+}
+
+// Into the selected panel, or beside the selected element.
+void Editor::addUi(UiElement::Kind kind) {
+    entt::entity parent = scene_.selected;
+    if (parent != entt::null && !scene_.has<UiElement>(parent)) parent = entt::null;
+    if (parent != entt::null && scene_.find<UiElement>(parent)->kind != UiElement::Kind::Panel) parent = scene_.parent(parent);
+    if (parent != entt::null && !scene_.has<UiElement>(parent)) parent = entt::null;
+    scene_.addUi(kind, parent);
+    showGameUi_ = true;
+}
+
+void Editor::drawUi(entt::entity e) {
+    using Kind   = UiElement::Kind;
+    UiElement& u = *scene_.find<UiElement>(e);
+    Kind       kind = u.kind;
+    combo("Kind", kind, "Panel\0Text\0Picture\0Button\0Slider\0Toggle\0Bar\0", "What it is");
+    if (kind != u.kind) u.setKind(kind);
+    ui::propertyLabel("Visible");
+    checkbox("##visible", &u.visible);
+    ImGui::SetItemTooltip("With everything in it. Scripts show a menu with entity.ui.visible = True");
+    ui::propertyLabel("Enabled");
+    checkbox("##enabled", &u.enabled);
+
+    const char* const texts = "Text";
+    ui::propertyLabel(texts);
+    ImGui::InputTextMultiline("##text", &u.text, ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight() * 2.0f + ImGui::GetStyle().FramePadding.y * 2.0f));
+    if (!u.text.empty()) {
+        drag("Font size", &u.fontSize, 0.5f, 1.0f, 1000.0f, "%.0f");
+        combo("Align", u.align, "Left\0Centre\0Right\0", "Of the text");
+    }
+    if (!u.text.empty() || GameUi::reacts(u)) color("Text color", u.textColor);
+    if (u.kind == Kind::Picture) {
+        Surface chosen;  // the texture chooser is made for materials
+        chosen.colorMap = {u.image, u.imageId};
+        drawTextureSlot(chosen, TextureSlot::Color, "Picture");
+        u.image = chosen.colorMap.path, u.imageId = chosen.colorMap.id;
+    }
+    if (u.kind == Kind::Slider || u.kind == Kind::Bar) {
+        drag("Value", &u.value, (u.max - u.min) * 0.005f, u.min, u.max, "%.3g");
+        ui::propertyLabel("Range");
+        ImGui::DragFloatRange2("##range", &u.min, &u.max, 0.1f, 0.0f, 0.0f, "%.3g", "%.3g");
+        if (u.kind == Kind::Slider) drag("Steps", &u.step, 0.01f, 0.0f, 1e6f, u.step > 0.0f ? "%.3g" : "None", "The value is always a multiple of it");
+    }
+    if (u.kind == Kind::Toggle) {
+        bool on = u.value > 0.5f;
+        ui::propertyLabel("On");
+        checkbox("##on", &on);
+        u.value = on ? 1.0f : 0.0f;
+    }
+
+    // Nine places, as they are on the screen.
+    ui::propertyLabel("Place");
+    const float  gap = ui::px(3), side = ui::px(22);
+    const ImVec2 from = ImGui::GetCursorPos();
+    for (int i = 0; i < 9; ++i) {
+        const glm::vec2 anchor(static_cast<float>(i % 3) * 0.5f, static_cast<float>(i / 3) * 0.5f);
+        ImGui::PushID(i);
+        ImGui::SetCursorPos(ImVec2(from.x + static_cast<float>(i % 3) * (side + gap), from.y + static_cast<float>(i / 3) * (side + gap)));
+        const bool chosen = glm::distance(u.anchor, anchor) < 0.01f;
+        if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ui::color::kAccent);
+        if (ImGui::Button("##anchor", ImVec2(side, side))) u.anchor = anchor, u.offset = glm::vec2(0.0f);
+        if (chosen) ImGui::PopStyleColor();
+        ImGui::SetItemTooltip("Which edge, corner or middle of the parent or of the screen it keeps to");
+        ImGui::PopID();
+    }
+    dragVec2("Offset", u.offset, 1.0f, -100000.0f, 100000.0f, "%.0f", "To the right and down from there. The screen is 1080 units high whatever its size. It can also be dragged with the mouse");
+    dragVec2("Size", u.size, 1.0f, 0.0f, 100000.0f, "%.0f", "Width and height in units. 0: as large as its contents");
+    dragVec2("Stretch", u.stretch, 0.005f, 0.0f, 100.0f, "%.2f", "Added to the size: this part of the parent's width and height. 1: fills it. Along a column or row: its share of the room that is left");
+    int order = u.order;
+    ui::propertyLabel("Order");
+    if (ImGui::DragInt("##order", &order, 0.1f, -10000, 10000)) u.order = order;
+    ImGui::SetItemTooltip("Higher ones are in front, or come later in a column or row");
+    if (u.kind == Kind::Panel || scene_.hasChildren(e)) {
+        combo("Contents", u.layout, "Anywhere\0In a column\0In a row\0", "How those within it are placed");
+        if (u.layout != UiElement::Layout::Free) drag("Gap", &u.gap, 0.5f, -10000.0f, 10000.0f, "%.0f", "Between them");
+    }
+    drag("Padding", &u.padding, 0.5f, 0.0f, 10000.0f, "%.0f", "Free room around the contents or the text");
+    color(u.kind == Kind::Picture ? "Tint" : "Color", u.color);
+    if (u.kind == Kind::Slider || u.kind == Kind::Bar || u.kind == Kind::Toggle) color("Filled", u.fillColor);
+    drag("Opacity", &u.opacity, 0.005f, 0.0f, 1.0f, "%.2f", "Of the background or the picture");
+    drag("Corners", &u.radius, 0.2f, 0.0f, 10000.0f, "%.0f", "How round they are");
+}
+
+void Editor::updateGameUi() {
+    const float dots = std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1e-3f);
+    uiQuads_.clear();
+    if (viewportSize_.x < 1.0f || viewportSize_.y < 1.0f || (!playing() && !showGameUi_)) return;
+    if (playing()) runtime_->setScreen(viewportSize_ * dots);
+    else gameUi_.layout(scene_, viewportSize_ * dots);
+    uiQuads_ = (playing() ? runtime_->layoutUi() : gameUi_).draw(scene_, viewportPos_ * dots);
+}
+
+Renderer::Overlay Editor::gameUi() const {
+    const glm::vec2 dots = glm::vec2(ImGui::GetIO().DisplayFramebufferScale.x);
+    const glm::vec2 from = glm::max(viewportPos_ * dots, glm::vec2(0.0f)), size = glm::max(viewportSize_ * dots, glm::vec2(0.0f));
+    return {uiQuads_, {{static_cast<int32_t>(from.x), static_cast<int32_t>(from.y)}, {static_cast<uint32_t>(size.x), static_cast<uint32_t>(size.y)}}};
+}
+
+bool Editor::editGameUi() {
+    if (playing()) return runtime_->ui().interactive();
+    if (!showGameUi_) return false;
+    const ImGuiIO&  io    = ImGui::GetIO();
+    const float     unit  = gameUi_.scale() / std::max(io.DisplayFramebufferScale.x, 1e-3f);  // in the coordinates of the mouse
+    const glm::vec2 mouse = (glm::vec2(io.MousePos.x, io.MousePos.y) - viewportPos_) / unit;
+    if (uiDragged_) {
+        const entt::entity e = scene_.findById(uiDragged_);
+        UiElement*         u = e == entt::null ? nullptr : scene_.find<UiElement>(e);
+        if (!u || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            uiDragged_ = 0;
+            return true;
+        }
+        uiMoved_ += glm::vec2(io.MouseDelta.x, io.MouseDelta.y) / unit;
+        if (glm::length(uiMoved_) * unit < ui::px(3) && (uiResized_ ? u->size : u->offset) == uiStart_) return true;  // only a click
+        glm::vec2 to = uiStart_ + uiMoved_;
+        to = snapEnabled_ || io.KeyCtrl ? glm::round(to / 10.0f) * 10.0f : glm::round(to);
+        if (uiResized_) u->size = glm::max(to, glm::vec2(8.0f));
+        else u->offset = to;
+        return true;
+    }
+    if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGuizmo::IsUsing()) return false;
+    const auto begin = [&](const GameUi::Item& i, bool resize) {
+        const UiElement& u = *scene_.find<UiElement>(i.entity);
+        scene_.selected    = i.entity;
+        uiDragged_         = i.id;
+        uiResized_         = resize;
+        uiStart_           = resize ? i.size : u.offset;
+        uiMoved_           = glm::vec2(0.0f);
+        return true;
+    };
+    const auto within = [&](const GameUi::Item& i) { return mouse.x >= i.position.x && mouse.y >= i.position.y && mouse.x < i.position.x + i.size.x && mouse.y < i.position.y + i.size.y; };
+    if (const GameUi::Item* s = scene_.selected == entt::null ? nullptr : gameUi_.find(scene_.selectedId())) {
+        if (glm::distance(mouse, s->position + s->size) * unit < ui::px(8)) return begin(*s, true);
+    }
+    // Here texts count as well, unlike in the game.
+    const auto& items = gameUi_.items();
+    for (size_t n = items.size(); n-- > 0;) {
+        const UiElement* u = scene_.find<UiElement>(items[n].entity);
+        if (u && within(items[n]) && (u->kind != UiElement::Kind::Panel || u->opacity > 0.01f)) return begin(items[n], false);
+    }
+    return false;
+}
+
+void Editor::drawUiFrame() {
+    if (playing() || !showGameUi_ || scene_.selected == entt::null) return;
+    const GameUi::Item* i = gameUi_.find(scene_.selectedId());
+    if (!i) return;
+    const float     unit = gameUi_.scale() / std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1e-3f);
+    const glm::vec2 a = viewportPos_ + i->position * unit, b = a + i->size * unit;
+    ImDrawList*     dl = ImGui::GetBackgroundDrawList();
+    dl->AddRect(ImVec2(a.x, a.y), ImVec2(b.x, b.y), ui::color::kAccent, 0.0f, 0, ui::px(1.5f));
+    dl->AddCircleFilled(ImVec2(b.x, b.y), ui::px(5), ui::color::kAccent);
+}
+
+void Editor::drawWalkable() {
+    // Not in each frame; the ground of a large scene takes some milliseconds.
+    if (const double now = ImGui::GetTime(); now >= groundTime_) {
+        groundTime_ = now + 0.5;
+        if (!playing()) ground_.update(scene_);
+        const NavMesh& mesh = playing() ? runtime_->navigators().ground(scene_) : ground_;
+        groundTriangles_    = mesh.triangles(camera_.position(), 60.0f);
+        if (groundTriangles_.size() > 3 * 20000) groundTriangles_.resize(3 * 20000);
+    }
+    ImDrawList*           dl    = ImGui::GetBackgroundDrawList();
+    const ImDrawListFlags flags = dl->Flags;
+    dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;  // no seams
+    const ImVec2    size   = ImGui::GetIO().DisplaySize;
+    const glm::mat4 toClip = camera_.projection(size.x / std::max(size.y, 1.0f)) * camera_.view();
+    const float     front  = std::max(camera_.nearPlane, 0.1f);
+    for (size_t i = 0; i + 2 < groundTriangles_.size(); i += 3) {
+        glm::vec4 corner[3];
+        for (size_t k = 0; k < 3; ++k) corner[k] = toClip * glm::vec4(groundTriangles_[i + k], 1.0f);
+        // Without the part that is behind the camera, up to four corners are left.
+        ImVec2 p[4];
+        int    n = 0;
+        ImVec2 low(FLT_MAX, FLT_MAX), high(-FLT_MAX, -FLT_MAX);
+        auto   add = [&](const glm::vec4& c) {
+            p[n]   = ImVec2((c.x / c.w * 0.5f + 0.5f) * size.x, (0.5f - c.y / c.w * 0.5f) * size.y);
+            low    = ImVec2(std::min(low.x, p[n].x), std::min(low.y, p[n].y));
+            high   = ImVec2(std::max(high.x, p[n].x), std::max(high.y, p[n].y));
+            ++n;
+        };
+        for (int k = 0; k < 3; ++k) {
+            const glm::vec4 &a = corner[k], &b = corner[(k + 1) % 3];
+            if (a.w >= front) add(a);
+            if ((a.w >= front) != (b.w >= front)) add(glm::mix(a, b, (front - a.w) / (b.w - a.w)));
+        }
+        if (n < 3 || low.x > viewportPos_.x + viewportSize_.x || low.y > viewportPos_.y + viewportSize_.y || high.x < viewportPos_.x || high.y < viewportPos_.y) continue;
+        dl->AddConvexPolyFilled(p, n, IM_COL32(60, 170, 230, 70));
+    }
+    dl->Flags = flags;
+    if (!playing()) return;
+    for (const entt::entity e : scene_.registry().view<const Navigator>()) {
+        glm::vec3 from = scene_.world(e).position;
+        for (const glm::vec3& to : runtime_->navigators().way(scene_.id(e))) {
+            glm::vec2 p, q;
+            if (projectToScreen(from, p) && projectToScreen(to, q)) dl->AddLine(ImVec2(p.x, p.y), ImVec2(q.x, q.y), ui::color::kAccent, ui::px(2));
+            from = to;
+        }
+    }
+}
+
+void Editor::chooseLayer(std::string& layer) {
+    const CollisionLayers& layers = scene_.environment.collision;
+    const bool known = std::find(layers.names.begin(), layers.names.end(), layer) != layers.names.end();
+    ui::propertyLabel("Layer");
+    if (ImGui::BeginCombo("##layer", known ? layer.c_str() : (layer + " (missing)").c_str())) {
+        for (const std::string& name : layers.names) if (ImGui::Selectable(name.c_str(), name == layer)) layer = name;
+        ImGui::Separator();
+        if (ImGui::Selectable("Edit layers...")) showLayers_ = true;
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("Decides what it collides with, see View > Collision Layers");
+}
+
+// Also useful to try out something in the middle of a level again and again.
+void Editor::drawSavedGames() {
+    if (!showSaves_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(60), viewportPos_.y + ui::px(90)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(460), ui::px(300)), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Saved Games", &showSaves_, ImGuiWindowFlags_NoDocking)) return ImGui::End();
+    const SavedGames files(savesFolder());
+    if (ImGui::IsWindowAppearing() || ImGui::GetTime() > savesRead_ + 1.0) {  // scripts and agents save some, too
+        saves_     = files.list();
+        savesRead_ = ImGui::GetTime();
+    }
+    const float gap = ui::px(6), wide = ui::px(90);
+    ImGui::BeginDisabled(!playing());
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - wide - gap);
+    const bool        enter   = ImGui::InputTextWithHint("##name", playing() ? "Name, such as Before the bridge" : "Play the game to save it", &saveName_, ImGuiInputTextFlags_EnterReturnsTrue);
+    const std::string problem = SavedGames::nameProblem(saveName_);
+    ImGui::SameLine(0.0f, gap);
+    ImGui::BeginDisabled(!problem.empty());
+    const bool save = ImGui::Button(files.exists(saveName_) ? "Replace" : "Save", ImVec2(wide, 0));
+    ImGui::EndDisabled();
+    if (!saveName_.empty() && !problem.empty()) ImGui::SetItemTooltip("%s", problem.c_str());
+    ImGui::EndDisabled();
+    if ((save || enter) && playing() && problem.empty()) {
+        std::string message;
+        if (!runtime_->saveGame(saveName_, message)) notify("The game could not be saved: " + message, true);
+        else if (!message.empty()) notify(message, true);
+        else notify("Saved the game as " + saveName_);
+        savesRead_ = 0.0;
+    }
+    ImGui::Dummy(ImVec2(0, ui::px(2)));
+    std::string load, remove;
+    if (saves_.empty()) ImGui::TextDisabled("There are none yet.");
+    else if (ImGui::BeginTable("##saves", 4, ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthStretch);
+        for (const oryn::SavedGame& s : saves_) {
+            ImGui::PushID(s.name.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            if (ImGui::Selectable(s.name.c_str(), s.name == saveName_, ImGuiSelectableFlags_AllowOverlap)) saveName_ = s.name;
+            ImGui::TableNextColumn();
+            const auto        when = static_cast<std::time_t>(s.date);
+            std::tm           local{};
+            char              date[32] = "";
+#ifdef _WIN32
+            localtime_s(&local, &when);
+#else
+            localtime_r(&when, &local);
+#endif
+            std::strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &local);
+            ImGui::TextDisabled("%s  %d:%02d  %s", s.scene.c_str(), static_cast<int>(s.time) / 60, static_cast<int>(s.time) % 60, date);
+            ImGui::TableNextColumn();
+            if (ImGui::Button("Load")) load = s.name;
+            ImGui::SetItemTooltip(playing() ? "Go on from there" : "Play the game from there");
+            ImGui::TableNextColumn();
+            const float size = ImGui::GetFrameHeight();
+            if (ui::iconButton("##remove", ui::Icon::Trash, nullptr, ImVec2(size, size), false, ui::color::kTextDim)) remove = s.name;
+            ImGui::SetItemTooltip("Delete");
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+    if (!remove.empty()) {
+        files.remove(remove);
+        savesRead_ = 0.0;
+    }
+    if (!load.empty()) {
+        const bool started = !playing();
+        startPlaying();
+        std::string message;
+        if (!runtime_->loadGame(load, message)) {
+            if (started) stopPlaying();
+            notify(message, true);
+        } else if (!message.empty()) notify(message, true);
+    }
+}
+
+void Editor::drawLayers() {
+    if (!showLayers_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(40), viewportPos_.y + ui::px(70)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(460), ui::px(380)), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Collision Layers", &showLayers_, ImGuiWindowFlags_NoDocking)) return ImGui::End();
+    CollisionLayers& layers = scene_.environment.collision;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Every object with physics is in one layer. Those without a tick pass through each other.");
+    ImGui::PopTextWrapPos();
+    ImGui::BeginDisabled(playing());
+    const int   count = static_cast<int>(layers.names.size());
+    std::string remove;
+    if (ImGui::BeginTable("##layers", count + 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_HighlightHoveredColumn,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing()))) {
+        ImGui::TableSetupScrollFreeze(1, 1);
+        ImGui::TableSetupColumn("##name");
+        for (const std::string& name : layers.names) ImGui::TableSetupColumn(name.c_str(), ImGuiTableColumnFlags_AngledHeader);
+        ImGui::TableSetupColumn("##remove");
+        ImGui::TableAngledHeadersRow();
+        for (int row = 0; row < count; ++row) {
+            const std::string& a = layers.names[static_cast<size_t>(row)];
+            ImGui::PushID(row);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(a.c_str());
+            for (int column = 0; column < count; ++column) {
+                ImGui::TableNextColumn();
+                if (column > row) continue;  // the same pairs again
+                const std::string& b       = layers.names[static_cast<size_t>(column)];
+                bool               collide = layers.collide(a, b);
+                ImGui::PushID(column);
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                if (ImGui::Checkbox("##collide", &collide)) layers.setCollide(a, b, collide);
+                ImGui::PopStyleVar();
+                ImGui::SetItemTooltip(collide ? "%s and %s collide" : "%s and %s pass through each other", a.c_str(), b.c_str());
+                ImGui::PopID();
+            }
+            ImGui::TableNextColumn();
+            const float size = ImGui::GetFrameHeight();
+            if (row > 0 && ui::iconButton("##remove", ui::Icon::Trash, nullptr, ImVec2(size, size), false, ui::color::kTextDim)) remove = a;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (!remove.empty()) {
+        layers.remove(remove);
+        for (const auto [e, body] : scene_.registry().view<RigidBody>().each()) if (body.layer == remove) body.layer = layers.names.front();
+    }
+    const float gap = ui::px(6);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ui::px(90) - gap);
+    const bool enter  = ImGui::InputTextWithHint("##newLayer", "New layer, such as Debris", &newLayer_, ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool usable = !newLayer_.empty() && layers.names.size() < CollisionLayers::kMax && std::find(layers.names.begin(), layers.names.end(), newLayer_) == layers.names.end();
+    ImGui::SameLine(0.0f, gap);
+    ImGui::BeginDisabled(!usable);
+    if ((ImGui::Button("Add", ImVec2(ui::px(90), 0)) || enter) && usable) {
+        layers.names.push_back(newLayer_);
+        newLayer_.clear();
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::End();
+}

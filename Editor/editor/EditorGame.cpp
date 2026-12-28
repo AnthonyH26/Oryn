@@ -170,6 +170,10 @@ void Editor::drawEvents() {
                     case T::CollisionEnd: text = a + " leaves " + b; break;
                     case T::TriggerEnter: text = b + " enters " + a; break;
                     case T::TriggerExit: text = b + " leaves the area of " + a; break;
+                    case T::JointBreak: text = "The joint between " + a + " and " + (e.other ? b : "the world") + " breaks"; break;
+                    case T::Arrive: text = a + (e.text.empty() ? " has arrived" : " cannot get to its goal") + (e.other ? ": " + b : ""); break;
+                    case T::Click: text = a + " was clicked"; break;
+                    case T::Change: text = a + " is now " + e.text; break;
                     case T::Created: text = a + " was created"; break;
                     case T::Animation: text = a + ": " + e.text; break;
                     case T::SoundStart: text = (e.entity ? a + " plays " : "Plays ") + e.text; break;

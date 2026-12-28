@@ -726,6 +726,15 @@ void testPhysics() {
 void testCharacter();   // character_tests.cpp
 void benchCharacters();
 void testAudio();  // audio_tests.cpp
+void testJoints();  // block_tests.cpp
+void testNavigation();
+void benchNavigation();
+void testParticles();
+void benchParticles();
+void testGameUi();  // ui_tests.cpp
+void benchGameUi();
+void testSaves();  // save_tests.cpp
+void benchSaves();
 void benchAudio();
 void testScripts();  // script_tests.cpp
 void benchScripts();
@@ -749,6 +758,15 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "obj") testObj();
         if (only.empty() || only == "io") testIo();
         if (only.empty() || only == "physics") testPhysics();
+        if (only.empty() || only == "joints") testJoints();
+        if (only.empty() || only == "navigation") testNavigation();
+        if (only == "benchNavigation") benchNavigation();
+        if (only.empty() || only == "particles") testParticles();
+        if (only == "benchParticles") benchParticles();
+        if (only.empty() || only == "gameui") testGameUi();
+        if (only == "benchGameUi") benchGameUi();
+        if (only.empty() || only == "saves") testSaves();
+        if (only == "benchSaves") benchSaves();
         if (only.empty() || only == "character") testCharacter();
         if (only == "benchCharacters") benchCharacters();
         if (only.empty() || only == "game") testGame();

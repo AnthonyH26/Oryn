@@ -145,13 +145,46 @@ FetchContent_Declare(nanobind
     GIT_SUBMODULES ext/robin_map
     SOURCE_SUBDIR  _not_a_dir)
 
+# Recast and Detour - where characters can walk, and the way from one place to another
+FetchContent_Declare(recast
+    GIT_REPOSITORY https://github.com/recastnavigation/recastnavigation.git
+    GIT_TAG        v1.6.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _not_a_dir)
+
 # bc7enc - textures for the GPU, when a game is built
 FetchContent_Declare(bc7enc
     GIT_REPOSITORY https://github.com/richgel999/bc7enc.git
     GIT_TAG        f66c2e489b07138f2673a2fb3d27c1aa1d565c48
     SOURCE_SUBDIR  _not_a_dir)
 
-FetchContent_MakeAvailable(bc7enc vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio python_dev python_embed nanobind)
+FetchContent_MakeAvailable(bc7enc vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio python_dev python_embed nanobind recast)
+
+add_library(recast STATIC
+    ${recast_SOURCE_DIR}/Recast/Source/Recast.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastAlloc.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastArea.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastAssert.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastContour.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastFilter.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastLayers.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastMesh.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastMeshDetail.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastRasterization.cpp
+    ${recast_SOURCE_DIR}/Recast/Source/RecastRegion.cpp
+    ${recast_SOURCE_DIR}/Detour/Source/DetourAlloc.cpp
+    ${recast_SOURCE_DIR}/Detour/Source/DetourAssert.cpp
+    ${recast_SOURCE_DIR}/Detour/Source/DetourCommon.cpp
+    ${recast_SOURCE_DIR}/Detour/Source/DetourNavMesh.cpp
+    ${recast_SOURCE_DIR}/Detour/Source/DetourNavMeshBuilder.cpp
+    ${recast_SOURCE_DIR}/Detour/Source/DetourNavMeshQuery.cpp
+    ${recast_SOURCE_DIR}/Detour/Source/DetourNode.cpp
+    ${recast_SOURCE_DIR}/DetourCrowd/Source/DetourObstacleAvoidance.cpp)
+target_include_directories(recast SYSTEM PUBLIC ${recast_SOURCE_DIR}/Recast/Include ${recast_SOURCE_DIR}/Detour/Include ${recast_SOURCE_DIR}/DetourCrowd/Include)
+target_compile_definitions(recast PUBLIC DT_POLYREF64)
+if(MSVC)
+    target_compile_options(recast PRIVATE /w)
+endif()
 
 add_library(nanobind STATIC ${nanobind_SOURCE_DIR}/src/nb_combined.cpp)
 target_include_directories(nanobind SYSTEM PUBLIC ${nanobind_SOURCE_DIR}/include ${python_dev_SOURCE_DIR}/tools/include PRIVATE ${nanobind_SOURCE_DIR}/ext/robin_map/include)
@@ -246,14 +279,14 @@ set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers, which become part of the program
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
-set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp)
+set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp ui.vert ui.frag particles.comp particles.vert particles.frag)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})
     set(out ${SHADER_OUT_DIR}/${shader}.inc)
     add_custom_command(
         OUTPUT  ${out}
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.3 -O -mfmt=num -o ${out} ${SHADER_SRC_DIR}/${shader}
-        DEPENDS ${SHADER_SRC_DIR}/${shader} ${SHADER_SRC_DIR}/frame.glsl ${SHADER_SRC_DIR}/vertex.glsl
+        DEPENDS ${SHADER_SRC_DIR}/${shader} ${SHADER_SRC_DIR}/frame.glsl ${SHADER_SRC_DIR}/vertex.glsl ${SHADER_SRC_DIR}/particles.glsl
         COMMENT "Compiling shader ${shader}")
     list(APPEND SPIRV_FILES ${out})
 endforeach()
@@ -278,6 +311,7 @@ add_library(runtime STATIC
     Runtime/audio/AudioOutput.cpp
     Runtime/audio/GameAudio.cpp
     Runtime/runtime/Runtime.cpp
+    Runtime/runtime/SavedGames.cpp
     Runtime/project/Project.cpp
     Runtime/render/MeshLibrary.cpp
     Runtime/render/TextureLibrary.cpp
@@ -289,9 +323,23 @@ add_library(runtime STATIC
     Runtime/scene/Camera.cpp
     Runtime/scene/CameraDirector.cpp
     Runtime/physics/Character.cpp
-    Runtime/physics/PhysicsWorld.cpp)
+    Runtime/physics/PhysicsWorld.cpp
+    Runtime/navigation/NavMesh.cpp
+    Runtime/navigation/Navigators.cpp
+    Runtime/particles/Particles.cpp
+    Runtime/ui/Font.cpp
+    Runtime/ui/GameUi.cpp)
 engine_settings(runtime)
-target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt miniaudio)
+target_include_directories(runtime SYSTEM PRIVATE ${stb_SOURCE_DIR})
+# The font of games' user interfaces, which comes with Dear ImGui, as a list of numbers.
+if(NOT EXISTS ${CMAKE_BINARY_DIR}/generated/fonts/Roboto-Medium.inc)
+    file(READ ${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf FONT HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," FONT "${FONT}")
+    string(REGEX REPLACE "(0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..,)" "\\1\n" FONT "${FONT}")
+    file(WRITE ${CMAKE_BINARY_DIR}/generated/fonts/Roboto-Medium.inc "${FONT}")
+endif()
+target_include_directories(runtime PRIVATE ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt miniaudio recast)
 
 add_library(graphics STATIC
     Runtime/core/Window.cpp
@@ -351,8 +399,8 @@ foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
     endif()
 endforeach()
 set(LICENCES "This program contains the following libraries.\n")
-foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu miniaudio nanobind)
-    file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/copying.txt)
+foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu miniaudio nanobind recast)
+    file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/License.txt ${${library}_SOURCE_DIR}/copying.txt)
     if(licence)
         list(GET licence 0 licence)
         file(READ "${licence}" text)
@@ -361,6 +409,7 @@ foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco 
         message(WARNING "No licence found for ${library}")
     endif()
 endforeach()
+string(APPEND LICENCES "\n\n======== Roboto ========\n\nThe font of games' user interfaces. Copyright Google, licensed under the Apache License, Version 2.0; its text is above, with draco.\n")
 file(READ ${nanobind_SOURCE_DIR}/ext/robin_map/LICENSE text)
 string(APPEND LICENCES "\n\n======== robin-map ========\n\n${text}")
 file(STRINGS ${Vulkan_INCLUDE_DIR}/Volk/volk.h text REGEX "Copyright")
@@ -401,6 +450,7 @@ add_executable(VulkanEngine
     Editor/editor/EditorHost.cpp
     Editor/editor/EditorAssets.cpp
     Editor/editor/EditorSound.cpp
+    Editor/editor/EditorBlocks.cpp
     Editor/editor/EditorScripts.cpp
     Editor/editor/EditorProject.cpp
     Editor/editor/ThumbnailAtlas.cpp
@@ -447,6 +497,7 @@ add_executable(engine_tests
     tests/audio_tests.cpp
     tests/script_tests.cpp
     tests/project_tests.cpp
+    tests/block_tests.cpp tests/ui_tests.cpp tests/save_tests.cpp
     Editor/core/FileTypes.cpp)
 target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # bc7decomp
 target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
@@ -459,6 +510,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite jobs memory history ecs hierarchy cameras obj io physics character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite jobs memory history ecs hierarchy cameras obj io physics joints navigation gameui particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

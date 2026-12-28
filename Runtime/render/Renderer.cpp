@@ -13,6 +13,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -37,6 +38,21 @@ constexpr uint32_t cullComp[] = {
 };
 constexpr uint32_t lightsComp[] = {
 #include "shaders/lights.comp.inc"
+};
+constexpr uint32_t uiVert[] = {
+#include "shaders/ui.vert.inc"
+};
+constexpr uint32_t uiFrag[] = {
+#include "shaders/ui.frag.inc"
+};
+constexpr uint32_t particlesComp[] = {
+#include "shaders/particles.comp.inc"
+};
+constexpr uint32_t particlesVert[] = {
+#include "shaders/particles.vert.inc"
+};
+constexpr uint32_t particlesFrag[] = {
+#include "shaders/particles.frag.inc"
 };
 }  // namespace shaders
 
@@ -276,16 +292,17 @@ Renderer::~Renderer() {
         vkDestroyFence(d, f.inFlight, nullptr);
         vkDestroySemaphore(d, f.imageAvailable, nullptr);
         vkDestroyQueryPool(d, f.timestamps, nullptr);
-        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
+        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
     }
     ctx_.destroy(captureBuffer_);
+    ctx_.destroy(particleBuffer_);
     vkDestroyCommandPool(d, commandPool_, nullptr);
     vkDestroySampler(d, shadowSampler_, nullptr);
     for (VkImageView view : lightShadowLayers_) vkDestroyImageView(d, view, nullptr);
     ctx_.destroy(shadowMap_);
     ctx_.destroy(lightShadows_);
     for (VkPipeline p : {solidPipeline_, cutoutPipeline_, blendPipeline_, wirePipeline_, linePipeline_, shadowPipeline_, shadowCutoutPipeline_, cullPipeline_,
-                         lightsPipeline_}) vkDestroyPipeline(d, p, nullptr);
+                         lightsPipeline_, overlayPipeline_, moveParticlesPipeline_, particlesPipeline_}) vkDestroyPipeline(d, p, nullptr);
     vkDestroyPipelineLayout(d, pipelineLayout_, nullptr);
     vkDestroyDescriptorPool(d, descriptorPool_, nullptr);
     vkDestroyDescriptorSetLayout(d, setLayout_, nullptr);
@@ -341,17 +358,22 @@ void Renderer::createDescriptors() {
     constexpr VkShaderStageFlags kCompute = VK_SHADER_STAGE_COMPUTE_BIT;
     const VkDescriptorSetLayoutBinding bindings[] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kAll, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kAll, nullptr},                                      // instances
         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},    // visible ones
-        {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // lights
-        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // lights of each cell
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kAll, nullptr},                                      // lights
+        {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kAll, nullptr},                                      // lights of each cell
         {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                  // draw commands
         {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                  // views
         {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},               // poses
         {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},              // vertices that follow them
         {11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},              // morph targets
+        {12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},              // user interface of the game
+        {13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},   // emitters of particles
+        {14, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                 // new particles
+        {15, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                 // groups of particles
+        {16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},   // all particles
     };
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = static_cast<uint32_t>(std::size(bindings));
@@ -360,7 +382,7 @@ void Renderer::createDescriptors() {
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 9 * kFramesInFlight}};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
     pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
@@ -401,8 +423,15 @@ void Renderer::createPipelines() {
     shadowCutoutPipeline_ = createPipeline({.shadowMap = true}, shadow, shadowCutout);
     cullPipeline_         = createComputePipeline(shaders::cullComp);
     lightsPipeline_       = createComputePipeline(shaders::lightsComp);
+    VkShaderModule uiVert = loadShader(shaders::uiVert);
+    VkShaderModule uiFrag = loadShader(shaders::uiFrag);
+    overlayPipeline_      = createPipeline({.blend = true, .overlay = true}, uiVert, uiFrag);
+    moveParticlesPipeline_     = createComputePipeline(shaders::particlesComp);
+    VkShaderModule particleVert = loadShader(shaders::particlesVert);
+    VkShaderModule particleFrag = loadShader(shaders::particlesFrag);
+    particlesPipeline_          = createPipeline({.blend = true, .particles = true}, particleVert, particleFrag);
 
-    for (VkShaderModule m : {vert, frag, shadow, shadowCutout}) vkDestroyShaderModule(ctx_.device, m, nullptr);
+    for (VkShaderModule m : {vert, frag, shadow, shadowCutout, uiVert, uiFrag, particleVert, particleFrag}) vkDestroyShaderModule(ctx_.device, m, nullptr);
 }
 
 VkPipeline Renderer::createComputePipeline(std::span<const uint32_t> shader) {
@@ -432,7 +461,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     const VkBool32                 cutout = desc.cutout;
     const VkSpecializationMapEntry entry{0, 0, sizeof(cutout)};
     const VkSpecializationInfo     constants{1, &entry, sizeof(cutout), &cutout};
-    if (!desc.shadowMap) stages[1].pSpecializationInfo = &constants;
+    if (!desc.shadowMap && !desc.overlay && !desc.particles) stages[1].pSpecializationInfo = &constants;
 
     VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription attributes[] = {
@@ -448,6 +477,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     const VkVertexInputAttributeDescription shadowAttributes[] = {attributes[0], attributes[2], attributes[4]};
     vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(desc.shadowMap ? std::size(shadowAttributes) : std::size(attributes));
     vertexInput.pVertexAttributeDescriptions    = desc.shadowMap ? shadowAttributes : attributes;
+    if (desc.overlay || desc.particles) vertexInput.vertexBindingDescriptionCount = vertexInput.vertexAttributeDescriptionCount = 0;
 
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     inputAssembly.topology = desc.topology;
@@ -477,7 +507,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     multisample.rasterizationSamples = desc.shadowMap ? VK_SAMPLE_COUNT_1_BIT : swapchain_.samples;
 
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    depth.depthTestEnable  = VK_TRUE;
+    depth.depthTestEnable  = desc.overlay ? VK_FALSE : VK_TRUE;
     depth.depthWriteEnable = desc.blend ? VK_FALSE : VK_TRUE;
     depth.depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL;
 
@@ -486,7 +516,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
                                      VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     if (desc.blend) {
         blendAttachment.blendEnable         = VK_TRUE;
-        blendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        blendAttachment.srcColorBlendFactor = desc.particles ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
         blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blendAttachment.colorBlendOp        = VK_BLEND_OP_ADD;
         blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -583,6 +613,7 @@ void Renderer::createFrames() {
         }
         vkUpdateDescriptorSets(ctx_.device, 3, writes, 0, nullptr);
         reserve(f, f.cells, 6, VkDeviceSize(kGridX) * kGridY * kGridZ * kCellSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+        reserve(f, f.quads, 12, 256 * sizeof(UiQuad), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     }
 }
 
@@ -696,7 +727,7 @@ void Renderer::finishCaptures(Frame& frame) {
     ctx_.destroy(captureBuffer_);
 }
 
-void Renderer::drawFrame(const Scene& scene, const Camera& camera, ImDrawData* ui) {
+void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
     Frame& frame = frames_[frameIndex_];
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
 
@@ -718,7 +749,7 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, ImDrawData* u
     VK_CHECK(vkResetFences(ctx_.device, 1, &frame.inFlight));
     VK_CHECK(vkResetCommandBuffer(frame.cmd, 0));
     const auto start = std::chrono::steady_clock::now();
-    recordCommands(frame, imageIndex, scene, camera, ui);
+    recordCommands(frame, imageIndex, scene, camera, particles, overlay, ui);
     frame.stats.cpuMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
     const bool capturing = captureBuffer_.buffer != VK_NULL_HANDLE;
 
@@ -1274,7 +1305,83 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
     addAll(false);
 }
 
-void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui) {
+// Copies the user interface of the game to the GPU, without what has no texture yet.
+uint32_t Renderer::prepareOverlay(Frame& frame, const Overlay& overlay) {
+    if (overlay.quads.empty()) return 0;
+    reserve(frame, frame.quads, 12, overlay.quads.size_bytes(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    auto*    out   = reinterpret_cast<UiQuad*>(frame.quads.mapped);
+    uint32_t count = 0;
+    for (const UiQuad& q : overlay.quads) {
+        UiQuad copy = q;
+        if (q.params.y != UiQuad::Box) {
+            const uint32_t slot = gpuScene_.textureSlot(static_cast<int>(q.params.z));
+            if (q.params.y == UiQuad::Character && slot == GpuScene::kWhite) continue;
+            copy.params.z = static_cast<float>(slot);
+        }
+        out[count++] = copy;
+    }
+    return count;
+}
+
+// Copies what has happened to the emitters to the GPU, and finds out which of them are in the picture.
+void Renderer::prepareParticles(Frame& frame, Particles& particles, const Camera& camera, Prepared& p) {
+    Particles::Frame now = particles.take();
+    frame.stats.particles = now.alive;
+    if (now.emitters.empty()) return;
+    for (Particles::Emitter& e : now.emitters) e.extra.z = gpuScene_.textureSlot(static_cast<int>(e.extra.z));
+    if (now.births.empty()) now.births.emplace_back();
+    auto fill = [&](GpuBuffer& buffer, uint32_t binding, const auto& data) {
+        reserve(frame, buffer, binding, data.size() * sizeof(data[0]), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+        std::memcpy(buffer.mapped, data.data(), data.size() * sizeof(data[0]));
+    };
+    fill(frame.emitters, 13, now.emitters);
+    fill(frame.births, 14, now.births);
+    fill(frame.groups, 15, now.groups);
+
+    // The particles themselves stay on the GPU, also when they need more room.
+    constexpr VkDeviceSize kSize = 32;
+    if (const VkDeviceSize size = std::max<VkDeviceSize>(std::bit_ceil(now.places), 4096) * kSize; particleBuffer_.size < size) {
+        const GpuBuffer old = particleBuffer_;
+        particleBuffer_     = ctx_.createBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu);
+        if (old.buffer) {
+            memoryBarrier(frame.cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            const VkBufferCopy all{0, 0, old.size};
+            vkCmdCopyBuffer(frame.cmd, old.buffer, particleBuffer_.buffer, 1, &all);
+            frame.garbage.buffers.push_back(old);
+        }
+    }
+    if (frame.particles != particleBuffer_.buffer) bind(frame, frame.particles = particleBuffer_.buffer, 16);
+    p.particleGroups = now.moves ? static_cast<uint32_t>(now.groups.size()) : 0;
+
+    const VkExtent2D ext = swapchain_.extent;
+    const Frustum    view(glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * camera.projection(float(ext.width) / float(ext.height)) * camera.view());
+    const glm::vec3  eye = camera.position();
+    for (const Particles::Draw& d : now.draws) {
+        if (view.contains(d.center, d.radius)) p.particles.push_back({d.emitter, 0, now.emitters[d.emitter].ring.w, glm::distance(d.position, eye)});
+    }
+    std::stable_sort(p.particles.begin(), p.particles.end(), [](const Direct& a, const Direct& b) { return a.distance > b.distance; });
+    frame.stats.drawCalls += static_cast<uint32_t>(p.particles.size());
+}
+
+// Transparent objects and particles, from back to front.
+void Renderer::drawTransparent(VkCommandBuffer cmd, const Prepared& p) {
+    std::vector<Direct> some;
+    auto                next = p.blended.begin();
+    for (const Direct& e : p.particles) {
+        some.clear();
+        while (next != p.blended.end() && next->distance >= e.distance) some.push_back(*next++);
+        const bool first = &e == p.particles.data() || !some.empty();
+        drawDirect(cmd, blendPipeline_, some);
+        if (first) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particlesPipeline_);
+        const PushData push{static_cast<int32_t>(e.drawable), 0, 0, 0, 0};
+        vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+        vkCmdDraw(cmd, e.instance * 6, 1, 0, 0);
+    }
+    some.assign(next, p.blended.end());
+    drawDirect(cmd, blendPipeline_, some);
+}
+
+void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
     VkCommandBuffer    cmd  = frame.cmd;
     const VkExtent2D   ext  = swapchain_.extent;
     const bool         msaa = swapchain_.samples != VK_SAMPLE_COUNT_1_BIT;
@@ -1288,8 +1395,10 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
 
     // A picture for an agent or a file should be complete.
     gpuScene_.update(cmd, frame.garbage, !captures_.empty());
-    const Prepared p   = prepare(frame, scene, camera);
+    Prepared p         = prepare(frame, scene, camera);
     frame.commandCount = p.commandCount;
+    const uint32_t quads = prepareOverlay(frame, overlay);
+    prepareParticles(frame, particles, camera, p);
 
     // ---- The GPU finds out what is visible and which lights matter where ----
     timestamp(0);
@@ -1311,6 +1420,13 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightsPipeline_);
     vkCmdDispatch(cmd, 1, 1, kGridZ);
+    if (p.particleGroups) {
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,  // of the last frame, too
+                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, moveParticlesPipeline_);
+        vkCmdDispatch(cmd, p.particleGroups, 1, 1);
+    }
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -1399,8 +1515,17 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
 
     drawIndirect(cmd, frame, p, 0, 0, solidPipeline_, cutoutPipeline_);
     drawDirect(cmd, linePipeline_, p.grid);
-    drawDirect(cmd, blendPipeline_, p.blended);  // over the grid
+    drawTransparent(cmd, p);  // over the grid
     drawDirect(cmd, wirePipeline_, p.outline);
+
+    if (quads && overlay.area.extent.width && overlay.area.extent.height) {
+        const PushData push{static_cast<int32_t>(ext.width), ext.height, 0, 0, 0};
+        vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayPipeline_);
+        vkCmdSetScissor(cmd, 0, 1, &overlay.area);
+        vkCmdDraw(cmd, 6, quads, 0, 0);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+    }
 
     // Editor UI on top.
     if (ui) ImGui_ImplVulkan_RenderDrawData(ui, cmd);

@@ -52,6 +52,18 @@ std::vector<std::string> Project::scenes() const {
 
 void Project::use() const { InputMap::setDefaults(input ? *input : InputMap::builtIn()); }
 
+std::string savedGamesFolder(const Project& project, const std::string& scene, bool finished) {
+    if (finished) return files::toUtf8(files::toPath(files::userFolder(project.name)) / "saves");
+    // Two projects can have the same name.
+    const std::string file = project ? project.filePath() : scene.empty() ? "" : files::normalized(scene);
+    uint32_t          hash = 2166136261u;
+    for (const unsigned char c : file) hash = (hash ^ static_cast<uint32_t>(std::tolower(c))) * 16777619u;
+    char number[16];
+    std::snprintf(number, sizeof(number), " %08x", hash);
+    const std::string name = file.empty() ? "Untitled" : files::toUtf8(files::toPath(file).stem()) + number;
+    return files::toUtf8(files::toPath(files::userFolder("Oryn Editor")) / "saves" / files::toPath(name));
+}
+
 std::string projectNameProblem(const std::string& name) {
     if (name.empty()) return "the project needs a name";
     if (name.size() > 60) return "the name is too long";

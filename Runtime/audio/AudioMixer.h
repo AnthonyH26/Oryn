@@ -32,7 +32,7 @@ public:
         bool    ended = false; // returned: it is gone
     };
 
-    Voice play(std::shared_ptr<const SoundData> sound, const Control& control);
+    Voice play(std::shared_ptr<const SoundData> sound, const Control& control, float seconds = 0.0f);  // from there on
     void  stop(Voice voice, float fadeSeconds);  // it ends once the fade is over
     void  update(std::vector<Playing>& voices);  // all at once, as the mixer waits meanwhile
     size_t playing() const;

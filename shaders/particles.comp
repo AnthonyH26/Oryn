@@ -1,0 +1,67 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+#include "particles.glsl"
+
+// Lets particles be born and moves them.
+layout(local_size_x = 64) in;
+
+struct Birth {
+    vec4  from, fromRotation;  // where the emitter was at the first one; w = how long ago that was
+    vec4  to, toRotation;      // and at the last one
+    uvec4 which;               // the first one, counted from the oldest particle of the ring; how many
+};
+layout(std430, set = 0, binding = 14) readonly buffer Births { Birth births[]; };
+layout(std430, set = 0, binding = 15) readonly buffer Groups { uvec2 groups[]; };  // emitter, first particle counted from the oldest
+layout(std430, set = 0, binding = 16) buffer Everyone { Particle particles[]; };
+
+// A field that swirls without gathering particles anywhere.
+vec3 swirl(vec3 p) {
+    vec3 a = p * 1.7, b = p.yzx * 4.1 + 5.0;
+    return vec3(sin(a.z) + cos(a.y), sin(a.x) + cos(a.z), sin(a.y) + cos(a.x)) + 0.5 * vec3(sin(b.y) + cos(b.x), sin(b.z) + cos(b.y), sin(b.x) + cos(b.z));
+}
+
+void main() {
+    uvec2   group = groups[gl_WorkGroupID.x];
+    uint    index = group.y + gl_LocalInvocationID.x;
+    Emitter e     = emitters[group.x];
+    if (index >= e.ring.w) return;
+    uint  number = e.ring.z + index, at = placeOf(e, number), seed = seedOf(e, number);
+    float life   = lifeOf(e, seed);
+
+    Particle p;
+    float    time  = e.area.w;
+    bool     born  = false;
+    for (uint i = e.extra.y; i-- > 0u && !born;) {
+        Birth b = births[e.extra.x + i];
+        if (index < b.which.x || index >= b.which.x + b.which.y) continue;
+        born = true;
+        seed = hash(seed);  // apart from what the other shader works out
+        float t    = (float(index - b.which.x) + random(seed)) / float(b.which.y);
+        vec3  from = mix(b.from.xyz, b.to.xyz, t);
+        vec4  q    = normalize(mix(b.fromRotation, dot(b.fromRotation, b.toRotation) < 0.0 ? -b.toRotation : b.toRotation, t));
+        time       = mix(b.from.w, b.to.w, t);
+
+        vec3  place = (vec3(random(seed), random(seed), random(seed)) * 2.0 - 1.0) * e.area.xyz;
+        float up    = mix(e.motion.y, 1.0, random(seed)), angle = random(seed) * 6.28318530718, side = sqrt(max(1.0 - up * up, 0.0));
+        vec3  speed = vec3(cos(angle) * side, up, sin(angle) * side) * e.motion.x * (1.0 - e.motion.w * random(seed));
+        bool  own   = e.extra.w != 0u;  // in the space of the entity
+        p.position  = vec4(own ? place : from + rotate(q, place), 0.0);
+        p.velocity  = vec4(own ? speed : rotate(q, speed), 0.0);
+    }
+    if (!born) p = particles[at];
+
+    if (p.position.w < life && time > 0.0) {
+        time = min(time, life - p.position.w + 1e-3);
+        int   steps = clamp(int(ceil(time * 30.0)), 1, 240);
+        float h     = time / float(steps), slower = exp(-e.gravity.w * h);
+        for (int i = 0; i < steps; ++i) {
+            vec3 pull = e.gravity.xyz;
+            if (e.motion.z > 0.0) pull += swirl(p.position.xyz / max(e.position.w, 1e-3) + float(at & 7u) * 0.21) * e.motion.z;
+            p.velocity.xyz = p.velocity.xyz * slower + pull * h;
+            p.position.xyz += p.velocity.xyz * h;
+        }
+        p.position.w += time;
+    }
+    particles[at] = p;
+}

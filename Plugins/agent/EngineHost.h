@@ -76,6 +76,7 @@ public:
     // Plays if needed, advances, stays paused. See Runtime::step().
     virtual void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) = 0;
     virtual Runtime* runtime() = 0;  // the running game, or null while stopped
+    virtual std::string savesFolder() const { return ""; }  // of the saved games of this project or scene
 
     // The camera of the scene that the user sees through, or null. Setting it while stopped only shows its view; while
     // playing, it overrules the start times of the cameras until set to null. A negative blend uses the camera's own.

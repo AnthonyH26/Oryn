@@ -14,7 +14,7 @@ constexpr std::pair<int, S> kKeys[] = {
     {GLFW_KEY_SPACE, S::Space}, {GLFW_KEY_ENTER, S::Enter}, {GLFW_KEY_TAB, S::Tab}, {GLFW_KEY_BACKSPACE, S::Backspace},
     {GLFW_KEY_UP, S::Up}, {GLFW_KEY_DOWN, S::Down}, {GLFW_KEY_LEFT, S::Left}, {GLFW_KEY_RIGHT, S::Right},
     {GLFW_KEY_LEFT_SHIFT, S::LeftShift}, {GLFW_KEY_RIGHT_SHIFT, S::RightShift}, {GLFW_KEY_LEFT_CONTROL, S::LeftCtrl},
-    {GLFW_KEY_RIGHT_CONTROL, S::RightCtrl}, {GLFW_KEY_LEFT_ALT, S::LeftAlt}, {GLFW_KEY_RIGHT_ALT, S::RightAlt}};
+    {GLFW_KEY_RIGHT_CONTROL, S::RightCtrl}, {GLFW_KEY_LEFT_ALT, S::LeftAlt}, {GLFW_KEY_RIGHT_ALT, S::RightAlt}, {GLFW_KEY_ESCAPE, S::Escape}};
 
 constexpr std::pair<int, S> kPad[] = {
     {GLFW_GAMEPAD_BUTTON_A, S::PadA}, {GLFW_GAMEPAD_BUTTON_B, S::PadB}, {GLFW_GAMEPAD_BUTTON_X, S::PadX}, {GLFW_GAMEPAD_BUTTON_Y, S::PadY},
@@ -34,6 +34,15 @@ glm::vec2 withoutDeadZone(const glm::vec2& v) {
 }  // namespace
 
 bool InputDevices::focused() const { return glfwGetWindowAttrib(window_.handle(), GLFW_FOCUSED) != 0; }
+
+glm::vec2 InputDevices::pointer() const {
+    glm::dvec2 p;
+    glm::ivec2 window, pixels;
+    glfwGetCursorPos(window_.handle(), &p.x, &p.y);
+    glfwGetWindowSize(window_.handle(), &window.x, &window.y);
+    glfwGetFramebufferSize(window_.handle(), &pixels.x, &pixels.y);
+    return glm::vec2(p * glm::dvec2(pixels) / glm::dvec2(glm::max(window, 1)));
+}
 
 RawInput InputDevices::read() {
     RawInput    raw{};

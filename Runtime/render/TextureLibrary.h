@@ -11,6 +11,8 @@
 // releaseUnused(). Main thread only.
 namespace TextureLibrary {
 
+constexpr const char* kOwn = "oryn:";  // the made-up names of the program's own textures begin with this; they are never released
+
 struct Texture {
     std::string path;  // of the image file, or a made-up name for textures inside model files
     Image       image; // empty once it has been uploaded to the GPU

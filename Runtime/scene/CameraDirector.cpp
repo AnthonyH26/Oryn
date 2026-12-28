@@ -1,5 +1,7 @@
 #include "scene/CameraDirector.h"
 
+#include "scene/SceneJson.h"
+
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -31,6 +33,7 @@ entt::entity firstPlayer(const Scene& scene) {
     // The lowest id is the oldest one.
     entt::entity first = entt::null;
     for (const entt::entity e : scene.registry().view<const PlayerController>()) {
+        if (scene.has<Navigator>(e)) continue;  // moves by itself
         if (first == entt::null || scene.id(e) < scene.id(first)) first = e;
     }
     return first;
@@ -95,6 +98,53 @@ void CameraDirector::start(const Scene& scene, Camera& camera) {
     *this  = {};
     orbit_ = camera;
     update(scene, 0.0f, camera);
+}
+
+namespace {
+using SceneJson::json;
+
+json toJson(const Camera& c) { return {{"target", SceneJson::toJson(c.target)}, {"yaw", c.yaw}, {"pitch", c.pitch}, {"distance", c.distance}, {"arm", std::min(c.arm, 1e6f)}}; }
+void read(const json& j, Camera& c) {
+    SceneJson::read(j, "target", c.target);
+    SceneJson::read(j, "yaw", c.yaw, -1e6f, 1e6f);
+    SceneJson::read(j, "pitch", c.pitch, -1.58f, 1.58f);
+    SceneJson::read(j, "distance", c.distance, 0.01f, 1e6f);
+    SceneJson::read(j, "arm", c.arm, 0.0f, 1e6f);
+}
+json toJson(const CameraPose& p) {
+    return {{"position", SceneJson::toJson(p.position)}, {"rotation", SceneJson::toJson(p.rotation)}, {"fov", p.fov}, {"near", p.nearPlane}, {"far", p.farPlane}};
+}
+void read(const json& j, CameraPose& p) {
+    SceneJson::read(j, "position", p.position);
+    SceneJson::read(j, "rotation", p.rotation);
+    SceneJson::read(j, "fov", p.fov, 0.1f, 179.0f);
+    SceneJson::read(j, "near", p.nearPlane, 1e-5f, 1e6f);
+    SceneJson::read(j, "far", p.farPlane, 1e-5f, 1e9f);
+}
+}  // namespace
+
+json CameraDirector::save(const Camera& camera) const {
+    return {{"view", toJson(camera)}, {"orbit", toJson(orbit_)}, {"time", time_}, {"active", active_}, {"chosen", chosen_}, {"chosenBlend", chosenBlend_},
+            {"from", toJson(from_)}, {"last", toJson(last_)}, {"blend", blend_}, {"blended", blended_}, {"pivot", SceneJson::toJson(pivot_)}, {"arm", arm_}, {"entered", entered_}};
+}
+
+void CameraDirector::restore(const json& saved, Camera& camera) {
+    *this        = {};
+    camera.arm   = Camera{}.arm;
+    orbit_       = camera;
+    read(saved.at("view"), camera);
+    read(saved.at("orbit"), orbit_);
+    read(saved.at("from"), from_);
+    read(saved.at("last"), last_);
+    time_        = saved.at("time").get<float>();
+    active_      = saved.at("active").get<EntityId>();
+    chosen_      = saved.at("chosen").get<EntityId>();
+    chosenBlend_ = saved.at("chosenBlend").get<float>();
+    blend_       = saved.at("blend").get<float>();
+    blended_     = saved.at("blended").get<float>();
+    arm_         = saved.at("arm").get<float>();
+    entered_     = saved.at("entered").get<std::vector<EntityId>>();
+    SceneJson::read(saved, "pivot", pivot_);
 }
 
 void CameraDirector::use(EntityId camera, float blendSeconds) {

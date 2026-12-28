@@ -5,6 +5,7 @@
 #include "audio/SoundLibrary.h"
 #include "scene/Camera.h"
 #include "scene/Scene.h"
+#include "scene/SceneJson.h"
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +47,44 @@ void GameAudio::setSimulated(bool simulated) {
     if (!output_) return;
     if (simulated) output_->detach(mixer_);
     else output_->attach(mixer_);
+}
+
+SceneJson::json GameAudio::save(const Scene& scene, const std::filesystem::path& folder) const {
+    using SceneJson::json;
+    json sounds = json::array(), started = json::array(), fades = json::object();
+    for (const Sound& s : sounds_) {
+        if (s.stopping) continue;
+        EntityData d;
+        d.get<AudioSource>() = s.settings;
+        json j = {{"id", s.id}, {"entity", s.entity}, {"sound", SceneJson::toJson(d, folder).at("sound")}, {"time", s.time}, {"scale", s.scale}};
+        if (s.position) j["position"] = SceneJson::toJson(*s.position);
+        sounds.push_back(std::move(j));
+    }
+    std::vector<EntityId> ids;
+    for (const EntityId id : started_) if (scene.findById(id) != entt::null) ids.push_back(id);
+    std::sort(ids.begin(), ids.end());
+    for (const EntityId id : ids) started.push_back(id);
+    for (const auto& [group, f] : fades_) fades[group] = {f.target, f.speed};
+    return {{"sounds", std::move(sounds)}, {"started", std::move(started)}, {"fades", std::move(fades)}, {"next", nextId_}};
+}
+
+void GameAudio::restore(const SceneJson::json& saved, const std::filesystem::path& folder) {
+    for (const auto& id : saved.at("started")) started_.insert(id.get<EntityId>());
+    for (const auto& [group, f] : saved.at("fades").items()) fades_[group] = {f.at(0).get<float>(), f.at(1).get<float>()};
+    for (const auto& j : saved.at("sounds")) {
+        EntityData  d;
+        std::string missing;
+        SceneJson::read({{"sound", j.at("sound")}}, d, folder, missing);
+        Sound s;
+        s.entity   = j.at("entity").get<EntityId>();
+        s.settings = *d.get<AudioSource>();
+        s.scale    = j.at("scale").get<float>();
+        s.time     = j.at("time").get<float>();
+        s.reported = true;  // it started long ago
+        if (j.contains("position")) SceneJson::read(j, "position", s.position.emplace());
+        if (begin(std::move(s))) sounds_.back().id = j.at("id").get<uint32_t>();
+    }
+    nextId_ = saved.at("next").get<uint32_t>();
 }
 
 uint32_t GameAudio::begin(Sound sound) {
@@ -195,7 +234,7 @@ void GameAudio::update(Scene& scene, const Camera& camera, float deltaSeconds, c
     std::vector<AudioMixer::Playing> voices(sounds_.size());
     for (size_t i = 0; i < sounds_.size(); ++i) {
         Sound& s = sounds_[i];
-        if (!s.voice && !s.stopping) s.voice = mixer_.play(SoundLibrary::get(s.settings.soundId).data, controls[i]);
+        if (!s.voice && !s.stopping) s.voice = mixer_.play(SoundLibrary::get(s.settings.soundId).data, controls[i], s.time);
         if (!s.reported && s.voice) {
             s.reported = true;
             report(true, s.entity, s.file);

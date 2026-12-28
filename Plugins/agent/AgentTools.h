@@ -3,6 +3,8 @@
 #include <entt/entity/fwd.hpp>
 #include <nlohmann/json.hpp>
 
+#include "navigation/NavMesh.h"
+
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -39,7 +41,10 @@ private:
     json setCamera(const json& args, std::string& summary);
     json stepSimulation(const json& args, std::string& summary);
     json raycast(const json& args, std::string& summary) const;
+    json findPath(const json& args, std::string& summary) const;
+    json getUi(std::string& summary) const;
     json setInput(const json& args, std::string& summary);
+    json savedGames(const json& args, std::string& summary);
     json changeGame(const json& args, std::string& summary);
     json audio(size_t limit) const;  // what the running game sounds like
     json gameEvents(uint64_t since, size_t limit) const;
@@ -65,6 +70,7 @@ private:
     void requireNoUnsavedChanges(const json& args) const;
 
     EngineHost& host_;
+    mutable NavMesh ground_;  // of the scene that is edited
     struct Waiting {
         uint64_t                              build;
         std::chrono::steady_clock::time_point until;

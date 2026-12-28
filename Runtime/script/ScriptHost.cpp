@@ -4,14 +4,17 @@
 #include "scene/Scene.h"
 #include "script/Scripting.h"
 
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 
 namespace scripting {
 
 const char* const ScriptHost::kNames[kCallbacks] = {"start", "update", "on_collision", "on_collision_end", "on_trigger_enter",
-                                                    "on_trigger_exit", "on_animation", "on_sound_end", "on_destroy"};
+                                                    "on_trigger_exit", "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_load", "on_destroy"};
 
 namespace {
 uint32_t nextSerial = 1;
@@ -26,7 +29,8 @@ struct Depth {
 ScriptHost::ScriptHost(Runtime& runtime) : runtime_(runtime), serial_(nextSerial++) {}
 
 ScriptHost::~ScriptHost() {
-    if (modules_.empty()) return;
+    if (modules_.empty() && !data_.is_valid()) return;
+    data_.reset();
     byEntity_.clear();
     instances_.clear();
     modules_.clear();
@@ -121,11 +125,195 @@ void ScriptHost::call(Instance& i, Callback callback, nb::handle argument) {
     else fail(i, takeProblem());
 }
 
-void ScriptHost::start() {
+// ---- Timers and listeners ----
+
+Later::Later(nb::handle function) : Later(function, currentFolder(), currentHost()) {}
+Later::Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* h) : f(function.inc_ref().ptr()), folder(std::move(inFolder)), host(h) {
+    if (!PyCallable_Check(f)) {
+        Py_DECREF(f);
+        throw nb::type_error("a function is expected");
+    }
+}
+
+bool Later::operator()(nb::handle argument) const {
+    PyObject* result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
+    if (result) {
+        Py_DECREF(result);
+        return true;
+    }
+    host->report(0, takeProblem());
+    return false;
+}
+
+void ScriptHost::keep(Registered r) {
+    if (registered_.size() >= registeredLimit_) {
+        std::erase_if(registered_, [](const Registered& x) { return x.f.expired(); });
+        registeredLimit_ = std::max<size_t>(64, registered_.size() * 2);
+    }
+    registered_.push_back(std::move(r));
+}
+
+std::function<void()> ScriptHost::once(std::shared_ptr<Later> f) {
+    return [f] { const Call call(f->host, f->folder); (*f)(); };
+}
+std::function<void()> ScriptHost::again(std::shared_ptr<Later> f, oryn::TimerId id) {
+    return [this, f, id] {
+        const Call call(f->host, f->folder);
+        if (!(*f)()) runtime_.game().cancel(id);  // once is enough
+    };
+}
+
+oryn::TimerId ScriptHost::after(float seconds, nb::handle f) {
+    auto                later = std::make_shared<Later>(f);
+    const oryn::TimerId id    = runtime_.game().after(seconds, once(later));
+    keep({later, id});
+    return id;
+}
+
+oryn::TimerId ScriptHost::every(float seconds, nb::handle f) {
+    auto                later = std::make_shared<Later>(f);
+    auto                run   = std::make_shared<std::function<void()>>();
+    const oryn::TimerId id    = runtime_.game().every(seconds, [run] { (*run)(); });
+    *run = again(later, id);
+    keep({later, id});
+    return id;
+}
+
+void ScriptHost::listen(std::shared_ptr<Later> later, oryn::Event::Type type, EntityId only) {
+    auto       failed = std::make_shared<bool>(false);
+    const auto call   = [later, failed](const oryn::Event& e) {
+        if (*failed) return;
+        const Call call(later->host, later->folder);
+        *failed = !(*later)(toPython(e, 0));
+    };
+    if (only) runtime_.game().on(type, runtime_.game().entity(only), call);
+    else runtime_.game().on(type, call);
+    keep({later, 0, type, only});
+}
+void ScriptHost::on(oryn::Event::Type type, EntityId only, nb::handle f) { listen(std::make_shared<Later>(f), type, only); }
+
+// ---- Saved games ----
+
+nb::object ScriptHost::sharedData() {
+    if (data_.is_valid()) return data_;
+    data_ = nb::dict();
+    if (kept_.is_null()) return data_;
+    auto [functions, data, problems] = nb::cast<std::tuple<nb::object, nb::object, std::vector<std::string>>>(helper("_restore")(std::exchange(kept_, nullptr).dump(), nb::list()));
+    data_ = data;
+    for (const std::string& p : problems) runtime_.game().log(p);
+    return data_;
+}
+void ScriptHost::setSharedData(nb::handle dict) {
+    if (!nb::isinstance<nb::dict>(dict)) throw nb::type_error("game.data must be a dict");
+    kept_ = nullptr;
+    data_ = nb::borrow(dict);
+}
+
+ScriptHost::json ScriptHost::encode(const std::vector<Instance*>& instances, const std::vector<std::shared_ptr<Later>>& functions, bool carry, std::vector<std::string>& problems) {
+    const Call call(this, {});
+    try {
+        nb::list scripts, callbacks;
+        for (const Instance* i : instances) scripts.append(i->self);
+        for (const auto& f : functions) callbacks.append(nb::borrow(f->f));
+        const auto [text, found] = nb::cast<std::pair<std::string, std::vector<std::string>>>(helper("_save")(scripts, callbacks, sharedData(), carry));
+        problems.insert(problems.end(), found.begin(), found.end());
+        return json::parse(text);
+    } catch (nb::python_error& e) {
+        e.restore();
+        throw std::runtime_error("the values of the scripts cannot be saved: " + takeProblem().summary);
+    }
+}
+
+ScriptHost::json ScriptHost::data(std::vector<std::string>& problems) {
+    if (!data_.is_valid()) return kept_;
+    try {
+        return encode({}, {}, true, problems);
+    } catch (const std::exception& e) {
+        problems.push_back(e.what());
+        return nullptr;
+    }
+}
+
+ScriptHost::json ScriptHost::save(std::vector<std::string>& problems) {
+    std::vector<Instance*> running;
+    json                   instances = json::array(), timers = json::array(), listeners = json::array();
+    const Scene&           scene = runtime_.scene();
+    for (const auto& i : instances_) {
+        const entt::entity e       = i->gone || !i->self.is_valid() ? entt::entity{entt::null} : scene.findById(i->entity);
+        const Scripts*     scripts = e == entt::null ? nullptr : scene.find<Scripts>(e);
+        if (!scripts) continue;
+        const auto file = std::find_if(scripts->files.begin(), scripts->files.end(), [&](const ScriptFile& f) { return f.path == i->file.path; });
+        if (file == scripts->files.end()) continue;
+        running.push_back(i.get());
+        instances.push_back({{"entity", i->entity}, {"file", file - scripts->files.begin()}});
+    }
+    std::vector<std::shared_ptr<Later>> functions;
+    for (const Registered& r : registered_) {
+        auto f = r.f.lock();
+        if (!f) continue;
+        // File names in it are relative to its script.
+        const auto from = std::find_if(running.begin(), running.end(), [&](const Instance* i) { return i->module->folder == f->folder; });
+        json       j    = {{"script", from == running.end() ? json() : json(from - running.begin())}};
+        if (r.timer) {
+            const auto t = runtime_.timer(r.timer);
+            if (!t) continue;
+            j["id"]       = r.timer;
+            j["due"]      = t->due;
+            j["interval"] = t->interval;
+        } else {
+            j["event"] = oryn::eventTypeName(r.type);
+            j["only"]  = r.only;
+        }
+        j["function"] = functions.size();
+        functions.push_back(std::move(f));
+        (r.timer ? timers : listeners).push_back(std::move(j));
+    }
+    const bool any = !running.empty() || !functions.empty() || data_.is_valid();
+    json       state;
+    if (any) state = encode(running, functions, false, problems);
+    return {{"instances", std::move(instances)}, {"timers", std::move(timers)}, {"listeners", std::move(listeners)}, {"state", std::move(state)}, {"kept", any ? json() : kept_}};
+}
+
+// Gives the scripts their values back. `made` are those that were saved, by number; null if the entity or the file is gone.
+void ScriptHost::restore(const json& saved, std::vector<Instance*>& made) {
+    const json& state = saved.at("state");
+    if (state.is_null()) return;
+    const Call call(this, {});
+    nb::list   scripts;
+    for (const Instance* i : made) scripts.append(i && i->self.is_valid() ? i->self : nb::none());
+    auto [functions, data, problems] = nb::cast<std::tuple<std::vector<nb::object>, nb::object, std::vector<std::string>>>(helper("_restore")(state.dump(), scripts));
+    data_ = data;
+    for (const std::string& p : problems) runtime_.game().log(p);
+    const auto later = [&](const json& j) -> std::shared_ptr<Later> {
+        const nb::object f = functions.at(j.at("function").get<size_t>());
+        if (f.is_none()) return nullptr;
+        const Instance* from = j.at("script").is_null() ? nullptr : made.at(j.at("script").get<size_t>());
+        return std::make_shared<Later>(f, from && from->module ? from->module->folder : std::filesystem::path(), this);
+    };
+    for (const json& j : saved.at("timers")) {
+        const auto f = later(j);
+        if (!f) continue;
+        const auto  id = j.at("id").get<oryn::TimerId>();
+        const float interval = j.at("interval").get<float>();
+        runtime_.addTimer(id, {j.at("due").get<double>(), interval}, interval > 0.0f ? again(f, id) : once(f));
+        keep({f, id});
+    }
+    for (const json& j : saved.at("listeners")) {
+        const auto f = later(j);
+        for (int t = 0; f && t < static_cast<int>(oryn::Event::Type::Count); ++t) {
+            const auto type = static_cast<oryn::Event::Type>(t);
+            if (j.at("event") == oryn::eventTypeName(type)) listen(f, type, j.at("only").get<EntityId>());
+        }
+    }
+}
+
+void ScriptHost::start(const json& data, const json* saved) {
+    if (saved && saved->is_null()) saved = nullptr;
+    kept_ = saved ? saved->at("kept") : data;
     std::vector<EntityId> ids;
     const Scene&          scene = runtime_.scene();
     for (const entt::entity e : scene.entities()) if (scene.has<Scripts>(e)) ids.push_back(scene.id(e));
-    if (ids.empty()) return;
+    if (ids.empty() && (!saved || saved->at("state").is_null())) return;
     std::string error;
     if (scripting::start(error)) {
         const Call call(this, {});
@@ -135,20 +323,44 @@ void ScriptHost::start() {
         }
     }
     // All exist before the first one starts, so that they can find each other.
-    std::vector<Instance*> made;
+    std::vector<Instance*> made, before;
+    const auto             make = [&](EntityId id, const ScriptFile& file) {
+        instances_.push_back(std::make_unique<Instance>());
+        Instance& i = *instances_.back();
+        i.entity    = id;
+        i.file      = file;
+        byEntity_[id].push_back(&i);
+        made.push_back(&i);
+        return &i;
+    };
+    if (saved) {  // in the order in which they ran
+        for (const json& j : saved->at("instances")) {
+            const entt::entity e       = scene.findById(j.at("entity").get<EntityId>());
+            const Scripts*     scripts = e == entt::null ? nullptr : scene.find<Scripts>(e);
+            const auto         n       = j.at("file").get<size_t>();
+            before.push_back(scripts && n < scripts->files.size() ? make(scene.id(e), scripts->files[n]) : nullptr);
+        }
+    }
     for (const EntityId id : ids) {
         for (const ScriptFile& file : scene.find<Scripts>(scene.findById(id))->files) {
             if (file.path.empty()) continue;
-            instances_.push_back(std::make_unique<Instance>());
-            Instance& i = *instances_.back();
-            i.entity    = id;
-            i.file      = file;
-            byEntity_[id].push_back(&i);
-            made.push_back(&i);
+            const auto& there = byEntity_[id];
+            if (saved && std::any_of(there.begin(), there.end(), [&](const Instance* i) { return i->file.path == file.path; })) continue;
+            make(id, file);
         }
     }
     const Depth depth(depth_);
     for (Instance* i : made) create(*i);
+    if (saved) {
+        try {
+            restore(*saved, before);
+        } catch (nb::python_error& e) {
+            e.restore();
+            report(0, takeProblem());
+        }
+        for (Instance* i : before) if (i) i->started = true;
+        for (Instance* i : before) if (i && !i->gone) call(*i, Load);
+    }
     for (Instance* i : made) {
         if (i->started || i->gone) continue;
         i->started = true;
@@ -238,10 +450,19 @@ void ScriptHost::event(const oryn::Event& e) {
         case T::TriggerExit: callback = TriggerExit; break;
         case T::Animation: callback = Animation; break;
         case T::SoundEnd: callback = SoundEnd; break;
+        case T::JointBreak: callback = JointBreak; break;
+        case T::Arrive: callback = Arrive; break;
+        case T::Click: callback = Click; break;
+        case T::Change: callback = Change; break;
         case T::Destroyed: callback = Destroy; break;
         default: return;
     }
-    for (const EntityId side : {e.entity, e.other}) {
+    std::vector<EntityId> sides{e.entity};
+    if (callback == Click || callback == Change) {  // a menu hears of its buttons
+        const Scene& scene = runtime_.scene();
+        for (entt::entity x = scene.findById(e.entity); x != entt::null && scene.parent(x) != entt::null; x = scene.parent(x)) sides.push_back(scene.id(scene.parent(x)));
+    } else if (e.other != e.entity) sides.push_back(e.other);
+    for (const EntityId side : sides) {
         const auto it = side ? byEntity_.find(side) : byEntity_.end();
         if (it == byEntity_.end()) continue;
         const std::vector<Instance*> list = it->second;
@@ -260,7 +481,6 @@ void ScriptHost::event(const oryn::Event& e) {
             byEntity_.erase(side);
             swept_ = false;
         }
-        if (e.entity == e.other) break;
     }
     sweep();
 }

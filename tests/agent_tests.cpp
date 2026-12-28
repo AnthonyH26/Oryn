@@ -106,6 +106,8 @@ public:
         if (!game) { backup = theScene.state(); looked = entt::null; before = theCamera; game = std::make_unique<Runtime>(theScene, theCamera, nullptr, path); }
         paused = false;
     }
+    std::string saves;
+    std::string savesFolder() const override { return saves; }
     void pause() override { paused = true; }
     void stop() override { if (game) { theScene.setState(backup, 0); theCamera = before; } game.reset(); }
     Camera         before;
@@ -529,7 +531,97 @@ void testScriptTools() {
     call("control_play", {{"action", "stop"}});
 }
 
+// Joints, path finding and collision layers for agents.
+void testBlockTools() {
+    FakeHost   host;
+    AgentTools tools(host);
+    json       last;
+    const auto call = [&](const std::string& name, const json& args) {
+        tools.call(name, args, [&](const json& result, const std::string&) { last = result; });
+        const std::string text = last["content"][0]["text"];
+        return last.value("isError", false) ? json(text) : json::parse(text);
+    };
+    const json cube = {{"shape", "Cube"}};
+    json r = call("set_environment", {{"collisionLayers", {{"Ghosts", {"Default"}}}}, {"navigation", {{"radius", 0.5}}}});
+    CHECK(r["environment"]["collisionLayers"]["Default"] == json::array({"Ghosts"}) && r["environment"]["navigation"]["radius"] == 0.5);
+    r = call("create_entities", {{"entities", {{{"name", "Wall"}, {"mesh", cube}, {"position", {0, 1, 0}}, {"scale", {10, 2, 0.5}}, {"rigidBody", {{"type", "static"}}}},
+                                               {{"name", "Frame"}, {"mesh", cube}, {"position", {20, 1, 0}}, {"scale", {0.2, 2, 0.2}}, {"rigidBody", {{"type", "static"}}}},
+                                               {{"name", "Door"}, {"mesh", cube}, {"position", {20.7, 1.2, 0}}, {"scale", {1, 2, 0.1}}, {"rigidBody", {{"mass", 10}}},
+                                                {"joint", {{"type", "hinge"}, {"target", "Frame"}, {"anchor", {-0.6, 0, 0}}, {"max", 90}, {"motor", "position"}, {"goal", 90}, {"damping", 1}}}},
+                                               {{"name", "Ghost"}, {"mesh", cube}, {"position", {30, 5, 0}}, {"rigidBody", {{"layer", "Ghosts"}}}},
+                                               {{"name", "Table"}, {"mesh", cube}, {"position", {30, 1, 0}}, {"rigidBody", {{"type", "static"}}}},
+                                               {{"name", "Guard"}, {"mesh", {{"shape", "Cylinder"}}}, {"position", {0, 0.9, -3}}, {"scale", {0.8, 1.8, 0.8}}, {"navigator", {{"speed", 4}}}},
+                                               {{"name", "Dog"}, {"mesh", cube}, {"position", {3, 0.5, 6}}, {"navigator", {{"target", "Guard"}, {"stopDistance", 1.5}}}}}}});
+    CHECK(r.is_object());
+    if (!r.is_object()) std::cerr << r << "\n";
+    const Joint* joint = host.theScene.find<Joint>(host.theScene.entities()[2]);
+    CHECK(joint && joint->target == host.theScene.id(host.theScene.entities()[1]) && joint->limited);
+    r = call("find_path", {{"from", "Guard"}, {"to", {0, 0, 3}}});
+    CHECK(r["reachable"] == true && r["length"] > 10 && r["points"].size() >= 4);
+    CHECK(call("find_path", {{"from", "Guard"}, {"to", {400, 0, 0}}})["reachable"] == false);
+    r = call("step_simulation", {{"seconds", 0.1}});
+    r = call("change_game", {{"change", {{{"entity", "Guard"}, {"goTo", {0, 0, 3}}}}}});
+    CHECK(r.is_object() && !r.contains("unreachable"));
+    r = call("step_simulation", {{"seconds", 5}});
+    bool arrived = false;
+    for (const json& e : r["events"]["list"]) arrived |= e["type"] == "arrive" && e["entity"]["name"] == "Guard";
+    CHECK(arrived && r["players"].size() == 2);
+    const auto at = [&](const char* name) {
+        for (const entt::entity e : host.theScene.entities()) if (host.theScene.name(e) == name) return host.theScene.world(e);
+        return WorldTransform{};
+    };
+    CHECK(glm::distance(at("Guard").position, glm::vec3(0, 0.9f, 3)) < 0.5f && glm::distance(at("Dog").position, at("Guard").position) < 2.2f);
+    CHECK(std::abs(at("Ghost").position.y - 0.5f) < 0.05f && std::abs(at("Door").position.x - 20.1f) < 0.1f && std::abs(at("Door").position.z) > 0.5f);
+    CHECK(call("change_game", {{"change", {{{"entity", "Guard"}, {"goTo", {400, 0, 0}}}}}})["unreachable"] == json::array({"Guard"}));
+    CHECK(call("change_game", {{"change", {{{"entity", "Wall"}, {"goTo", {0, 0, 0}}}}}}).is_string());
+    // Particles, also in a running game.
+    r = call("change_game", {{"create", {{{"particles", {{"effect", "sparks"}, {"rate", 0}}}, {"position", {0, 1, 0}}, {"burst", 50}}}}});
+    CHECK(r["created"][0]["name"] == "Sparks 1" && r["created"][0]["particles"]["stretch"].get<float>() > 0.0f && host.runtime()->particles().alive() == 50);
+    CHECK(call("change_game", {{"change", {{{"entity", "Sparks 1"}, {"burst", 5}}}}}).is_object() && host.runtime()->particles().alive() == 55);
+    CHECK(call("change_game", {{"change", {{{"entity", "Wall"}, {"burst", 5}}}}}).is_string());
+    r = call("raycast", {{"from", {0, 1, 9}}, {"direction", {0, 0, -1}}, {"layers", {"Ghosts"}}});
+    CHECK(r["hit"] == false);
+    call("control_play", {{"action", "stop"}});
+
+    // A menu.
+    r = call("create_entities", {{"entities", {{{"name", "Menu"}, {"ui", {{"kind", "panel"}, {"anchor", {0, 0.5}}}}},
+                                               {{"name", "Title"}, {"parent", "Menu"}, {"ui", {{"kind", "text"}, {"text", "My Game"}, {"fontSize", 80}}}},
+                                               {{"name", "Play"}, {"parent", "Menu"}, {"ui", {{"kind", "button"}, {"text", "Play"}}}},
+                                               {{"name", "Lost"}, {"ui", {{"kind", "toggle"}, {"offset", {2000, 0}}, {"value", true}}}}}}});
+    CHECK(r.is_object());
+    if (!r.is_object()) std::cerr << r << "\n";
+    r = call("get_ui", json::object());
+    CHECK(r["elements"].size() == 4 && r["screen"] == json::array({1920.0, 1080.0}) && r["elements"][2]["clickable"] == true && r["elements"][2]["parent"] == "Menu" && !r["elements"][2].contains("problem"));
+    CHECK(r["elements"][3]["problem"].get<std::string>().find("screen") != std::string::npos && r["elements"][3]["value"] == 1 && r["elements"][1]["size"][0] > 200);
+    CHECK(call("create_entities", {{"entities", {{{"ui", {{"kind", "window"}}}}}}}).is_string());
+    call("step_simulation", {{"seconds", 0.1}});
+    r = call("change_game", {{"click", {"Play"}}});
+    CHECK(r["clicked"] == json::array({"Play"}) && host.game->events().back().type == oryn::Event::Type::Click);
+    CHECK(call("change_game", {{"click", {"Title"}}}).get<std::string>().find("only buttons") != std::string::npos);
+    CHECK(call("change_game", {{"click", {"Lost"}}}).get<std::string>().find("outside") != std::string::npos);
+    r = call("change_game", {{"change", {{{"entity", "Title"}, {"ui", {{"text", "Well done"}}}}}}});
+    CHECK(r["changed"][0]["ui"]["text"] == "Well done");
+
+    // Back to a moment that was saved.
+    host.saves = files::toUtf8(std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "agent_saves");
+    Runtime::keepSaves(host.saves, "");
+    std::error_code ec;
+    std::filesystem::remove_all(files::toPath(host.saves), ec);
+    const auto title = [&] { return host.theScene.find<UiElement>(host.game->scene().findById(host.game->game().find("Title").id()))->text; };
+    r = call("saved_games", {{"action", "save"}, {"name", "Done"}});
+    CHECK(r["savedGames"].size() == 1 && r["savedGames"][0]["name"] == "Done" && r["play"] == "paused" && !r.contains("warning"));
+    call("change_game", {{"change", {{{"entity", "Title"}, {"ui", {{"text", "Later"}}}}}}});
+    CHECK(title() == "Later" && call("saved_games", {{"action", "load"}, {"name", "Done"}})["play"] == "paused" && title() == "Well done");
+    host.stop();
+    CHECK(call("saved_games", {{"action", "save"}, {"name", "x"}}).get<std::string>().find("not running") != std::string::npos);
+    CHECK(call("saved_games", {{"action", "load"}, {"name", "x"}}).is_string() && !host.isPlaying());
+    CHECK(call("saved_games", {{"action", "load"}, {"name", "Done"}})["play"] == "paused" && host.isPlaying() && title() == "Well done");
+    CHECK(call("saved_games", {{"action", "delete"}, {"name", "Done"}})["savedGames"].empty() && call("saved_games", {{"action", "delete"}, {"name", "../x"}}).is_string());
+    Runtime::keepSaves("", "");
+}
+
 void testTools() {
+    testBlockTools();
     testScriptTools();
     testSoundTools();
     testAssetTools();

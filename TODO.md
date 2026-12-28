@@ -11,7 +11,7 @@ and be saved in scenes, covered by undo and tested.
 | 4 | [Character controller](#4-character-controller) | Done, except for refinements |
 | 5 | [Python scripting](#5-python-scripting) | Done, except for refinements |
 | 6 | [Projects and standalone builds](#6-projects-and-standalone-builds) | Done, except for refinements |
-| 7 | [Building blocks for games](#7-building-blocks-for-games) | What most games need next; menus before the first game is released |
+| 7 | [Building blocks for games](#7-building-blocks-for-games) | Done, except for refinements |
 | 8 | [Picture quality](#8-picture-quality) | Improves every game, but blocks none |
 | 9 | [Larger worlds](#9-larger-worlds) | Performance is good for now; do parts of it earlier if a real scene needs them |
 | 10 | [Visual tools](#10-visual-tools) | Editors for systems that have to exist first |
@@ -51,9 +51,8 @@ Done: a controller of its own with stairs, slopes, acceleration, air control, sp
 inversion of cameras, which stay in front of walls. Left over:
 
 - [ ] **Try a real gamepad** here, too: sprinting with a press on the left stick, crouching with B.
-- [ ] **Computer-controlled characters**: all players listen to the same input. Others can only be moved by root motion or by game code.
 - [ ] **Stairs cost speed**: a running capsule loses about 10 % on them.
-- [ ] **Settings of the user** for sensitivity and inversion, apart from those of the scene, once there are menus (7).
+- [ ] **Settings of the user** for sensitivity and inversion, apart from those of the scene. There are menus to build them with now.
 
 ## 5. Python scripting
 
@@ -79,12 +78,14 @@ used, prepared for fast loading; going from scene to scene. Left over:
 
 ## 7. Building blocks for games
 
-- [ ] **In-game UI**: text, images, buttons and layouts for menus and displays, independent of ImGui.
-- [ ] **Particles**, simulated on the GPU: fire, smoke, sparks.
-- [ ] **Navigation**: walkable areas and path finding, so that characters can find their way (Recast/Detour is a candidate).
-- [ ] **Saved games**: the state of a running game, separate from the scene file.
-- [ ] **Joints**: hinges, springs and sliders between bodies, for doors and vehicles.
-- [ ] **Collision layers**: what collides with what.
+Done: menus and displays, particles on the GPU, walkable ground with characters that find their way, saved games, joints and collision layers. Left over:
+
+- [ ] **Menus**: fonts of your own, lists that scroll, and fields to type text into.
+- [ ] **Soft particles**: smoke has a visible edge where it cuts through the ground or a wall. Needs the depth of the picture, which is multisampled.
+- [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
+- [ ] **Vehicles**: wheels can be built from hinges with motors, but there is no suspension, tyre grip or steering made for cars.
+- [ ] **Ways that need more than walking**: jumping over gaps, ladders, doors.
+- [ ] **Changes to a game after it was saved**: a saved game has the objects as they were, so an update of a level doesn't reach old saves.
 
 ## 8. Picture quality
 

@@ -2,10 +2,13 @@
 
 #include "audio/SoundLibrary.h"
 #include "render/MeshLibrary.h"
+#include "runtime/SavedGames.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
+#include "scene/SceneJson.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <set>
@@ -24,6 +27,14 @@ std::function<std::unique_ptr<ScriptRunner>(Runtime&)>& scriptMaker() {
     return f;
 }
 
+struct Saves {
+    std::string folder, root;
+};
+Saves& saves() {
+    static Saves s;
+    return s;
+}
+
 // New entities get selected, which a running game should not do to the user.
 struct KeepSelection {
     Scene&   scene;
@@ -39,7 +50,7 @@ bool oryn::onGameStart(std::function<void(Game&)> f) {
 }
 
 const char* oryn::eventTypeName(Event::Type type) {
-    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "log", "error"};
+    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "log", "error"};
     return kNames[static_cast<int>(type)];
 }
 
@@ -50,6 +61,8 @@ void releaseUnusedAssets(const Scene& scene) {
     for (const auto [e, surface] : scene.registry().view<const Surface>().each()) {
         for (const auto* map : {&surface.colorMap, &surface.normalMap, &surface.metallicRoughnessMap}) textures.insert(map->id);
     }
+    for (const auto [e, ui] : scene.registry().view<const UiElement>().each()) textures.insert(ui.imageId);
+    for (const auto [e, particles] : scene.registry().view<const ParticleEmitter>().each()) textures.insert(particles.textureId);
     for (const auto [e, animator] : scene.registry().view<const Animator>().each()) clips.insert(animator.clipFiles.begin(), animator.clipFiles.end());
     MeshLibrary::releaseUnused(models, std::move(textures), clips);
     for (const auto [e, source] : scene.registry().view<const AudioSource>().each()) sounds.insert(source.soundId);
@@ -61,19 +74,41 @@ Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::s
     begin();
 }
 
-void Runtime::begin() {
-    physics_.emplace(scene_);
+void Runtime::begin(const nlohmann::ordered_json* saved) {
+    restored_ = saved != nullptr;
+    physics_.emplace(scene_, saved ? &saved->at("physics") : nullptr);
+    navigators_.emplace();
+    if (!scene_.registry().view<Navigator>().empty()) navigators_->ground(scene_);  // while nobody waits for it
+    if (saved) navigators_->restore(scene_, *physics_, saved->at("navigators"));
     audio_.emplace(output_);
     audio_->setSimulated(simulated_);
+    if (saved) audio_->restore(saved->at("audio"), root());
+    particles_.clear();
+    if (saved && saved->contains("particles")) particles_.restore(saved->at("particles"));
     animation::start(scene_);
+    if (saved) animation::restore(scene_, saved->at("animations"));
     animate(0.0f);
-    director_.start(scene_, camera_);
+    if (saved) director_.restore(saved->at("cameras"), camera_);
+    else director_.start(scene_, camera_);
     for (const auto& f : starters()) f(game_);
     if (scriptMaker()) {
         scripts_ = scriptMaker()(*this);
-        scripts_->start();
+        scripts_->start(std::exchange(scriptData_, nullptr), saved ? &saved->at("scripts") : nullptr);
     }
     deliver();
+}
+
+void Runtime::endScene() {
+    scripts_.reset();  // before what its functions are registered with
+    timers_.clear();
+    updates_.clear();
+    listeners_.clear();
+    pending_.clear();
+    ui_ = {};
+}
+
+void Runtime::tell(const std::vector<std::string>& problems) {
+    for (const std::string& p : problems) game_.log(p);
 }
 
 // Between two frames, as game code asked for it. If the file cannot be read, the game goes on as it is.
@@ -89,11 +124,9 @@ void Runtime::changeScene() {
         emit(std::move(e));
         return deliver();
     }
-    scripts_.reset();  // before what its functions are registered with
-    timers_.clear();
-    updates_.clear();
-    listeners_.clear();
-    pending_.clear();
+    std::vector<std::string> problems;
+    if (scripts_) scriptData_ = scripts_->data(problems);
+    endScene();
     scene_.load(std::move(state));
     camera_.target   = camera.target;
     camera_.yaw      = camera.yaw;
@@ -101,12 +134,132 @@ void Runtime::changeScene() {
     camera_.distance = camera.distance;
     camera_.arm      = Camera{}.arm;
     director_        = {};
+    timeScale_       = 1.0f;
     sceneFile_       = path;
     ++sceneChanges_;
     if (freeUnused) releaseUnusedAssets(scene_);
     begin();
     if (!message.empty()) game_.log(message);
+    tell(problems);
     updateView();
+}
+
+void Runtime::keepSaves(const std::string& folder, const std::string& root) { saves() = {folder, root}; }
+
+std::filesystem::path Runtime::root() const {
+    return saves().root.empty() ? files::toPath(sceneFile_).parent_path() : files::toPath(files::normalized(saves().root));
+}
+
+std::optional<Runtime::TimerState> Runtime::timer(oryn::TimerId id) const {
+    const auto it = std::find_if(timers_.begin(), timers_.end(), [&](const Timer& t) { return t.id == id; });
+    return it == timers_.end() ? std::nullopt : std::optional(TimerState{it->due, it->interval});
+}
+
+bool Runtime::saveGame(const std::string& name, std::string& problem) {
+    using SceneJson::json;
+    try {
+        std::vector<std::string>    problems;
+        const std::filesystem::path base = root();
+        json                        file = SceneJson::toJson(scene_.state(), base), values = json::object();
+        for (const auto& [key, value] : values_) values[key] = SceneJson::toJson(value);
+        std::string scene;
+        if (!sceneFile_.empty()) {
+            const std::filesystem::path path = files::toPath(sceneFile_), relative = path.lexically_relative(base);
+            scene                            = files::toUtf8(relative.empty() ? path : relative);
+            std::replace(scene.begin(), scene.end(), '\\', '/');
+        }
+        file["game"] = {{"scene", scene}, {"time", time_}, {"timeScale", timeScale_}, {"random", random_}, {"nextTimer", nextTimer_}, {"values", std::move(values)},
+                        {"nextEntity", scene_.nextId()}, {"physics", physics_->save(scene_)}, {"navigators", navigators_->save()}, {"audio", audio_->save(scene_, base)},
+                        {"particles", particles_.save()}, {"animations", animation::save(scene_)}, {"cameras", director_.save(camera_)}, {"scripts", scripts_ ? scripts_->save(problems) : json()}};
+        const double now = static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) / 1000.0;
+        SavedGames(saves().folder).write({name, game_.scene(), now, static_cast<float>(time_)}, file);
+        problem.clear();
+        for (const std::string& p : problems) problem += (problem.empty() ? "" : "\n") + p;
+        return true;
+    } catch (const std::exception& e) {
+        problem = e.what();
+        return false;
+    }
+}
+
+bool Runtime::loadGame(const std::string& name, std::string& problem) {
+    using SceneJson::json;
+    json       file;
+    SceneState state;
+    problem.clear();
+    std::string sceneFile;
+    try {
+        oryn::SavedGame about;
+        file             = SavedGames(saves().folder).read(name, about);
+        const json& game = file.at("game");
+        const std::filesystem::path base = root();
+        if (const std::string scene = game.at("scene"); !scene.empty()) sceneFile = files::normalized(files::toUtf8(base / files::toPath(scene)));
+        // Saved games get passed around, but only the scripts of the game itself may run.
+        if (!saves().root.empty()) {
+            SceneJson::forEachFile(file, [&](SceneJson::FileUse use, json& value, json&) {
+                if (use != SceneJson::FileUse::Script) return;
+                const auto inside = files::toPath(files::normalized(files::toUtf8(base / files::toPath(value.get<std::string>())))).lexically_relative(base);
+                if (inside.empty() || *inside.begin() == "..") throw std::runtime_error("it wants to run a script that does not belong to the game: " + value.get<std::string>());
+            });
+        }
+        SceneJson::read(file, state, base, problem);
+        std::set<EntityId> ids;
+        for (const EntityData& e : state.entities) if (e.id == 0 || !ids.insert(e.id).second) throw std::runtime_error("the file is damaged");
+    } catch (const std::exception& e) {
+        problem = "The game \"" + name + "\" could not be loaded: " + e.what();
+        return false;
+    }
+    const json game = std::move(file["game"]);
+    file            = nullptr;
+    // If something in the rest of the file is wrong, the scene starts from there without it, rather than not at all.
+    const auto apply = [&](const json* saved) {
+        endScene();
+        scene_.setState(state, 0);
+        sceneFile_ = sceneFile;
+        begin(saved);
+    };
+    try {
+        time_      = game.at("time").get<double>();
+        random_    = game.at("random").get<uint32_t>();
+        nextTimer_ = game.at("nextTimer").get<oryn::TimerId>();
+        timeScale_ = std::clamp(game.at("timeScale").get<float>(), 0.0f, 100.0f);
+        scene_.reserveIds(game.at("nextEntity").get<EntityId>());
+        values_.clear();
+        for (const auto& [key, value] : game.at("values").items()) SceneJson::read(value, values_[key]);
+        apply(&game);
+    } catch (const std::exception& e) {
+        problem    = std::string("The saved game is damaged: ") + e.what();
+        timeScale_ = 1.0f;
+        director_  = {};
+        apply(nullptr);
+    }
+    ++sceneChanges_;
+    if (freeUnused) releaseUnusedAssets(scene_);
+    updateView();
+    return true;
+}
+
+void Runtime::changeGame() {
+    std::string problem;
+    if (!nextSave_.empty()) {
+        const std::string name = std::exchange(nextSave_, "");
+        if (!saveGame(name, problem)) {
+            oryn::Event e;
+            e.type = oryn::Event::Type::Error;
+            e.text = "The game could not be saved: " + problem;
+            emit(std::move(e));
+        } else if (!problem.empty()) game_.log(problem);
+    }
+    if (!nextGame_.empty()) {
+        nextScene_.clear();
+        if (!loadGame(std::exchange(nextGame_, ""), problem)) {
+            oryn::Event e;
+            e.type = oryn::Event::Type::Error;
+            e.text = problem;
+            emit(std::move(e));
+        } else if (!problem.empty()) game_.log(problem);
+    }
+    deliver();
 }
 
 void Runtime::useScripts(std::function<std::unique_ptr<ScriptRunner>(Runtime&)> make) { scriptMaker() = std::move(make); }
@@ -120,9 +273,41 @@ void Runtime::updateView(float deltaSeconds) {
     director_.update(scene_, deltaSeconds, camera_, around);
 }
 
-void Runtime::update(float deltaSeconds, const RawInput& input) {
-    input_.update(scene_.environment.input, input);
+void Runtime::update(float deltaSeconds, const RawInput& input, const std::optional<glm::vec2>& pointer) {
+    RawInput                    raw = input;
+    std::vector<GameUi::Action> actions;
+    layoutUi().input(scene_, raw, pointer, deltaSeconds, actions);
+    report(actions);
+    input_.update(scene_.environment.input, raw);
     advance(deltaSeconds, {});
+}
+
+GameUi& Runtime::layoutUi() {
+    ui_.layout(scene_, screen_);
+    return ui_;
+}
+
+bool Runtime::click(EntityId element, std::string& problem) {
+    std::vector<GameUi::Action> actions;
+    if (!layoutUi().press(scene_, element, actions, problem)) return false;
+    report(actions);
+    return true;
+}
+
+void Runtime::report(const std::vector<GameUi::Action>& actions) {
+    for (const GameUi::Action& a : actions) {
+        const entt::entity x = scene_.findById(a.entity);
+        oryn::Event        e;
+        e.type   = a.changed ? oryn::Event::Type::Change : oryn::Event::Type::Click;
+        e.entity = a.entity;
+        e.name   = scene_.name(x);
+        if (a.changed) {
+            char number[32];
+            std::snprintf(number, sizeof(number), "%g", static_cast<double>(scene_.find<UiElement>(x)->value));
+            e.text = number;
+        }
+        emit(std::move(e));
+    }
 }
 
 void Runtime::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
@@ -137,7 +322,8 @@ void Runtime::step(float seconds, const std::map<std::string, glm::vec2>& action
     input_.update(scene_.environment.input, {});  // let go
 }
 
-void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldMove) {
+void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMove) {
+    const float deltaSeconds = realSeconds * timeScale_;
     delta_ = deltaSeconds;
     time_ += deltaSeconds;
 
@@ -166,7 +352,21 @@ void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldM
     player.sprint = input_.held("Sprint");
     player.crouch = input_.held("Crouch");
     player.walk   = input_.held("Walk");
-    physics_->update(scene_, deltaSeconds, player);
+    if (deltaSeconds > 0.0f) {
+        navigate(deltaSeconds);
+        physics_->update(scene_, deltaSeconds, player, moves_);
+        reportPhysics();
+    }
+    animate(deltaSeconds);
+    deliver();
+    updateView(deltaSeconds);
+    updateAudio(realSeconds);
+    particles_.update(scene_, deltaSeconds, true);
+    if (!nextSave_.empty() || !nextGame_.empty()) changeGame();
+    if (!nextScene_.empty()) changeScene();
+}
+
+void Runtime::reportPhysics() {
 
     auto nameOf = [&](EntityId id) {
         const entt::entity e = id ? scene_.findById(id) : entt::entity{entt::null};
@@ -185,11 +385,35 @@ void Runtime::advance(float deltaSeconds, const std::optional<glm::vec2>& worldM
         e.speed     = c.speed;
         emit(std::move(e));
     }
-    animate(deltaSeconds);
-    deliver();
-    updateView(deltaSeconds);
-    updateAudio(deltaSeconds);
-    if (!nextScene_.empty()) changeScene();
+    for (const EntityId id : physics_->brokenJoints()) {
+        const entt::entity e = scene_.findById(id);
+        const Joint*       j = e == entt::null ? nullptr : scene_.find<Joint>(e);
+        if (!j) continue;
+        oryn::Event event;
+        event.type      = oryn::Event::Type::JointBreak;
+        event.entity    = id;
+        event.other     = j->target;
+        event.name      = nameOf(id);
+        event.otherName = nameOf(j->target);
+        event.point     = scene_.world(e).position;
+        scene_.registry().remove<Joint>(e);
+        emit(std::move(event));
+    }
+}
+
+void Runtime::navigate(float deltaSeconds) {
+    std::vector<Navigators::Arrival> arrived;
+    moves_.clear();
+    navigators_->update(scene_, *physics_, deltaSeconds, moves_, arrived);
+    for (const Navigators::Arrival& a : arrived) {
+        oryn::Event e;
+        e.type   = oryn::Event::Type::Arrive;
+        e.entity = a.entity;
+        e.text   = a.reached ? "" : "unreachable";
+        if (const entt::entity x = scene_.findById(a.entity); x != entt::null) e.name = scene_.name(x), e.other = scene_.find<Navigator>(x)->target;
+        if (const entt::entity x = e.other ? scene_.findById(e.other) : entt::entity{entt::null}; x != entt::null) e.otherName = scene_.name(x);
+        emit(std::move(e));
+    }
 }
 
 void Runtime::updateAudio(float deltaSeconds) {
@@ -291,6 +515,7 @@ void Runtime::deliver() {
 
 void Runtime::added(entt::entity e) {
     physics_->refresh(scene_, e);
+    navigators_->sceneChanged();
     for (const entt::entity x : scene_.subtree(e)) {
         oryn::Event event;
         event.type   = oryn::Event::Type::Created;
@@ -302,6 +527,7 @@ void Runtime::added(entt::entity e) {
 
 void Runtime::changed(entt::entity e) {
     physics_->refresh(scene_, e);
+    navigators_->sceneChanged();
     if (scripts_) scripts_->changed(scene_.id(e));
 }
 
@@ -315,6 +541,7 @@ void Runtime::destroy(entt::entity e) {
         emit(std::move(event));
     }
     scene_.remove(e);
+    navigators_->sceneChanged();
     if (carrier != entt::null) physics_->refresh(scene_, carrier);
 }
 
@@ -373,6 +600,7 @@ void Entity::setPosition(const glm::vec3& p) {
     scene.transform(e).rotation = before.rotation;  // no drift
     scene.transform(e).scale    = before.scale;
     runtime_->physics_->moved(scene, e);
+    runtime_->navigators_->sceneChanged();
 }
 void Entity::setRotation(const glm::quat& r) {
     ORYN_ENTITY();
@@ -383,6 +611,7 @@ void Entity::setRotation(const glm::quat& r) {
     scene.transform(e).position = before.position;
     scene.transform(e).scale    = before.scale;
     runtime_->physics_->moved(scene, e);
+    runtime_->navigators_->sceneChanged();
 }
 void Entity::setScale(const glm::vec3& s) {
     ORYN_ENTITY();
@@ -392,6 +621,7 @@ void Entity::setScale(const glm::vec3& s) {
     scene.setWorld(e, w);
     scene.transform(e).position = before.position;
     scene.transform(e).rotation = before.rotation;
+    runtime_->navigators_->sceneChanged();
     runtime_->physics_->refresh(scene, e);
 }
 Transform Entity::localTransform() const {
@@ -400,6 +630,7 @@ Transform Entity::localTransform() const {
 }
 void Entity::setLocalTransform(const Transform& t) {
     ORYN_ENTITY();
+    runtime_->navigators_->sceneChanged();
     const bool resized          = scene.transform(e).scale != t.scale;
     scene.transform(e)          = t;
     scene.transform(e).scale    = glm::max(t.scale, glm::vec3(kMinChildScale));
@@ -424,6 +655,7 @@ bool Entity::setParent(const Entity& parent) {
     const glm::vec3    v = velocity(), spin = angularVelocity();
     const entt::entity carrier = runtime_->physics_->remove(scene, e);
     scene.setParent(e, p);
+    runtime_->navigators_->sceneChanged();
     if (carrier != entt::null) runtime_->physics_->refresh(scene, carrier);
     runtime_->physics_->refresh(scene, e);
     // Goes on as before if it is on its own now.
@@ -442,7 +674,7 @@ std::optional<C> Entity::get() const {
 }
 // Which components decide about the body.
 template <typename C>
-constexpr bool kPhysical = std::is_same_v<C, RigidBody> || std::is_same_v<C, MeshRenderer> || std::is_same_v<C, PlayerController>;
+constexpr bool kPhysical = std::is_same_v<C, RigidBody> || std::is_same_v<C, MeshRenderer> || std::is_same_v<C, PlayerController> || std::is_same_v<C, Navigator>;
 
 template <typename C>
 void Entity::set(const C& component) {
@@ -461,10 +693,12 @@ void Entity::set(const C& component) {
         if (old && *old == component) return;
         [[maybe_unused]] const bool added = !old;
         scene.registry().emplace_or_replace<C>(e, component);
+        if constexpr (kPhysical<C>) runtime_->navigators_->sceneChanged();
         // Speed and jump height are read in each step, so only a new player needs another body.
-        if constexpr (std::is_same_v<C, PlayerController>) {
+        if constexpr (std::is_same_v<C, PlayerController> || std::is_same_v<C, Navigator>) {
             if (added) runtime_->physics_->refresh(scene, e);
         } else if constexpr (kPhysical<C>) runtime_->physics_->refresh(scene, e);
+        if constexpr (std::is_same_v<C, Joint>) runtime_->physics_->jointChanged(scene, e);
         if constexpr (std::is_same_v<C, Scripts>) if (runtime_->scripts_) runtime_->scripts_->changed(id_);
     }
 }
@@ -472,7 +706,11 @@ template <typename C>
 void Entity::remove() {
     ORYN_ENTITY();
     if (scene.registry().remove<C>(e) == 0) return;
-    if constexpr (kPhysical<C>) runtime_->physics_->refresh(scene, e);
+    if constexpr (kPhysical<C>) {
+        runtime_->navigators_->sceneChanged();
+        runtime_->physics_->refresh(scene, e);
+    }
+    if constexpr (std::is_same_v<C, Joint>) runtime_->physics_->jointChanged(scene, e);
     if constexpr (std::is_same_v<C, Scripts>) if (runtime_->scripts_) runtime_->scripts_->changed(id_);
 }
 #define ORYN_COMPONENT(C)                                \
@@ -483,12 +721,16 @@ ORYN_COMPONENT(MeshRenderer);
 ORYN_COMPONENT(Surface);
 ORYN_COMPONENT(Light);
 ORYN_COMPONENT(RigidBody);
+ORYN_COMPONENT(Joint);
 ORYN_COMPONENT(PlayerController);
+ORYN_COMPONENT(Navigator);
 ORYN_COMPONENT(GameCamera);
 ORYN_COMPONENT(Animator);
 ORYN_COMPONENT(BoneAttachment);
 ORYN_COMPONENT(AudioSource);
 ORYN_COMPONENT(AudioListener);
+ORYN_COMPONENT(UiElement);
+ORYN_COMPONENT(ParticleEmitter);
 ORYN_COMPONENT(Scripts);
 #undef ORYN_COMPONENT
 
@@ -517,6 +759,25 @@ void Entity::applyImpulse(const glm::vec3& newtonSeconds, const glm::vec3& point
     ORYN_ENTITY();
     runtime_->physics_->applyImpulse(scene, e, newtonSeconds, point);
 }
+float Entity::jointPosition() const {
+    ORYN_ENTITY(0.0f);
+    return runtime_->physics_->jointPosition(scene, e);
+}
+bool Entity::goTo(const glm::vec3& goal) {
+    ORYN_ENTITY(false);
+    return scene.has<Navigator>(e) && runtime_->navigators_->goTo(scene, *runtime_->physics_, e, goal);
+}
+void Entity::stop() {
+    ORYN_ENTITY();
+    runtime_->navigators_->stop(id_);
+    if (Navigator* n = scene.find<Navigator>(e)) n->target = 0;
+}
+void Entity::burst(int count) {
+    ORYN_ENTITY();
+    runtime_->particles_.burst(scene, e, count);
+}
+
+bool Entity::navigating() const { return runtime_ && runtime_->navigators_->goal(id_); }
 bool Entity::play(const std::string& state, float fadeSeconds, int layer) {
     ORYN_ENTITY(false);
     return layer >= 0 && ::animation::play(scene, e, state, fadeSeconds, static_cast<size_t>(layer));
@@ -603,6 +864,12 @@ Entity Game::clone(const Entity& original) {
 
 float Game::time() const { return static_cast<float>(runtime_.time_); }
 float Game::deltaTime() const { return runtime_.delta_; }
+void  Game::setTimeScale(float scale) { runtime_.timeScale_ = std::isfinite(scale) ? std::clamp(scale, 0.0f, 100.0f) : 1.0f; }
+float Game::timeScale() const { return runtime_.timeScale_; }
+bool  Game::click(const Entity& element) {
+    std::string problem;
+    return element.exists() && runtime_.click(element.id_, problem);
+}
 TimerId Game::after(float seconds, std::function<void()> f) {
     runtime_.timers_.push_back({runtime_.nextTimer_, runtime_.time_ + std::max(seconds, 0.0f), 0.0f, std::move(f)});
     return runtime_.nextTimer_++;
@@ -618,10 +885,23 @@ void Game::cancel(TimerId timer) {
 
 const Input& Game::input() const { return runtime_.input_; }
 
-std::optional<Hit> Game::raycast(const glm::vec3& origin, const glm::vec3& direction, float distance, const Entity& ignored) const {
-    const auto hit = runtime_.physics_->raycast(runtime_.scene_, origin, direction, distance, ignored.exists() ? runtime_.scene_.findById(ignored.id_) : entt::entity{entt::null});
+std::optional<Hit> Game::raycast(const glm::vec3& origin, const glm::vec3& direction, float distance, const Entity& ignored,
+                                  const std::vector<std::string>& layers) const {
+    const auto hit = runtime_.physics_->raycast(runtime_.scene_, origin, direction, distance, ignored.exists() ? runtime_.scene_.findById(ignored.id_) : entt::entity{entt::null}, layers);
     if (!hit) return std::nullopt;
     return Hit{hit->entity == entt::null ? Entity() : entity(runtime_.scene_.id(hit->entity)), hit->point, hit->normal, hit->distance};
+}
+
+std::vector<glm::vec3> Game::findPath(const glm::vec3& from, const glm::vec3& to) const {
+    NavMesh::Path path = runtime_.navigators_->ground(runtime_.scene_).path(from, to);
+    return path.complete ? std::move(path.points) : std::vector<glm::vec3>{};
+}
+std::optional<glm::vec3> Game::nearestWalkable(const glm::vec3& point) const { return runtime_.navigators_->ground(runtime_.scene_).nearest(point); }
+std::optional<glm::vec3> Game::randomWalkable(const glm::vec3& around, float radius) {
+    return runtime_.navigators_->ground(runtime_.scene_).randomPlace(around, radius, [this] {
+        runtime_.random_ = runtime_.random_ * 1664525u + 1013904223u;  // always the same course
+        return static_cast<float>(runtime_.random_ >> 8) / 16777216.0f;
+    });
 }
 
 void Game::viewCamera(const Entity& camera, float blendSeconds) { runtime_.director_.use(camera.id_, blendSeconds); }
@@ -667,6 +947,26 @@ bool Game::loadScene(const std::string& file) {
 }
 std::string Game::scene() const { return files::toUtf8(files::toPath(runtime_.sceneFile_).stem()); }
 void        Game::quit() { runtime_.quit_ = true; }
+
+bool Game::saveGame(const std::string& name) {
+    if (saves().folder.empty() || !SavedGames::nameProblem(name).empty()) return false;
+    runtime_.nextSave_ = name;
+    return true;
+}
+bool Game::loadGame(const std::string& name) {
+    // One that is saved in this frame exists soon.
+    if (!SavedGames(saves().folder).exists(name) && (name.empty() || runtime_.nextSave_ != name)) return false;
+    runtime_.nextGame_ = name;
+    return true;
+}
+std::vector<SavedGame> Game::savedGames() const { return SavedGames(saves().folder).list(); }
+bool                   Game::deleteSavedGame(const std::string& name) { return SavedGames(saves().folder).remove(name); }
+bool                   Game::restored() const { return runtime_.restored_; }
+void                   Game::setValue(const std::string& name, const ScriptValue& value) { runtime_.values_[name] = value; }
+std::optional<ScriptValue> Game::value(const std::string& name) const {
+    const auto it = runtime_.values_.find(name);
+    return it == runtime_.values_.end() ? std::nullopt : std::optional(it->second);
+}
 
 void Game::log(const std::string& text) {
     Event e;

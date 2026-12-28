@@ -80,7 +80,7 @@ void preload(const std::vector<Request>& requests) {
 void releaseUnused(const std::set<int>& used) {
     for (int id = 0; id < count(); ++id) {
         Texture& t = textures()[static_cast<size_t>(id)];
-        if (used.count(id) || !t.loaded) continue;
+        if (used.count(id) || !t.loaded || t.path.starts_with(kOwn)) continue;
         t.image  = {};
         t.loaded = false;
         ++t.version;

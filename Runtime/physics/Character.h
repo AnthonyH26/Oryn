@@ -4,7 +4,7 @@
 // what is in its way. A kinematic body goes along with it, so that rays, trigger areas and other bodies meet it.
 // Only for PhysicsWorld, as it shows Jolt.
 
-#include "scene/Components.h"
+#include "scene/Scene.h"
 
 #include <Jolt/Jolt.h>  // must come before other Jolt headers
 
@@ -52,6 +52,7 @@ public:
         float       speed;
     };
 
+    // `triggers` is the first of the layers of trigger areas, one for each CollisionLayer.
     Character(JPH::PhysicsSystem& system, JPH::ObjectLayer layer, JPH::ObjectLayer triggers, Shape shape, float mass, const glm::vec3& position, const glm::quat& rotation,
               const State& state);
     ~Character();
@@ -70,6 +71,7 @@ public:
     glm::vec3                 shownPosition() const { return position() + glm::vec3(0.0f, state_.step, 0.0f); }
     glm::quat                 rotation() const;
     JPH::BodyID               id() const { return body_->GetInnerBodyID(); }
+    float                     standing() const { return height_; }  // height of its own shape when it doesn't crouch
     float                     mass() const { return body_->GetMass(); }
     // Of the last step. What it touches at its end begins and ends once per body.
     const std::vector<Touch>&       began() const { return began_; }

@@ -10,7 +10,7 @@ const char* const kNames[] = {
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
     "Space", "Enter", "Tab", "Backspace", "Up", "Down", "Left", "Right",
-    "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt",
+    "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt", "Escape",
     "MouseLeft", "MouseRight", "MouseMiddle", "MouseX", "MouseY", "MouseWheel",
     "PadA", "PadB", "PadX", "PadY", "PadLeftBumper", "PadRightBumper", "PadBack", "PadStart", "PadLeftThumb", "PadRightThumb",
     "PadUp", "PadRight", "PadDown", "PadLeft",
@@ -56,6 +56,10 @@ std::vector<InputAction> InputMap::builtIn() {
             // Not Ctrl: together with the keys for walking, it would be a shortcut of the editor.
             {"Crouch", K::Button, {{S::C, {1, 0}}, {S::PadB, {1, 0}}}},
             {"Walk", K::Button, {{S::LeftAlt, {1, 0}}}}};  // a stick that is not pushed all the way does the same
+}
+
+bool InputMap::uses(InputSource source) const {
+    return std::any_of(actions.begin(), actions.end(), [&](const InputAction& a) { return std::any_of(a.bindings.begin(), a.bindings.end(), [&](const InputBinding& b) { return b.source == source; }); });
 }
 
 const InputAction* InputMap::find(const std::string& name) const {

@@ -2,6 +2,7 @@
 
 #include "core/Jobs.h"
 #include "render/MeshLibrary.h"
+#include "scene/SceneJson.h"
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
@@ -792,6 +793,66 @@ const Rig* animation::rigOf(const MeshRenderer* mesh, const Animator* a) { retur
 
 void animation::start(Scene& scene) { scene.registry().clear<AnimatorState>(); }
 
+SceneJson::json animation::save(const Scene& scene) {
+    using SceneJson::json;
+    json list = json::array();
+    for (const auto [e, s] : scene.registry().view<const AnimatorState>().each()) {
+        if (!s.rig || s.preview || s.generation != MeshLibrary::generation()) continue;
+        json layers = json::array(), parameters = json::object();
+        for (const auto& layer : s.layers) {
+            json playing = json::array();
+            for (const Playing& p : layer) {
+                json j = {{"phase", p.phase}, {"before", p.before}, {"fade", p.fade}, {"faded", p.faded}};
+                if (p.state >= 0) j["state"] = p.state;
+                else if (p.clip >= 0 && static_cast<size_t>(p.clip) < s.rig->clips.size()) j["clip"] = s.rig->clips[static_cast<size_t>(p.clip)].name;
+                else continue;
+                playing.push_back(std::move(j));
+            }
+            layers.push_back(std::move(playing));
+        }
+        for (size_t i = 0; i < s.parameters.size() && i < s.source.parameters.size(); ++i) parameters[s.source.parameters[i].name] = s.parameters[i];
+        list.push_back({{"id", scene.id(e)}, {"layers", std::move(layers)}, {"parameters", std::move(parameters)}, {"lift", s.lift}});
+    }
+    return list;
+}
+
+void animation::restore(Scene& scene, const SceneJson::json& saved) {
+    for (const auto& j : saved) {
+        const entt::entity  e    = scene.findById(j.at("id").get<EntityId>());
+        const Animator*     a    = e == entt::null ? nullptr : scene.find<Animator>(e);
+        const Source        from = sourceOf(e == entt::null ? nullptr : scene.find<MeshRenderer>(e), a);
+        if (!a || !from.rig) continue;
+        AnimatorState& s = scene.registry().get_or_emplace<AnimatorState>(e);
+        prepare(s, *a, from);
+        const auto& layers = j.at("layers");
+        for (size_t l = 0; l < s.layers.size() && l < layers.size(); ++l) {
+            std::vector<Playing> list;
+            for (const auto& item : layers[l]) {
+                Playing p;
+                p.state = item.value("state", -1);
+                if (p.state >= static_cast<int>(a->layers[l].states.size())) continue;
+                if (p.state < 0) {  // the model may have changed since
+                    const std::string name = item.value("clip", "");
+                    const auto        clip = std::find_if(from.rig->clips.begin(), from.rig->clips.end(), [&](const auto& c) { return c.name == name; });
+                    if (clip == from.rig->clips.end()) continue;
+                    p.state = -1;
+                    p.clip  = static_cast<int>(clip - from.rig->clips.begin());
+                }
+                p.phase  = std::clamp(item.at("phase").get<double>(), 0.0, 1e9);
+                p.before = std::clamp(item.at("before").get<double>(), 0.0, 1e9);
+                p.fade   = item.at("fade").get<float>();
+                p.faded  = item.at("faded").get<float>();
+                list.push_back(p);
+            }
+            if (!list.empty() || layers[l].empty()) s.layers[l] = std::move(list);
+        }
+        const auto& parameters = j.at("parameters");
+        for (size_t i = 0; i < s.parameters.size(); ++i) s.parameters[i] = parameters.value(a->parameters[i].name, s.parameters[i]);
+        const auto lift = j.at("lift").get<std::vector<float>>();
+        if (lift.size() == s.lift.size()) s.lift = lift;
+    }
+}
+
 void animation::update(Scene& scene, float dt, const Context& context, std::vector<Fired>& fired, std::vector<entt::entity>* moved) {
     std::vector<Item> items = collect(scene);
     // First the state machines. Entities stay where they are, as others may look at them.
@@ -1158,6 +1219,13 @@ bool animation::setUpWalking(Scene& scene, entt::entity e) {
     if (!made) return false;
     if (old) made->clipFiles = old->clipFiles, made->morphs = old->morphs, made->rootMotion = old->rootMotion;
     scene.registry().emplace_or_replace<Animator>(e, std::move(*made));
+    return true;
+}
+
+bool animation::setUpNavigator(Scene& scene, entt::entity e) {
+    if (!setUpWalking(scene, e)) return false;
+    const auto& points = scene.find<Animator>(e)->layers[0].states[0].points;
+    scene.registry().get_or_emplace<Navigator>(e).speed = points[std::min<size_t>(points.size() - 1, 1)].at.x;  // the calmest way to walk
     return true;
 }
 

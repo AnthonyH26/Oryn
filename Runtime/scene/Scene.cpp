@@ -17,7 +17,25 @@ const glm::vec3 kPalette[] = {
     {0.62f, 0.48f, 0.90f}, {0.95f, 0.52f, 0.74f}, {0.35f, 0.82f, 0.78f}, {0.85f, 0.85f, 0.82f},
 };
 
+std::pair<std::string, std::string> sorted(const std::string& a, const std::string& b) { return a < b ? std::pair(a, b) : std::pair(b, a); }
+
 }  // namespace
+
+bool CollisionLayers::collide(const std::string& a, const std::string& b) const { return !std::binary_search(apart.begin(), apart.end(), sorted(a, b)); }
+
+void CollisionLayers::setCollide(const std::string& a, const std::string& b, bool collide) {
+    const auto pair = sorted(a, b);
+    const auto it   = std::lower_bound(apart.begin(), apart.end(), pair);
+    const bool there = it != apart.end() && *it == pair;
+    if (collide && there) apart.erase(it);
+    if (!collide && !there) apart.insert(it, pair);
+}
+
+void CollisionLayers::remove(const std::string& name) {
+    if (names.front() == name) return;
+    std::erase(names, name);
+    std::erase_if(apart, [&](const auto& pair) { return pair.first == name || pair.second == name; });
+}
 
 entt::entity Scene::findById(EntityId id) const {
     const auto it = byId_.find(id);
@@ -232,6 +250,36 @@ entt::entity Scene::addCamera(GameCamera::Mode mode, const Transform& transform)
     d.transform = transform;
     d.get<GameCamera>().emplace().setMode(mode);
     return append(std::move(d));
+}
+
+entt::entity Scene::addEffect(ParticleEmitter::Effect effect, const glm::vec3& position) {
+    static const char* const kNames[] = {"Fire", "Smoke", "Sparks"};
+    EntityData d;
+    d.name               = uniqueName(kNames[static_cast<int>(effect)]);
+    d.transform.position = position;
+    d.get<ParticleEmitter>().emplace().setEffect(effect);
+    if (effect == ParticleEmitter::Effect::Fire) {
+        Light& light    = d.get<Light>().emplace();
+        light.color     = {1.0f, 0.62f, 0.30f};
+        light.intensity = 4.0f;
+        light.range     = 8.0f;
+        light.shadows   = false;  // it would shine from within its fuel
+    }
+    return append(std::move(d));
+}
+
+entt::entity Scene::addUi(UiElement::Kind kind, entt::entity parent) {
+    static const char* const kNames[] = {"Panel", "Text", "Picture", "Button", "Slider", "Toggle", "Bar"};
+    EntityData d;
+    d.name        = uniqueName(kNames[static_cast<int>(kind)]);
+    UiElement& ui = d.get<UiElement>().emplace();
+    ui.setKind(kind);
+    if (kind == UiElement::Kind::Text || kind == UiElement::Kind::Button || kind == UiElement::Kind::Toggle) ui.text = kNames[static_cast<int>(kind)];
+    if (kind == UiElement::Kind::Slider || kind == UiElement::Kind::Bar) ui.value = 0.5f;
+    if (kind == UiElement::Kind::Panel) ui.size = {480.0f, 0.0f};
+    const entt::entity e = append(std::move(d));
+    if (parent != entt::null) setParent(e, parent, entt::null, false);
+    return e;
 }
 
 entt::entity Scene::addPlayer(const glm::vec3& position) {

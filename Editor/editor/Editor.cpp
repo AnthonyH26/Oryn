@@ -156,9 +156,13 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawEvents();
     drawAnimationWindow();
     drawMixer();
+    drawLayers();
+    drawSavedGames();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
     handleShortcuts();
+    updateGameUi();
+    if (!playing()) particles_.update(scene_, deltaSeconds, false);
     drawViewportOverlay();
     drawGizmo();            // before picking so ImGuizmo::IsOver() is current
     handleViewportInput();
@@ -263,6 +267,14 @@ void Editor::drawMenuBar() {
             drawAddLightMenu();
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("Particles")) {
+            drawAddParticlesMenu();
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("User Interface")) {
+            drawAddUiMenu();
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu("Camera")) {
             drawAddCameraMenu();
             ImGui::EndMenu();
@@ -286,6 +298,14 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Which keys and buttons do what in the game");
         ImGui::MenuItem("Sound Mixer", nullptr, &showMixer_);
         ImGui::SetItemTooltip("Volumes of music, effects and more, and what is playing");
+        ImGui::MenuItem("Saved Games", nullptr, &showSaves_);
+        ImGui::SetItemTooltip("Save the running game, and go on from there at any time");
+        ImGui::MenuItem("Collision Layers", nullptr, &showLayers_);
+        ImGui::SetItemTooltip("Which objects pass through each other");
+        ImGui::MenuItem("Game UI", nullptr, &showGameUi_);
+        ImGui::SetItemTooltip("Whether the menus and displays of the game are shown while editing");
+        ImGui::MenuItem("Walkable Ground", nullptr, &showWalkable_);
+        ImGui::SetItemTooltip("Shows where characters with a Navigator can walk. The settings are in Environment");
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();
@@ -324,9 +344,22 @@ void Editor::drawHierarchy() {
     if (ui::iconTile(ui::Icon::Sound, "Sound", ImVec2(tileW, ui::px(56)))) addSoundFile("", nullptr);
     ImGui::SameLine();
     if (ui::iconTile(ui::Icon::Import, "Model...", ImVec2(tileW, ui::px(56)))) importModel();
+    ImGui::SameLine();
+    if (ui::iconTile(ui::Icon::Interface, "UI", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addUi");
+    ImGui::SetItemTooltip("Menus and displays of the game: texts, buttons and more, over the picture");
+    if (ui::iconTile(ui::Icon::Fire, "Particles", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addParticles");
+    ImGui::SetItemTooltip("Fire, smoke, sparks and the like");
     ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##addLight")) {
         drawAddLightMenu();
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopup("##addParticles")) {
+        drawAddParticlesMenu();
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginPopup("##addUi")) {
+        drawAddUiMenu();
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("##addCamera")) {
@@ -534,8 +567,10 @@ void Editor::drawEntityRow(entt::entity e, bool hasChildren) {
     const Surface*      surface = mesh ? scene_.find<Surface>(e) : nullptr;
     const ui::Icon      icon    = scene_.has<PlayerController>(e) ? ui::Icon::Player
                                 : mesh                            ? ui::primitiveIcon(mesh->shape)
+                                : scene_.has<ParticleEmitter>(e)  ? ui::Icon::Fire
                                 : light                           ? ui::Icon::Light
                                 : scene_.has<GameCamera>(e)       ? ui::Icon::Camera
+                                : scene_.has<UiElement>(e)        ? ui::Icon::Interface
                                 : scene_.has<AudioSource>(e) || scene_.has<AudioListener>(e) ? ui::Icon::Sound
                                                                   : ui::Icon::Move;  // only a place
     const glm::vec3     color   = surface ? surface->color : light && !mesh ? light->color : glm::vec3(0.6f);
@@ -594,15 +629,19 @@ void Editor::drawInspector() {
         if (detach) scene_.setParent(e, entt::null);
         if (select) scene_.selected = parent;
     }
-    drawTransform(e);
+    if (!scene_.has<UiElement>(e) || scene_.has<MeshRenderer>(e)) drawTransform(e);
+    if (componentSection<UiElement>(e, "User Interface")) drawUi(e);
 
     if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(*scene_.find<MeshRenderer>(e));
     if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
     if (componentSection<Animator>(e, "Animation")) drawAnimation(e);
     if (componentSection<BoneAttachment>(e, "Bone")) drawAttachment(e);
     if (componentSection<Light>(e, "Light")) drawLight(*scene_.find<Light>(e));
+    if (componentSection<ParticleEmitter>(e, "Particles")) drawParticles(e);
     if (componentSection<RigidBody>(e, "Physics")) drawPhysics(*scene_.find<RigidBody>(e), scene_.has<PlayerController>(e));
+    if (componentSection<Joint>(e, "Joint")) drawJoint(e);
     if (componentSection<PlayerController>(e, "Player")) drawPlayer(*scene_.find<PlayerController>(e));
+    if (componentSection<Navigator>(e, "Navigator")) drawNavigator(e);
     if (componentSection<GameCamera>(e, "Camera")) drawCamera(e);
     if (componentSection<AudioSource>(e, "Sound")) drawSound(e);
     if (componentSection<Scripts>(e, "Scripts")) drawScripts(e);
@@ -683,17 +722,22 @@ void Editor::drawAddComponent(entt::entity e) {
             else registry.emplace<C>(e);
             // A character walks at once, unless its animations have been set up already.
             if constexpr (std::is_same_v<C, PlayerController>) if (const Animator* a = scene_.find<Animator>(e); a && a->simple()) animation::setUpPlayer(scene_, e);
+            if constexpr (std::is_same_v<C, Navigator>) if (const Animator* a = scene_.find<Animator>(e); a && a->simple()) animation::setUpNavigator(scene_, e);
         }
         ImGui::SetItemTooltip("%s", tip);
     };
     item.operator()<MeshRenderer>("Mesh", "A shape or model that can be seen");
     item.operator()<Surface>("Material", "Colour, roughness, metal and textures of the mesh");
     item.operator()<Light>("Light", "Point, spot or directional");
+    item.operator()<ParticleEmitter>("Particles", "Fire, smoke, sparks and the like");
     item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
+    item.operator()<Joint>("Joint", "Connects its physics with another object: hinge, slider, ball, spring or fixed");
     item.operator()<PlayerController>("Player", "Controlled with WASD and Space in play mode");
+    item.operator()<Navigator>("Navigator", "Walks by itself to where scripts send it, or follows another object");
     item.operator()<GameCamera>("Camera", "Shows the game in play mode: fixed, following, or in first or third person");
     item.operator()<AudioSource>("Sound", "Plays a sound file");
     item.operator()<Scripts>("Scripts", "Game code in Python");
+    item.operator()<UiElement>("User Interface", "A part of the game's menus and displays, drawn over the picture");
     item.operator()<AudioListener>("Listener", "Where the game is heard from; otherwise that is the camera");
     if (animation::rigOf(scene_.find<MeshRenderer>(e))) item.operator()<Animator>("Animation", "Plays the clips of the model");
     const entt::entity parent = scene_.parent(e);
@@ -931,6 +975,7 @@ void Editor::drawPhysics(RigidBody& body, bool player) {
     ImGui::SetItemTooltip("Static objects never move; dynamic ones fall and collide in play mode.\nThings pass through a trigger, which reports what enters and leaves (View > Game Events).");
     ImGui::EndDisabled();
 
+    chooseLayer(body.layer);
     if (player || body.type == RigidBody::Type::Dynamic) {
         ui::propertyLabel("Mass");
         ImGui::DragFloat("##mass", &body.mass, 0.05f, 0.01f, 100000.0f, "%.2f kg", ImGuiSliderFlags_AlwaysClamp);
@@ -1043,6 +1088,23 @@ void Editor::drawEnvironment() {
         ui::propertyLabel("Floor");
         checkbox("##floor", &env.groundCollision);
         ImGui::SetItemTooltip("Objects land on the grid even where there is no ground object");
+        if (ImGui::Button("Collision layers...", ImVec2(-FLT_MIN, 0))) showLayers_ = true;
+
+        ImGui::Dummy(ImVec2(0, ui::px(4)));
+        ui::sectionHeader("Walkable Ground");
+        NavigationSettings& nav = env.navigation;
+        ui::propertyLabel("Show");
+        checkbox("##walkable", &showWalkable_);
+        ImGui::SetItemTooltip("Where characters with a Navigator can walk");
+        ui::propertyLabel("Radius");
+        ImGui::DragFloat("##navRadius", &nav.radius, 0.01f, 0.1f, 10.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How far they keep from walls: half of their width");
+        ui::propertyLabel("Height");
+        ImGui::DragFloat("##navHeight", &nav.height, 0.01f, 0.2f, 50.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Steps");
+        ImGui::DragFloat("##navClimb", &nav.climb, 0.01f, 0.05f, 10.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Slopes");
+        ImGui::DragFloat("##navSlope", &nav.slope, 0.2f, 0.0f, 85.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
         ImGui::EndDisabled();
     }
     ImGui::End();
@@ -1160,6 +1222,7 @@ void Editor::drawPerformance() {
             row("Triangles", grouped(r.triangles), "In the picture, without shadows");
             row("Draw calls", grouped(r.drawCalls), "Objects with the same mesh are drawn together");
             row("Lights", grouped(r.lights), "That reach into the picture");
+            if (r.particles) row("Particles", grouped(r.particles), "Moved and drawn by the graphics card");
             row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
             row("GPU memory", number("%.0f MB", static_cast<double>(r.gpuMemoryUsed) / 1048576.0), "Used by meshes, textures and buffers");
             row("RAM", number("%.0f MB", static_cast<double>(perf_.processMemory) / 1048576.0), "Allocated by the engine");
@@ -1251,6 +1314,8 @@ bool Editor::projectToScreen(const glm::vec3& world, glm::vec2& screen) const {
 // frame of play mode.
 void Editor::drawViewportOverlay() {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    if (showWalkable_) drawWalkable();
+    drawUiFrame();
     if (playing()) {
         dl->AddRect(ImVec2(viewportPos_.x, viewportPos_.y),
                     ImVec2(viewportPos_.x + viewportSize_.x, viewportPos_.y + viewportSize_.y),
@@ -1306,6 +1371,7 @@ void Editor::drawViewportOverlay() {
     for (const auto [e, body] : scene_.registry().view<const RigidBody>().each()) {
         if (!scene_.has<MeshRenderer>(e) && (e == selected || body.type == RigidBody::Type::Trigger)) drawBody(e, e == selected);
     }
+    if (selected != entt::null && scene_.has<Joint>(selected)) drawJointLines(selected);
     for (const auto [e, camera] : scene_.registry().view<const GameCamera>().each()) {
         glm::vec2 p;
         if (!projectToScreen(scene_.world(e).position, p)) continue;
@@ -1324,7 +1390,7 @@ void Editor::drawViewportOverlay() {
     }
 }
 
-bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e) || scene_.hasChildren(e); }
+bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e) || scene_.has<ParticleEmitter>(e) || scene_.hasChildren(e); }
 
 bool Editor::hasDirection(entt::entity e) const {
     const Light* light = scene_.find<Light>(e);
@@ -1332,7 +1398,7 @@ bool Editor::hasDirection(entt::entity e) const {
 }
 
 void Editor::drawGizmo() {
-    if (scene_.selected == entt::null || playing() || lookThrough_) return;
+    if (scene_.selected == entt::null || playing() || lookThrough_ || scene_.has<UiElement>(scene_.selected)) return;
     Transform&           transform = scene_.transform(scene_.selected);
     const bool           child     = scene_.parent(scene_.selected) != entt::null;
     const WorldTransform world     = scene_.world(scene_.selected);
@@ -1395,7 +1461,8 @@ void Editor::handleShortcuts() {
     }
     if (!playing() && ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelected();
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        if (devices_.mouseCaptured()) captureMouse(false);
+        if (playing() && scene_.environment.input.uses(InputSource::Escape)) {}  // it is the game's; Ctrl+P also frees the mouse
+        else if (devices_.mouseCaptured()) captureMouse(false);
         else if (lookThrough_) viewCamera(entt::null, 0.0f);
         else scene_.selected = entt::null;
     }
@@ -1420,6 +1487,7 @@ void Editor::handleViewportInput() {
     // Cameras of the scene are moved by their settings. In first and third person, the user can look around.
     const bool own = viewedCamera() == entt::null;
     if (mouseLook()) {
+        if (editGameUi()) return;
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !paused_) captureMouse(true);
         else if (ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f)) camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
         return;
@@ -1437,6 +1505,7 @@ void Editor::handleViewportInput() {
         camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
     }
 
+    if (editGameUi()) return;
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
         scene_.selected = pick({io.MousePos.x, io.MousePos.y});
     }

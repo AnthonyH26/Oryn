@@ -20,6 +20,7 @@ namespace SceneJson {
 using json = nlohmann::ordered_json;
 
 json toJson(const glm::vec3& v);
+json toJson(const glm::quat& q);  // w, x, y, z
 
 // Everything that the text of a scene file refers to, by the path as written there. `owner` is the JSON object that contains it.
 enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script };
@@ -30,12 +31,18 @@ void forEachFile(json& scene, const std::function<void(FileUse use, json& path, 
 json toJson(const EntityData& e, const std::filesystem::path& baseDir);
 json toJson(const Environment& env);
 json toJson(const AudioSettings& audio);
+json toJson(const CollisionLayers& layers);  // for each one the names of those that it passes through
 
 void read(const json& j, const char* key, glm::vec3& out);
 void read(const json& j, const char* key, float& out, float min, float max);
+void read(const json& j, const char* key, glm::quat& out);
 // "parent" is left to the caller. A component that the entity doesn't have yet is added with defaults; null removes it.
 // Sets `warning` if a model or texture cannot be loaded.
 void read(const json& j, EntityData& e, const std::filesystem::path& baseDir, std::string& warning);
+// All entities with their ids, and the environment: what a scene file contains, except for the camera of the editor. Reading loads
+// the models, textures and sounds on all cores. The ids are only those of the file; see Scene::load() and setState().
+json toJson(const SceneState& state, const std::filesystem::path& baseDir);
+void read(json& j, SceneState& state, const std::filesystem::path& baseDir, std::string& warning);
 // Single components of live entities, by their key.
 bool has(const Scene& scene, entt::entity e, const std::string& key);
 json component(const Scene& scene, entt::entity e, const std::string& key, const std::filesystem::path& baseDir);  // null if it has none
@@ -46,6 +53,7 @@ void read(const json& j, ScriptValue& value);
 
 void read(const json& j, Environment& env);  // without the input
 void read(const json& j, AudioSettings& audio);  // adds or changes the given groups; null removes one
+void read(const json& j, CollisionLayers& layers);  // likewise
 
 // [{"name", "kind", "bindings": [{"source", "direction"}]}]. Reading replaces all actions.
 json toJson(const InputMap& input);

@@ -27,12 +27,39 @@ struct AudioSettings {
     bool operator==(const AudioSettings&) const = default;
 };
 
+// Which bodies pass through each other. Each RigidBody is in one of the layers; if that doesn't exist, in the first one.
+struct CollisionLayers {
+    static constexpr size_t kMax = 16;
+
+    std::vector<std::string>                         names{"Default"};  // never empty
+    std::vector<std::pair<std::string, std::string>> apart;             // those that don't collide; both sorted
+
+    bool collide(const std::string& a, const std::string& b) const;
+    void setCollide(const std::string& a, const std::string& b, bool collide);
+    void remove(const std::string& name);  // not the first one
+
+    bool operator==(const CollisionLayers&) const = default;
+};
+
+// Whom the walkable ground is made for.
+struct NavigationSettings {
+    float radius = 0.4f;   // metres to keep from walls
+    float height = 1.8f;
+    float climb  = 0.35f;  // the highest step
+    float slope  = 45.0f;  // degrees
+
+    bool operator==(const NavigationSettings&) const = default;
+};
+
 struct Environment {
     float     ambient = 1.0f;  // light of the sky; only while the scene has a sun, see Scene::sun()
     glm::vec3 background{0.105f, 0.11f, 0.125f};
 
     float gravity         = 9.81f;
     bool  groundCollision = true;  // invisible floor at y = 0
+
+    CollisionLayers    collision;
+    NavigationSettings navigation;
 
     float     exposure = 1.0f;  // brightness of the picture
     float     fog      = 0.0f;  // density per metre; 0 = none
@@ -107,6 +134,8 @@ public:
     entt::entity addCamera(GameCamera::Mode mode, const Transform& transform);
     entt::entity addSound(const std::string& path, int soundId, const glm::vec3& position);  // named after the file, if any
     entt::entity addPlayer(const glm::vec3& position);
+    entt::entity addEffect(ParticleEmitter::Effect effect, const glm::vec3& position);  // fire also shines
+    entt::entity addUi(UiElement::Kind kind, entt::entity parent = entt::null);  // with a sample text, if it has one
     entt::entity addModel(int modelId, const glm::vec3& position, const std::string& name = "");  // called like the file by default
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
     // Both include everything beneath the entity, and do nothing for null.
@@ -130,6 +159,8 @@ public:
     void rebuild(const Environment& env, size_t count, const std::function<const EntityData&(size_t)>& entity, EntityId selection);
     // Replaces everything by a scene from a file, whose ids are only used to resolve references.
     void     load(SceneState state);
+    EntityId nextId() const { return nextId_; }  // of the next entity; ids are never used again
+    void     reserveIds(EntityId next) { nextId_ = std::max(nextId_, next); }
     EntityId selectedId() const { return selected == entt::null ? 0 : id(selected); }
 
 private:

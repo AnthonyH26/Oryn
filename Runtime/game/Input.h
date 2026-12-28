@@ -15,7 +15,7 @@ enum class InputSource : int {
     A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
     Key0, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9,
     Space, Enter, Tab, Backspace, Up, Down, Left, Right,
-    LeftShift, RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt,
+    LeftShift, RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt, Escape,
     MouseLeft, MouseRight, MouseMiddle, MouseX, MouseY, MouseWheel,
     PadA, PadB, PadX, PadY, PadLeftBumper, PadRightBumper, PadBack, PadStart, PadLeftThumb, PadRightThumb,
     PadUp, PadRight, PadDown, PadLeft,
@@ -56,6 +56,7 @@ struct InputMap {
     static std::vector<InputAction> builtIn();
     static void                     setDefaults(std::vector<InputAction> actions);  // main thread, when a project is opened
     const InputAction*              find(const std::string& name) const;
+    bool                            uses(InputSource source) const;  // whether it is bound to an action
 
     bool operator==(const InputMap&) const = default;
 };

@@ -78,6 +78,8 @@ SoundStream::SoundStream(std::shared_ptr<const SoundData> sound) : sound_(std::m
 
 SoundStream::~SoundStream() { ma_decoder_uninit(&decoder_->decoder); }
 
+void SoundStream::seek(uint64_t frame) { ma_decoder_seek_to_pcm_frame(&decoder_->decoder, frame); }
+
 void SoundStream::read(std::vector<float>& out, size_t frames, bool loop) {
     const auto channels = static_cast<size_t>(sound_->channels);
     bool       restarted = false;

@@ -95,6 +95,18 @@ class Script:
     def on_animation(self, event: Event) -> None:
         """An event of the entity's animation, such as a step; event.text is its name."""
     def on_sound_end(self, event: Event) -> None: ...
+    def on_arrive(self, event: Event) -> None:
+        """Its navigator is where it should go; or event.text is "unreachable", and it is as near as it can be."""
+    def on_click(self, event: Event) -> None:
+        """A button was clicked: of this entity, or anywhere beneath it. So one script on a menu can serve all of its
+        buttons: if event.name == "Start": game.load_scene("Level1")"""
+    def on_change(self, event: Event) -> None:
+        """A slider or toggle was moved, on this entity or beneath it: event.entity.ui.value"""
+    def on_load(self) -> None:
+        """A saved game was loaded, instead of start(). All attributes have their values again, and timers and listeners go on; only
+        what cannot be saved, such as an open file, has to be set again. self.entity and everything else exists already."""
+    def on_joint_break(self, event: Event) -> None:
+        """Its joint, or one that is connected to it, broke; the component joint is gone now."""
     def on_destroy(self) -> None:
         """The entity has just been removed. Not called when the game stops."""
 
@@ -135,6 +147,28 @@ class RigidBody(Component):
     mass: float
     friction: float
     bounciness: float
+    layer: str | None  # see View > Collision Layers
+
+class Joint(Component):
+    """Connects the entity's body with another one. A door opens by itself with: entity.joint.goal = 90"""
+    type: Literal["fixed", "hinge", "slider", "ball", "spring"]
+    target: int | Entity | None  # reads as an id; None = the world
+    anchor: Vec3Like
+    axis: Vec3Like | None
+    limited: bool | None
+    min: float | None  # degrees or metres from the start
+    max: float | None
+    motor: Literal["off", "speed", "position"] | None
+    speed: float | None
+    goal: float | None  # where the motor "position" goes
+    force: float | None  # limit of the motor
+    friction: float | None
+    stiffness: float | None
+    damping: float | None
+    target_anchor: Vec3Like | None
+    length: float | None
+    break_force: float
+    collide: bool
 
 class Player(Component):
     move_speed: float
@@ -151,6 +185,79 @@ class Player(Component):
     max_slope: float
     push_force: float
     turn_speed: float
+
+class Navigator(Component):
+    """Walks by itself, see Entity.go_to(). An enemy that chases: enemy.navigator.target = player"""
+    speed: float
+    acceleration: float
+    turn_speed: float
+    stop_distance: float
+    target: int | Entity | None  # follows it; reads as an id
+    avoid: bool
+
+class Ui(Component):
+    """A part of the game's menus and displays, over the picture. It lies within its parent, if that has one too, and
+    otherwise on the screen, which is 1080 units high whatever its size. While a button, slider or toggle can be seen, the
+    pointer is free and the player's mouse doesn't turn the view.
+        label = game.spawn(name="Score", ui={"kind": "text", "text": "0", "anchor": (1, 0), "offset": (-40, 30), "font_size": 48})
+        label.ui.text = str(score)"""
+    kind: Literal["panel", "text", "image", "button", "slider", "toggle", "bar"]
+    visible: bool  # with everything in it
+    enabled: bool
+    order: int  # higher ones are in front, or come later in a column
+    anchor: tuple[float, float]  # (0, 0) upper left corner of the parent, (0.5, 0.5) centre, (1, 1) lower right corner
+    offset: tuple[float, float]  # units to the right and down from there
+    size: tuple[float, float]  # 0 = as large as its contents
+    stretch: tuple[float, float]  # added to it: this part of the parent's size; along a column or row, a share of what is left
+    layout: Literal["free", "column", "row"]  # of those within it
+    gap: float
+    padding: float
+    color: Vec3Like
+    opacity: float
+    radius: float  # of the corners
+    text: str
+    text_color: Vec3Like
+    font_size: float
+    align: Literal["left", "center", "right"]
+    image: str | None  # file
+    value: float | None  # of sliders and bars; of toggles, 1 = on
+    min: float | None
+    max: float | None
+    step: float | None  # 0 = any value
+    fill_color: Vec3Like | None
+
+class Particles(Component):
+    """Sends out fire, smoke, sparks and the like, along its +Y. Setting the effect sets everything else to what suits it.
+        game.spawn(name="Smoke", position=(0, 1, 0), particles={"effect": "smoke", "rate": 20})
+    For something short, such as a hit, use Entity.burst()."""
+    effect: Literal["fire", "smoke", "sparks"]
+    active: bool  # sends some out; those that are there live on
+    rate: float  # per second
+    burst: int  # so many at once when it becomes active
+    duration: float  # seconds after which it stops; 0 = never
+    warm: bool  # starts as if it had been running for a while
+    lifetime: float
+    variation: float  # 0 to 1: how much lifetimes, speeds and sizes differ
+    area: Vec3Like  # metres: the box in which they start
+    speed: float
+    spread: float  # degrees: the whole angle of the cone; 360 = in all directions
+    gravity: float  # 1 = falls like everything else, negative = rises
+    drag: float
+    turbulence: float
+    size: float
+    end_size: float
+    stretch: float  # seconds: as long as the way they go in this time
+    spin: float
+    color: Vec3Like  # at first
+    end_color: Vec3Like  # at last
+    opacity: float
+    fade_in: float  # part of the life
+    brightness: float
+    additive: bool  # shines, like fire; otherwise it covers what is behind it, like smoke
+    lit: bool  # by the lights of the scene
+    detail: float  # 0 = smooth and round, 1 = ragged
+    attached: bool  # the particles move along with the entity
+    texture: str  # file
 
 class Camera(Component):
     mode: Literal["fixed", "follow", "firstPerson", "thirdPerson"]
@@ -263,7 +370,11 @@ class Entity:
     material: Material | None
     light: Light | None
     rigid_body: RigidBody | None
+    joint: Joint | None
     player: Player | None
+    navigator: Navigator | None
+    ui: Ui | None
+    particles: Particles | None
     camera: Camera | None
     animation: Animation | None
     attachment: Attachment | None
@@ -289,6 +400,21 @@ class Entity:
     def apply_force(self, newtons: Vec3Like) -> None:
         """For this frame; call it in each update()."""
     def apply_impulse(self, newton_seconds: Vec3Like, point: Vec3Like | None = None) -> None: ...
+    @property
+    def joint_position(self) -> float:
+        """Of its joint: degrees or metres from where it started; of springs, the length."""
+
+    # Walking by itself, with a navigator.
+    def go_to(self, goal: Vec3Like) -> bool:
+        """To a place on the ground, or above it. False if there is no way; then it goes as near as it can. See on_arrive()."""
+    def stop(self) -> None:
+        """Stands still, and no longer follows anybody."""
+    @property
+    def navigating(self) -> bool:
+        """Whether it is on its way."""
+
+    def burst(self, count: int) -> None:
+        """So many particles at once, also if its emitter is not active. They live on if the entity is destroyed."""
 
     # Animation.
     def play(self, state: str, fade: float = 0.2, layer: int = 0) -> bool:
@@ -355,7 +481,13 @@ class Hit:
     def distance(self) -> float: ...
 
 type EventType = Literal["collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed",
-                         "animation", "soundStart", "soundEnd", "log", "error"]
+                         "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "log", "error"]
+
+class SavedGame:
+    name: str
+    scene: str  # such as "Level1"
+    date: float  # as in time.time()
+    time: float  # of the game, in seconds
 
 class Game:
     @property
@@ -363,6 +495,11 @@ class Game:
         """Seconds since the start of the game."""
     @property
     def delta_time(self) -> float: ...
+    time_scale: float
+    """How fast time passes: 1 = normal, 0.5 = slow motion, 0 = everything stands still, such as behind a menu. update() is
+    still called then, with dt = 0, and the user interface still works."""
+    def click(self, element: Entity) -> bool:
+        """As if the player had clicked this button or toggle. False if it cannot be clicked at the moment."""
     @property
     def entities(self) -> list[Entity]: ...
     def find(self, name: str) -> Entity | None: ...
@@ -379,8 +516,16 @@ class Game:
     def cancel(self, timer: int) -> None: ...
     def on(self, type: EventType, function: Callable[[Event], Any], entity: Entity | None = None) -> None:
         """Calls it for all such events, or only for those of one entity."""
-    def raycast(self, origin: Vec3Like, direction: Vec3Like, distance: float = 1000, ignored: Entity | None = None) -> Hit | None:
-        """The first body on the way."""
+    def raycast(self, origin: Vec3Like, direction: Vec3Like, distance: float = 1000, ignored: Entity | None = None,
+                layers: list[str] | None = None) -> Hit | None:
+        """The first body on the way. Only in the given collision layers, if any."""
+    # The ground that characters can walk on: see View > Walkable Ground.
+    def find_path(self, start: Vec3Like, end: Vec3Like) -> list[Vec3]:
+        """The corners of the way; empty if there is none."""
+    def nearest_walkable(self, point: Vec3Like) -> Vec3 | None:
+        """Within 4 metres."""
+    def random_walkable(self, around: Vec3Like, radius: float) -> Vec3 | None:
+        """A place that can be reached from there, to wander about: self.entity.go_to(game.random_walkable(self.entity.position, 10))"""
     def play_sound(self, file: str, volume: float = 1, pitch: float = 1, loop: bool = False, group: str = "Effects",
                    position: Vec3Like | None = None, full_distance: float = 2, range: float = 30) -> int:
         """Without a position, it is heard everywhere. Returns a number for stop_sound(), or 0."""
@@ -396,6 +541,19 @@ class Game:
     def load_scene(self, file: str) -> None:
         """Goes on in another scene after this frame: load_scene("Level2") for one in the same folder as the current one. Nothing of
         the current scene stays, and its scripts end without on_destroy()."""
+    data: dict[Any, Any]
+    """For whatever belongs to the whole game, such as the score: it stays when another scene is loaded (except for entities), and
+    is a part of saved games. game.data["coins"] = game.data.get("coins", 0) + 1"""
+    def save_game(self, name: str) -> None:
+        """Saves everything as it is at the end of this frame, under a name such as "Slot 1". Attributes of scripts can be simple
+        values, lists, dicts, sets, entities, other scripts, objects of classes in script files, and methods. Timers and listeners are
+        saved if they call a method, such as self.explode, but not with a lambda. What is left out is logged."""
+    def load_game(self, name: str) -> bool:
+        """Goes on in a saved game after this frame; scripts can react in on_load(). False if there is none with this name."""
+    @property
+    def saved_games(self) -> list[SavedGame]:
+        """The latest first: for a menu, or to continue with game.saved_games[0].name"""
+    def delete_saved_game(self, name: str) -> bool: ...
     def quit(self) -> None:
         """Ends the program, or play mode in the editor."""
     def log(self, text: str) -> None: ...

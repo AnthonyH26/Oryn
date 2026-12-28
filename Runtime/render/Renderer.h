@@ -1,9 +1,11 @@
 #pragma once
 
+#include "particles/Particles.h"
 #include "render/GpuScene.h"
 #include "render/RenderStats.h"
 #include "render/Swapchain.h"
 #include "scene/WorldTransforms.h"
+#include "ui/GameUi.h"
 
 #include <entt/entity/entity.hpp>
 #include <glm/glm.hpp>
@@ -38,8 +40,13 @@ public:
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    // Draws the scene, then the UI draw data (may be null) on top.
-    void drawFrame(const Scene& scene, const Camera& camera, ImDrawData* ui);
+    // The user interface of a game. Only drawn within an area of the window.
+    struct Overlay {
+        std::span<const UiQuad> quads;
+        VkRect2D                area{};
+    };
+    // Draws the scene with these particles, then the overlay, then the UI draw data (may be null) on top.
+    void drawFrame(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui);
 
     // Reads back part of the next frame that is drawn (an empty rectangle means all of it).
     void captureNextFrame(VkRect2D area, CaptureCallback done);
@@ -66,12 +73,12 @@ private:
         VkQueryPool     timestamps     = VK_NULL_HANDLE;
 
         // Written by the CPU. The larger ones grow with the scene.
-        GpuBuffer uniforms, instances, lights, commandTemplate, views, palettes;
+        GpuBuffer uniforms, instances, lights, commandTemplate, views, palettes, quads, emitters, births, groups;
         // Written by the GPU: what to draw, and which lights reach which part of the view.
         GpuBuffer commands, visible, cells;
         GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
 
-        VkBuffer skins = VK_NULL_HANDLE, morphs = VK_NULL_HANDLE;  // that the descriptors refer to
+        VkBuffer skins = VK_NULL_HANDLE, morphs = VK_NULL_HANDLE, particles = VK_NULL_HANDLE;  // that the descriptors refer to
 
         GpuGarbage  garbage;
         RenderStats stats;
@@ -102,6 +109,8 @@ private:
         uint32_t                commandCount = 0, opaqueCommands = 0;
         std::vector<ShadowView> shadows;
         std::vector<Direct>     blended, grid, outline;
+        std::vector<Direct>     particles;           // drawable = emitter, instance = how many
+        uint32_t                particleGroups = 0;  // to be moved
     };
 
     struct PipelineDesc {
@@ -111,6 +120,8 @@ private:
         bool                shadowMap   = false;  // depth only, no MSAA
         bool                blend       = false;
         bool                cutout      = false;
+        bool                overlay     = false;  // no vertices and no depth
+        bool                particles   = false;  // no vertices, and colours are already multiplied with the opacity
     };
 
     void           createDescriptors();
@@ -125,7 +136,10 @@ private:
     void     reserve(Frame& frame, GpuBuffer& buffer, uint32_t binding, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory);
     void     bind(Frame& frame, VkBuffer buffer, uint32_t binding);
     Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
-    void     recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, ImDrawData* ui);
+    void     prepareParticles(Frame& frame, Particles& particles, const Camera& camera, Prepared& p);
+    void     drawTransparent(VkCommandBuffer cmd, const Prepared& p);
+    void     recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui);
+    uint32_t prepareOverlay(Frame& frame, const Overlay& overlay);
     void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);
     void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout);
     void     drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::vector<Direct>& draws);
@@ -156,6 +170,8 @@ private:
     VkPipeline            shadowCutoutPipeline_ = VK_NULL_HANDLE;
     VkPipeline            cullPipeline_         = VK_NULL_HANDLE;
     VkPipeline            lightsPipeline_       = VK_NULL_HANDLE;
+    VkPipeline            overlayPipeline_      = VK_NULL_HANDLE;
+    VkPipeline            moveParticlesPipeline_ = VK_NULL_HANDLE, particlesPipeline_ = VK_NULL_HANDLE;
 
     GpuImage                               shadowMap_;     // of the sun
     GpuImage                               lightShadows_;  // of the other lights: one array layer per view
@@ -172,5 +188,6 @@ private:
     RenderStats                        stats_;
 
     std::vector<Capture> captures_;
+    GpuBuffer            particleBuffer_;  // shared by all frames
     GpuBuffer            captureBuffer_;  // exists only while a capture is in flight
 };

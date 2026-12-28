@@ -59,8 +59,8 @@ public:
     // Stays where it is in the world. False if it would end up beneath itself.
     bool setParent(const Entity& parent);  // Entity() for none
 
-    // MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource,
-    // AudioListener or Scripts. set() adds or replaces it.
+    // MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource,
+    // AudioListener, UiElement, ParticleEmitter or Scripts. set() adds or replaces it.
     template <typename C> std::optional<C> get() const;
     template <typename C> void             set(const C& component);
     template <typename C> void             remove();
@@ -75,6 +75,16 @@ public:
     void      applyForce(const glm::vec3& newtons);          // for the current frame; call it in each one
     void      applyImpulse(const glm::vec3& newtonSeconds);  // at once
     void      applyImpulse(const glm::vec3& newtonSeconds, const glm::vec3& point);
+    float     jointPosition() const;  // of its Joint: degrees or metres from where it started; of springs, the length
+
+    // With a Navigator. False if there is no way there; then it goes as near as it can. The event Arrive tells when it is there.
+    // `goal` is a place on the ground or above it.
+    bool goTo(const glm::vec3& goal);
+    void stop();              // stands still; also ends following
+    bool navigating() const;  // whether it is on its way
+
+    // So many particles at once from its ParticleEmitter, even if that is not active. They live on if the entity is destroyed.
+    void burst(int count);
 
     // Of a model with an Animator. A state, or a clip that belongs to no state; false if there is neither.
     bool        play(const std::string& state, float fadeSeconds = 0.2f, int layer = 0);
@@ -100,16 +110,16 @@ private:
 };
 
 struct Event {
-    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, Log, Error, Count };
+    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, JointBreak, Arrive, Click, Change, Log, Error, Count };
 
     Type        type = Type::Log;
     float       time = 0.0f;  // seconds since the start of the game
     EntityId    entity = 0;   // for triggers, the area. 0 is the floor
-    EntityId    other  = 0;   // what it touches, or what entered
+    EntityId    other  = 0;   // what it touches, what entered, or what the joint held
     std::string name, otherName;  // of both, which may be gone by now
     glm::vec3   point{0.0f}, normal{0.0f};  // of a collision: where, and the direction from `entity` to `other`
     float       speed = 0.0f;               // of a collision, in m/s
-    std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound
+    std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound; Arrive: "" or "unreachable"; Change: the new value
 };
 const char* eventTypeName(Event::Type type);
 
@@ -130,6 +140,12 @@ struct SoundOptions {
     float                    fullDistance = 2.0f, range = 30.0f;  // see AudioSource
 };
 
+struct SavedGame {
+    std::string name, scene;  // the scene without folder and ending
+    double      date = 0.0;   // seconds since 1970
+    float       time = 0.0f;  // of the game
+};
+
 class Game {
 public:
     // Entities.
@@ -143,14 +159,27 @@ public:
     // Time, in seconds since the start of the game. Nothing passes while it is paused.
     float   time() const;
     float   deltaTime() const;
+    // How fast it passes: 1 = normal, 0.5 = slow motion, 0 = everything stands still, except for updates, the user interface and sounds.
+    void    setTimeScale(float scale);
+    float   timeScale() const;
     TimerId after(float seconds, std::function<void()> f);
     TimerId every(float seconds, std::function<void()> f);
     void    cancel(TimerId timer);
 
     const Input& input() const;
 
-    // The first body on the way. Trigger areas are ignored, as is the body of `ignored`.
-    std::optional<Hit> raycast(const glm::vec3& origin, const glm::vec3& direction, float distance = 1000.0f, const Entity& ignored = {}) const;
+    // As if the user had clicked this button or toggle; causes the event Click or Change. False if it cannot be clicked at the moment.
+    // While any UiElement can be, the pointer is free, and the game doesn't get the keys that work the menu.
+    bool click(const Entity& element);
+
+    // The first body on the way. Trigger areas are ignored, as is the body of `ignored`. Only in the given collision layers, if any.
+    std::optional<Hit> raycast(const glm::vec3& origin, const glm::vec3& direction, float distance = 1000.0f, const Entity& ignored = {},
+                               const std::vector<std::string>& layers = {}) const;
+
+    // The ground that characters can walk on, see NavigationSettings. All places are on it or above it.
+    std::vector<glm::vec3>   findPath(const glm::vec3& from, const glm::vec3& to) const;  // its corners; empty if there is no way
+    std::optional<glm::vec3> nearestWalkable(const glm::vec3& point) const;               // within 4 m
+    std::optional<glm::vec3> randomWalkable(const glm::vec3& around, float radius);       // one that can be reached from there
 
     // Sounds without an entity. The file is absolute, or relative to the working directory of the program.
     SoundId playSound(const std::string& file, const SoundOptions& options = {});
@@ -166,6 +195,18 @@ public:
     bool        loadScene(const std::string& file);
     std::string scene() const;  // the name of the current one, without folder and ending; "" if it was never saved
     void        quit();         // ends the program, or play mode in the editor
+
+    // Saved games. Everything goes on as it was: entities with their ids, bodies, animations, sounds, cameras, scripts and their timers.
+    // Not functions that are registered here; onGameStart() is called again, and can tell by restored(). Both happen after this frame, and
+    // return false if the name cannot be used or if there is no such game. Names are those of files, such as "Slot 1".
+    bool                   saveGame(const std::string& name);
+    bool                   loadGame(const std::string& name);
+    std::vector<SavedGame> savedGames() const;  // the latest first
+    bool                   deleteSavedGame(const std::string& name);
+    bool                   restored() const;    // whether the current scene comes from a saved game
+    // Values that stay when another scene is loaded, and are a part of saved games. Python has a game.data of its own.
+    void                       setValue(const std::string& name, const ScriptValue& value);
+    std::optional<ScriptValue> value(const std::string& name) const;
 
     // Called for as long as the game runs. Updates come before the physics of the frame, events after it.
     void onUpdate(std::function<void()> f);

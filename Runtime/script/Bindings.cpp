@@ -101,15 +101,22 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"mesh", {"shape", "model"}},
     {"material", {"color", "gradient", "roughness", "metallic", "emissive", "imported", "color_map", "normal_map", "metallic_roughness_map", "tiling"}},
     {"light", {"type", "color", "intensity", "range", "angle", "softness", "shadows"}},
-    {"rigidBody", {"type", "mass", "friction", "bounciness"}},
+    {"rigidBody", {"type", "mass", "friction", "bounciness", "layer"}},
+    {"joint", {"type", "target", "anchor", "axis", "limited", "min", "max", "motor", "speed", "goal", "force", "friction", "stiffness", "damping", "target_anchor",
+               "length", "break_force", "collide"}},
     {"player", {"move_speed", "sprint_speed", "walk_speed", "crouch_speed", "acceleration", "air_control", "jump_height", "jump_buffer", "coyote_time",
                 "crouch_height", "step_height", "max_slope", "push_force", "turn_speed"}},
+    {"navigator", {"speed", "acceleration", "turn_speed", "stop_distance", "target", "avoid"}},
     {"camera", {"mode", "target", "offset", "distance", "avoid_walls", "sensitivity", "invert_x", "invert_y", "fov", "near", "far", "automatic",
                 "start_time", "duration", "blend"}},
     {"animation", {"clip", "speed", "loop", "preset", "clip_files", "root_motion", "parameters", "layers", "events", "ik", "morphs"}},
     {"attachment", {"bone"}},
     {"sound", {"file", "start", "event", "volume", "pitch", "loop", "group", "spatial", "full_distance", "range"}},
     {"listener", {}},
+    {"ui", {"kind", "visible", "enabled", "order", "anchor", "offset", "size", "stretch", "layout", "gap", "padding", "color", "opacity", "radius", "text",
+            "text_color", "font_size", "align", "image", "value", "min", "max", "step", "fill_color"}},
+    {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "size",
+                   "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
     {"scripts", {"files"}}};
 
 const std::vector<const char*>& propertiesOf(const std::string& component) {
@@ -163,33 +170,7 @@ void apply(const oryn::Entity& entity, const std::string& key, const json& value
     if (!warning.empty()) throw std::runtime_error(warning);
 }
 
-// ---- Functions that are called later ----
-
-struct Later {
-    PyObject*             f;
-    std::filesystem::path folder;
-    ScriptHost*           host;
-
-    Later(nb::handle function) : f(function.inc_ref().ptr()), folder(currentFolder()), host(currentHost()) {
-        if (!PyCallable_Check(f)) {
-            Py_DECREF(f);
-            throw nb::type_error("a function is expected");
-        }
-    }
-    ~Later() { Py_DECREF(f); }
-    Later(const Later&) = delete;
-    Later& operator=(const Later&) = delete;
-
-    bool operator()(nb::handle argument = {}) const {
-        PyObject* result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
-        if (result) {
-            Py_DECREF(result);
-            return true;
-        }
-        host->report(0, takeProblem());
-        return false;
-    }
-};
+// ---- Events ----
 
 oryn::Event::Type eventType(const std::string& name) {
     const std::string wanted = camel(name);
@@ -457,6 +438,15 @@ NB_MODULE(oryn, m) {
         .def("apply_impulse", [](const PyEntity& e, const glm::vec3& f, std::optional<glm::vec3> point) {
                 if (point) e.get().applyImpulse(finite(f), finite(*point));
                 else e.get().applyImpulse(finite(f)); }, "newton_seconds"_a, "point"_a = nb::none())
+        .def_prop_ro("joint_position", [](const PyEntity& e) { return e.get().jointPosition(); })
+        .def("go_to", [](const PyEntity& e, const glm::vec3& goal) {
+                if (e.get().exists() && !e.get().get<Navigator>()) throw std::runtime_error("the entity has no navigator component");
+                return e.get().goTo(finite(goal)); }, "goal"_a)
+        .def("burst", [](const PyEntity& e, int count) {
+                if (e.get().exists() && !e.get().get<ParticleEmitter>()) throw std::runtime_error("the entity has no particles component");
+                e.get().burst(count); }, "count"_a)
+        .def("stop", [](const PyEntity& e) { e.get().stop(); })
+        .def_prop_ro("navigating", [](const PyEntity& e) { return e.get().navigating(); })
         .def("play", [](const PyEntity& e, const std::string& state, float fade, int layer) { return e.get().play(state, fade, layer); }, "state"_a, "fade"_a = 0.2f, "layer"_a = 0)
         .def("playing", [](const PyEntity& e, int layer) { return e.get().animation(layer); }, "layer"_a = 0)
         .def("set_parameter", [](const PyEntity& e, const std::string& name, float v) { return e.get().setParameter(name, finite(v)); }, "name"_a, "value"_a)
@@ -488,9 +478,21 @@ NB_MODULE(oryn, m) {
         .def_ro("entity", &PyHit::entity).def_prop_ro("point", [](const PyHit& h) { return h.point; }).def_prop_ro("normal", [](const PyHit& h) { return h.normal; })
         .def_ro("distance", &PyHit::distance);
 
+    nb::class_<oryn::SavedGame>(m, "SavedGame")
+        .def_ro("name", &oryn::SavedGame::name).def_ro("scene", &oryn::SavedGame::scene).def_ro("date", &oryn::SavedGame::date).def_ro("time", &oryn::SavedGame::time);
+
+    // For Helpers.py.
+    m.def("_entity", [](EntityId id) { return PyEntity{id, host().serial()}; });
+    m.def("_component", [](EntityId id, const std::string& key) {
+        propertiesOf(key);
+        return Component{{id, host().serial()}, key}; });
+    m.def("_component_of", [](const Component& c) { return std::pair(c.entity.id, c.key); });
+
     nb::class_<PyGame>(m, "Game")
         .def_prop_ro("time", [](const PyGame&) { return game().time(); })
         .def_prop_ro("delta_time", [](const PyGame&) { return game().deltaTime(); })
+        .def_prop_rw("time_scale", [](const PyGame&) { return game().timeScale(); }, [](const PyGame&, float s) { game().setTimeScale(finite(s)); })
+        .def("click", [](const PyGame&, const PyEntity& e) { return game().click(e.get()); }, "element"_a)
         .def_prop_ro("entities", [](const PyGame&) {
                 std::vector<PyEntity> list;
                 for (const oryn::Entity& e : game().entities()) list.push_back({e.id(), host().serial()});
@@ -502,33 +504,21 @@ NB_MODULE(oryn, m) {
             "shape"_a = nb::none(), "position"_a = nb::make_tuple(0, 0, 0), nb::kw_only(), "rotation"_a = nb::make_tuple(0, 0, 0), "scale"_a = 1.0f, "name"_a = "",
             "parent"_a = nb::none(), "components"_a)
         .def("clone", [](const PyGame&, const PyEntity& e) { return optional(game().clone(e.get())); }, "entity"_a)
-        .def("after", [](const PyGame&, float seconds, nb::handle f) {
-                auto later = std::make_shared<Later>(f);
-                return game().after(finite(seconds), [later] { const Call call(later->host, later->folder); (*later)(); }); }, "seconds"_a, "function"_a)
-        .def("every", [](const PyGame&, float seconds, nb::handle f) {
-                auto later = std::make_shared<Later>(f);
-                auto id    = std::make_shared<oryn::TimerId>(0);
-                *id        = game().every(finite(seconds), [later, id] {
-                    const Call call(later->host, later->folder);
-                    if (!(*later)()) game().cancel(*id);  // once is enough
-                });
-                return *id; }, "seconds"_a, "function"_a)
+        .def("after", [](const PyGame&, float seconds, nb::handle f) { return host().after(finite(seconds), f); }, "seconds"_a, "function"_a)
+        .def("every", [](const PyGame&, float seconds, nb::handle f) { return host().every(finite(seconds), f); }, "seconds"_a, "function"_a)
         .def("cancel", [](const PyGame&, oryn::TimerId timer) { game().cancel(timer); }, "timer"_a)
         .def("on", [](const PyGame&, const std::string& type, nb::handle f, std::optional<PyEntity> only) {
-                auto       later  = std::make_shared<Later>(f);
-                auto       failed = std::make_shared<bool>(false);
-                const auto call   = [later, failed](const oryn::Event& e) {
-                    if (*failed) return;
-                    const Call   call(later->host, later->folder);
-                    *failed = !(*later)(toPython(e, 0));
-                };
-                if (only) game().on(eventType(type), only->get(), call);
-                else game().on(eventType(type), call); }, "type"_a, "function"_a, "entity"_a = nb::none())
-        .def("raycast", [](const PyGame&, const glm::vec3& origin, const glm::vec3& direction, float distance, std::optional<PyEntity> ignored) -> std::optional<PyHit> {
-                const auto hit = game().raycast(finite(origin), finite(direction), finite(distance), ignored ? ignored->get() : oryn::Entity());
+                if (only && !only->get().exists()) return;
+                host().on(eventType(type), only ? only->id : 0, f); }, "type"_a, "function"_a, "entity"_a = nb::none())
+        .def("raycast", [](const PyGame&, const glm::vec3& origin, const glm::vec3& direction, float distance, std::optional<PyEntity> ignored,
+                           std::optional<std::vector<std::string>> layers) -> std::optional<PyHit> {
+                const auto hit = game().raycast(finite(origin), finite(direction), finite(distance), ignored ? ignored->get() : oryn::Entity(), layers.value_or(std::vector<std::string>{}));
                 if (!hit) return std::nullopt;
                 return PyHit{optional(hit->entity), hit->point, hit->normal, hit->distance}; },
-            "origin"_a, "direction"_a, "distance"_a = 1000.0f, "ignored"_a = nb::none())
+            "origin"_a, "direction"_a, "distance"_a = 1000.0f, "ignored"_a = nb::none(), "layers"_a = nb::none())
+        .def("find_path", [](const PyGame&, const glm::vec3& from, const glm::vec3& to) { return game().findPath(finite(from), finite(to)); }, "start"_a, "end"_a)
+        .def("nearest_walkable", [](const PyGame&, const glm::vec3& point) { return game().nearestWalkable(finite(point)); }, "point"_a)
+        .def("random_walkable", [](const PyGame&, const glm::vec3& around, float radius) { return game().randomWalkable(finite(around), finite(radius)); }, "around"_a, "radius"_a)
         .def("play_sound", [](const PyGame&, const std::string& file, float volume, float pitch, bool loop, const std::string& group, std::optional<glm::vec3> position,
                               float full, float range) {
                 return game().playSound(filePath(file), {volume, pitch, loop, group, position, full, range}); },
@@ -544,6 +534,12 @@ NB_MODULE(oryn, m) {
                 // Like all files, relative to the script; but the name alone is enough for one beside the current scene.
                 const bool path = file.find_first_of("/\\") != std::string::npos;
                 if (!game().loadScene(path ? filePath(file) : file)) throw std::runtime_error("there is no scene \"" + file + "\""); }, "file"_a)
+        .def("save_game", [](const PyGame&, const std::string& name) {
+                if (!game().saveGame(name)) throw nb::value_error(("a saved game cannot be called \"" + name + "\"").c_str()); }, "name"_a)
+        .def("load_game", [](const PyGame&, const std::string& name) { return game().loadGame(name); }, "name"_a)
+        .def("delete_saved_game", [](const PyGame&, const std::string& name) { return game().deleteSavedGame(name); }, "name"_a)
+        .def_prop_ro("saved_games", [](const PyGame&) { return game().savedGames(); })
+        .def_prop_rw("data", [](const PyGame&) { return host().sharedData(); }, [](const PyGame&, nb::handle dict) { host().setSharedData(dict); })
         .def("quit", [](const PyGame&) { game().quit(); })
         .def("log", [](const PyGame&, const std::string& text) { game().log(text); }, "text"_a);
 

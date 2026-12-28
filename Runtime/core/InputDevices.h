@@ -16,6 +16,7 @@ public:
     void captureMouse(bool captured);  // hides the pointer and keeps it in the window
     bool mouseCaptured() const { return captured_; }
     bool focused() const;
+    glm::vec2 pointer() const;  // in pixels from the upper left corner of the window; while it isn't captured
 
 private:
     Window&    window_;

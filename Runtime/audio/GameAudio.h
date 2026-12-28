@@ -4,7 +4,9 @@
 #include "scene/Components.h"
 
 #include <entt/entity/fwd.hpp>
+#include <nlohmann/json_fwd.hpp>
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
@@ -24,6 +26,10 @@ public:
     ~GameAudio();
     GameAudio(const GameAudio&) = delete;
     GameAudio& operator=(const GameAudio&) = delete;
+
+    // What is playing, from where it is now. File names are relative to the folder.
+    nlohmann::ordered_json save(const Scene& scene, const std::filesystem::path& folder) const;
+    void                   restore(const nlohmann::ordered_json& saved, const std::filesystem::path& folder);
 
     // At the end of each frame. Reports sounds that started or ended; the entity is 0 for those of game code.
     using Report = std::function<void(bool started, EntityId entity, const std::string& file)>;

@@ -26,7 +26,7 @@ glm::vec3 fromJolt(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 class SolidLayers final : public JPH::ObjectLayerFilter {
 public:
     SolidLayers(const JPH::PhysicsSystem& system, JPH::ObjectLayer layer, JPH::ObjectLayer triggers) : filter_(system.GetDefaultLayerFilter(layer)), triggers_(triggers) {}
-    bool ShouldCollide(JPH::ObjectLayer other) const override { return other != triggers_ && filter_.ShouldCollide(other); }
+    bool ShouldCollide(JPH::ObjectLayer other) const override { return (other < triggers_ || other >= triggers_ + CollisionLayers::kMax) && filter_.ShouldCollide(other); }
 
 private:
     JPH::DefaultObjectLayerFilter filter_;

@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
         }
         if (finished) log = ErrorLog(project.name);
         project.use();
+        Runtime::keepSaves(savedGamesFolder(project, path, finished), project.folder);
 
         Window        window(project.window.width, project.window.height, title.c_str(), project.window.fullscreen);
         VulkanContext context(window);
@@ -119,9 +120,8 @@ int main(int argc, char** argv) {
         runtime.freeUnused         = true;
         renderer.settings.gameView = true;
 
-        bool     escape = false, clicked = true;
+        bool     escape = false, clicked = true, free = false;  // free: the user wants the pointer
         uint64_t told   = 0;
-        devices.captureMouse(devices.focused());
         auto last = std::chrono::steady_clock::now();
         while (!window.shouldClose() && !runtime.quitRequested()) {
             window.pollEvents();
@@ -132,11 +132,12 @@ int main(int argc, char** argv) {
                 last = std::chrono::steady_clock::now();  // nothing happens in the meantime
                 continue;
             }
-            // Esc frees the mouse, a click catches it again.
+            // Esc frees the mouse, unless the game uses it, and a click catches it again. A menu needs the pointer, too.
             const bool escapeNow  = glfwGetKey(window.handle(), GLFW_KEY_ESCAPE) == GLFW_PRESS;
             const bool clickedNow = glfwGetMouseButton(window.handle(), GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-            if ((escapeNow && !escape) || !devices.focused()) devices.captureMouse(false);
-            else if (clickedNow && !clicked) devices.captureMouse(true);
+            if ((escapeNow && !escape && !scene.environment.input.uses(InputSource::Escape)) || !devices.focused()) free = true;
+            else if (clickedNow && !clicked) free = false;
+            devices.captureMouse(!free && !runtime.ui().interactive());
             escape  = escapeNow;
             clicked = clickedNow;
 
@@ -145,7 +146,9 @@ int main(int argc, char** argv) {
             last            = now;
             runtime.audio().setRunning(true);
             const int changes = runtime.sceneChanges();
-            runtime.update(dt, devices.read());
+            const VkExtent2D size = window.framebufferExtent();
+            runtime.setScreen({size.width, size.height});
+            runtime.update(dt, devices.read(), devices.mouseCaptured() ? std::nullopt : std::optional(devices.pointer()));
             if (runtime.sceneChanges() != changes) last = std::chrono::steady_clock::now();  // loading is not a part of the game's time
 
             // What scripts print, and what goes wrong.
@@ -158,7 +161,7 @@ int main(int argc, char** argv) {
             told = runtime.eventCount();
 
             renderer.settings.hidden = runtime.cameras().hiddenNow(scene);
-            renderer.drawFrame(scene, camera, nullptr);
+            renderer.drawFrame(scene, camera, runtime.particles(), {runtime.layoutUi().draw(scene, {0.0f, 0.0f}), {{0, 0}, size}}, nullptr);
         }
         vkDeviceWaitIdle(context.device);
     } catch (const std::exception& e) {

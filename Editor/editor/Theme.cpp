@@ -316,6 +316,16 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 col) {
             line(0.9f, 0.0f, 0.4f, 0.5f);
             line(0.15f, -0.7f, -0.15f, 0.7f);
             break;
+        case Icon::Interface:  // a window with two buttons
+            rect(-0.9f, -0.75f, 0.9f, 0.75f);
+            line(-0.9f, -0.35f, 0.9f, -0.35f);
+            line(-0.5f, 0.0f, 0.5f, 0.0f);
+            line(-0.5f, 0.38f, 0.2f, 0.38f);
+            break;
+        case Icon::Fire:  // a flame
+            poly({{0.0f, -0.95f}, {0.55f, -0.2f}, {0.68f, 0.35f}, {0.4f, 0.8f}, {0.0f, 0.95f}, {-0.4f, 0.8f}, {-0.68f, 0.35f}, {-0.5f, -0.1f}, {-0.22f, -0.3f}}, true);
+            dl->AddCircleFilled(P(0.0f, 0.45f), 0.24f * r, col);
+            break;
         case Icon::Agent:  // robot head
             rect(-0.78f, -0.4f, 0.78f, 0.8f);
             line(0, -0.4f, 0, -0.75f);

@@ -20,6 +20,9 @@
 #include <variant>
 #include <vector>
 
+// Identifies an entity for as long as the program runs: survives undo, redo and play mode, and is never reused.
+using EntityId = uint32_t;
+
 // Every entity has a name and a transform, which is relative to its parent if it has one; see WorldTransform.
 struct Transform {
     glm::vec3 position{0.0f};
@@ -127,8 +130,57 @@ struct RigidBody {
     float mass       = 1.0f;
     float friction   = 0.6f;
     float bounciness = 0.2f;
+    std::string layer = "Default";  // one of CollisionLayers, which say what passes through what
 
     bool operator==(const RigidBody&) const = default;
+};
+
+// Walks by itself to where game code sends it, or after another entity. The way there is found on everything that doesn't
+// move; see NavigationSettings and Runtime/navigation. It moves like a player: if it has a PlayerController too, that
+// one's steps, slopes and so on count, but not the keyboard.
+struct Navigator {
+    float    speed        = 3.5f;    // m/s
+    float    acceleration = 20.0f;   // m/s²
+    float    turnSpeed    = 720.0f;  // degrees per second, to look where it walks. 0 = keeps its direction
+    float    stopDistance = 0.3f;    // metres from the goal
+    EntityId target       = 0;       // follows it; 0 = only goes where it is told to
+    bool     avoid        = true;    // walks around others who walk
+
+    bool operator==(const Navigator&) const = default;
+};
+
+// Connects the body that the entity belongs to with another one, or with the world. The two keep their place relative to
+// each other from the start of the game, except for what the joint lets them do.
+struct Joint {
+    enum class Type : int {
+        Fixed,   // nothing: like glued, but it can break
+        Hinge,   // turns around the axis: doors, wheels
+        Slider,  // moves along the axis: drawers, lifts, suspensions
+        Ball,    // turns freely around the anchor: chains, lamps
+        Spring,  // keeps a distance between two points
+        Count
+    };
+    enum class Motor : int { Off, Speed, Position, Count };  // hinges and sliders only
+
+    Type      type   = Type::Hinge;
+    EntityId  target = 0;                 // 0 = the world
+    glm::vec3 anchor{0.0f};               // from the centre of the entity in metres, turned with it
+    glm::vec3 axis{0.0f, 1.0f, 0.0f};     // turned with the entity
+    bool      limited = false;            // hinges and sliders: only from min to max, where 0 is how it starts
+    float     min = 0.0f, max = 0.0f;     // degrees or metres
+    Motor     motor = Motor::Off;
+    float     speed = 0.0f;               // Motor::Speed: degrees or metres per second
+    float     goal  = 0.0f;               // Motor::Position: degrees or metres. It is pulled there as by a spring
+    float     force = 0.0f;               // the most that the motor can do, in N or Nm; 0 = no limit
+    float     friction  = 0.0f;           // N or Nm
+    float     stiffness = 2.0f;           // of springs and Motor::Position, in swings per second; 0 = rigid
+    float     damping   = 0.5f;           // 0 swings forever, 1 not at all
+    glm::vec3 targetAnchor{0.0f};         // Type::Spring: the other end, from the centre of the target or in the world
+    float     length     = 0.0f;          // Type::Spring; 0 = as at the start
+    float     breakForce = 0.0f;          // N; 0 = never breaks
+    bool      collide    = false;         // whether the two can touch each other
+
+    bool operator==(const Joint&) const = default;
 };
 
 // Driven by the actions Move, Jump, Sprint, Crouch and Walk while playing. Stays upright, climbs stairs and slopes, and is
@@ -327,6 +379,83 @@ struct AudioListener {
     bool operator==(const AudioListener&) const = default;
 };
 
+// ---- User interface of the game ------------------------------------------------------------------------------------
+
+// A part of menus and displays, drawn over the picture; see GameUi. It lies within its parent, if that is one too, and
+// otherwise on the screen, which is 1080 units high whatever its size. The Transform doesn't matter.
+struct UiElement {
+    enum class Kind : int { Panel, Text, Picture, Button, Slider, Toggle, Bar, Count };
+    enum class Layout : int { Free, Column, Row, Count };  // of those within it: each at its place, or one after the other
+    enum class Align : int { Left, Centre, Right, Count };
+
+    Kind      kind    = Kind::Panel;
+    bool      visible = true;  // with everything in it
+    bool      enabled = true;  // otherwise it is dim and doesn't react
+    int       order   = 0;     // those with a higher one are drawn later, or stand behind in a column; the same: as in the hierarchy
+    // The place: this part of the free room is to its left and above it. {0, 0} = upper left corner, {0.5, 0.5} = centre, {1, 1} = lower right one.
+    glm::vec2 anchor{0.5f};
+    glm::vec2 offset{0.0f};   // units to the right and down from there
+    glm::vec2 size{0.0f};     // units; 0 = as large as its contents
+    glm::vec2 stretch{0.0f};  // added to it: this part of the parent's size. Along a column or row: its share of what is left
+    Layout    layout  = Layout::Column;
+    float     gap     = 16.0f;  // between those within it
+    float     padding = 32.0f;  // around them, or around the text
+    glm::vec3 color{0.07f, 0.08f, 0.11f};  // sRGB; multiplied with a picture
+    float     opacity = 0.85f;  // of this colour or the picture
+    float     radius  = 16.0f;  // of the corners
+    std::string text;           // UTF-8
+    glm::vec3 textColor{1.0f};  // also of knobs
+    float     fontSize = 32.0f;
+    Align     align    = Align::Centre;  // of the text
+    std::string image;          // Picture: absolute, UTF-8
+    int       imageId = -1;     // of the TextureLibrary
+    float     value = 0.0f, min = 0.0f, max = 1.0f, step = 0.0f;  // Slider and Bar; Toggle: 1 = on. step 0 = any value
+    glm::vec3 fillColor{0.23f, 0.51f, 0.96f};                     // of the part up to the value, or if it is on
+
+    void setKind(Kind k);  // with the looks and size that suit it
+
+    bool operator==(const UiElement&) const = default;
+};
+
+// ---- Particles -------------------------------------------------------------------------------------------------------
+
+// Sends out particles such as smoke, along its +Y. The GPU moves and draws them; see Particles.
+struct ParticleEmitter {
+    enum class Effect : int { Fire, Smoke, Sparks, Count };
+
+    Effect    effect   = Effect::Fire;  // which looks it started from
+    bool      active   = true;     // sends some out; those that are there live on
+    float     rate     = 90.0f;    // per second
+    int       burst    = 0;        // so many at once when it becomes active
+    float     duration = 0.0f;     // seconds after which it stops; 0 = never
+    bool      warm     = true;     // starts as if it had been running for a while
+    float     lifetime = 1.2f;     // seconds, at most
+    float     variation = 0.4f;    // 0 to 1: how much lifetimes, speeds and sizes differ
+    glm::vec3 area{0.35f, 0.05f, 0.35f};  // metres: the box in which they start
+    float     speed    = 1.4f;     // m/s
+    float     spread   = 10.0f;    // degrees: the whole angle of the cone; 360 = in all directions
+    float     gravity  = -0.05f;   // 1 = falls like everything else, negative = rises
+    float     drag     = 0.6f;     // how fast the air slows them down, per second
+    float     turbulence = 0.9f;   // m/s²: swirls them around
+    float     size     = 0.45f, endSize = 0.2f;  // metres
+    float     stretch  = 0.0f;     // seconds: as long as the way they go in this time
+    float     spin     = 60.0f;    // degrees per second, at most, in both directions
+    glm::vec3 color{1.0f, 0.62f, 0.20f}, endColor{0.80f, 0.14f, 0.03f};  // sRGB, at first and at last
+    float     opacity  = 0.45f;    // it always fades out at the end
+    float     fadeIn   = 0.12f;    // part of the life in which it appears
+    float     brightness = 1.3f;
+    bool      additive = true;     // adds its light to what is behind it, like fire; otherwise it covers it, like smoke
+    bool      lit      = false;    // by the lights of the scene; otherwise it always has its own colour
+    float     detail   = 0.65f;    // 0 = smooth and round, 1 = ragged
+    bool      attached = false;    // the particles move along with the entity
+    std::string texture;           // instead of the round spot: absolute, UTF-8
+    int       textureId = -1;      // of the TextureLibrary
+
+    void setEffect(Effect e);  // with everything that suits it
+
+    bool operator==(const ParticleEmitter&) const = default;
+};
+
 // ---- Scripts ---------------------------------------------------------------------------------------------------------
 
 struct EntityRef {
@@ -359,10 +488,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, PlayerController, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, Scripts>;
-
-// Identifies an entity for as long as the program runs: survives undo, redo and play mode, and is never reused.
-using EntityId = uint32_t;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Scripts>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {
@@ -385,6 +511,8 @@ void forEachReference(EntityData& e, F&& f) {
     if (auto& scripts = e.get<Scripts>()) {
         for (ScriptFile& file : scripts->files) for (auto& [name, value] : file.values) if (auto* ref = std::get_if<EntityRef>(&value); ref && ref->id) f(ref->id);
     }
+    if (auto& joint = e.get<Joint>(); joint && joint->target) f(joint->target);
+    if (auto& navigator = e.get<Navigator>(); navigator && navigator->target) f(navigator->target);
     if (auto& animator = e.get<Animator>()) for (AnimationIk& ik : animator->ik) if (ik.target) f(ik.target);
 }
 

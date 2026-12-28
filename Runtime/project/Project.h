@@ -52,6 +52,9 @@ std::string findProject(const std::string& path);
 // Makes the folder `parent`/`name` with `name`.oryn and no scenes. Throws if there is something in it already.
 Project createProject(const std::string& parent, const std::string& name);
 
+// Where the games of a project are saved, or those of a scene without one. Finished games have a folder of their own.
+std::string savedGamesFolder(const Project& project, const std::string& scene, bool finished);
+
 // "" if it can be used as the name of a project, and so of a file; otherwise why not.
 std::string projectNameProblem(const std::string& name);
 // "" if the settings make sense; otherwise what is wrong.

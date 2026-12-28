@@ -4,6 +4,7 @@
 #include "scene/Scene.h"
 
 #include <glm/gtc/quaternion.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include <functional>
 #include <vector>
@@ -31,6 +32,10 @@ class CameraDirector {
 public:
     void start(const Scene& scene, Camera& camera);
     void update(const Scene& scene, float deltaSeconds, Camera& camera, const CameraSurroundings& around = {});
+
+    // With the direction in which the user looks. Restoring takes the place of start().
+    nlohmann::ordered_json save(const Camera& camera) const;
+    void                   restore(const nlohmann::ordered_json& saved, Camera& camera);
 
     // Switches to a camera until told otherwise; 0 goes back to the schedule. A negative blend uses the camera's own.
     void use(EntityId camera, float blendSeconds = -1.0f);

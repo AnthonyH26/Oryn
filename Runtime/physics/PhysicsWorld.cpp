@@ -4,6 +4,7 @@
 #include "physics/Character.h"
 #include "render/MeshLibrary.h"
 #include "scene/Scene.h"
+#include "scene/SceneJson.h"
 
 #include <Jolt/Jolt.h>  // must come before other Jolt headers
 
@@ -28,24 +29,36 @@
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/quaternion.hpp>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cfloat>
 #include <cmath>
 #include <map>
 #include <mutex>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
+
+using SceneJson::json;
 
 namespace {
 
@@ -53,7 +66,10 @@ constexpr float kStep     = 1.0f / 60.0f;
 constexpr int   kMaxSteps = 5;  // per frame; slower than real time beyond this
 constexpr auto  kMaxCatchUp = std::chrono::milliseconds(8);  // no further step in this frame after this time
 
-constexpr JPH::ObjectLayer     kStaticLayer = 0, kMovingLayer = 1, kTriggerLayer = 2;
+// Jolt's layers: each kind of body in each CollisionLayer, and the floor, which holds everything.
+constexpr JPH::uint            kLayers      = CollisionLayers::kMax;
+constexpr JPH::ObjectLayer     kStaticLayer = 0, kMovingLayer = kLayers, kTriggerLayer = 2 * kLayers, kFloorLayer = 3 * kLayers;
+constexpr JPH::uint            kAllLayers   = kFloorLayer + 1;
 constexpr JPH::BroadPhaseLayer kStaticBroad(0), kMovingBroad(1);
 
 void initJolt() {
@@ -160,17 +176,8 @@ struct Pose {
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
 };
 
-// The entity whose moving body `e` belongs to; null if it does not move. Everything beneath a moving body is part of
-// that body, except for players, which always have their own.
-entt::entity moverOf(const Scene& scene, entt::entity e) {
-    entt::entity mover = entt::null;
-    for (; e != entt::null; e = scene.parent(e)) {
-        if (scene.has<PlayerController>(e)) return e;
-        const RigidBody* body = scene.find<RigidBody>(e);
-        if (body && body->type == RigidBody::Type::Dynamic) mover = e;
-    }
-    return mover;
-}
+// Whether it walks: a player, or somebody with a Navigator.
+bool walks(const Scene& scene, entt::entity e) { return scene.has<PlayerController>(e) || scene.has<Navigator>(e); }
 
 // Contacts are found on many threads at once. They are only written down there, and sorted out after the step.
 class ContactRecorder final : public JPH::ContactListener {
@@ -183,6 +190,16 @@ public:
     struct Removed {
         uint32_t a, b;
     };
+
+    // Pairs of bodies that a joint keeps from touching. Not to be changed during a step.
+    std::unordered_set<uint64_t> apart;
+    static uint64_t pairOf(JPH::BodyID a, JPH::BodyID b) {
+        const uint32_t x = a.GetIndexAndSequenceNumber(), y = b.GetIndexAndSequenceNumber();
+        return uint64_t(std::min(x, y)) << 32 | std::max(x, y);
+    }
+    JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b, JPH::RVec3Arg, const JPH::CollideShapeResult&) override {
+        return !apart.empty() && apart.count(pairOf(a.GetID(), b.GetID())) ? JPH::ValidateResult::RejectAllContactsForThisBodyPair : JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+    }
 
     void OnContactAdded(const JPH::Body& x, const JPH::Body& y, const JPH::ContactManifold& m, JPH::ContactSettings&) override {
         const JPH::RVec3 p      = m.mRelativeContactPointsOn1.empty() ? x.GetCenterOfMassPosition() : m.GetWorldSpaceContactPointOn1(0);
@@ -239,6 +256,16 @@ private:
     JPH::BodyID ignored_;
 };
 
+// Of the bodies in some layers of the scene.
+class LayerMask final : public JPH::ObjectLayerFilter {
+public:
+    explicit LayerMask(uint32_t mask) : mask_(mask) {}
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return mask_ >> (layer % kLayers) & 1; }
+
+private:
+    uint32_t mask_;
+};
+
 enum class ShapeKind { Surface, Solid, Figure };
 using ShapeKey = std::tuple<int, int, ShapeKind, float, float, float>;  // model, primitive, scale
 
@@ -258,12 +285,38 @@ bool onBone(const Scene& scene, entt::entity e) {
 
 bool isTrigger(const Scene& scene, entt::entity e) {
     const RigidBody* body = scene.find<RigidBody>(e);
-    return body && body->type == RigidBody::Type::Trigger && !scene.has<PlayerController>(e);
+    return body && body->type == RigidBody::Type::Trigger && !walks(scene, e);
+}
+
+WorldTransform unscaled(const WorldTransform& t) { return {t.position, t.rotation, glm::vec3(1.0f)}; }
+
+glm::vec3 direction(const glm::vec3& v) {
+    const float length = glm::length(v);
+    return length > 1e-6f ? v / length : glm::vec3(0.0f, 1.0f, 0.0f);
+}
+
+// Whether only the values differ that can be changed while the joint holds.
+bool sameJoint(Joint a, const Joint& b) {
+    a.limited = b.limited, a.min = b.min, a.max = b.max, a.motor = b.motor, a.speed = b.speed, a.goal = b.goal, a.force = b.force, a.friction = b.friction;
+    a.stiffness = b.stiffness, a.damping = b.damping, a.length = b.length, a.breakForce = b.breakForce;
+    return a == b;
 }
 
 }  // namespace
 
 struct PhysicsWorld::Impl {
+    explicit Impl(const CollisionLayers& layers) : collision(layers) {}
+
+    // A Joint. The constraint is gone while one of its bodies is, such as while it is made again.
+    struct Link {
+        Joint                            joint;
+        entt::entity                     a = entt::null, b = entt::null;  // whose bodies they are; b may be the world
+        bool                             framed = false;
+        WorldTransform                   inA, inB;  // the place of the joint in both
+        float                            length = 0.0f;
+        JPH::Ref<JPH::TwoBodyConstraint> constraint;
+        uint64_t                         apart = 0;
+    };
     struct Body {
         entt::entity entity = entt::null;  // null: removed, to be cleared away before the next step
         JPH::BodyID  id;
@@ -305,9 +358,10 @@ struct PhysicsWorld::Impl {
         int      awake   = 0;  // steps since a resting pair woke up
     };
 
-    JPH::BroadPhaseLayerInterfaceTable      broadPhaseLayers{3, 2};
-    JPH::ObjectLayerPairFilterTable         layerPairs{3};
-    JPH::ObjectVsBroadPhaseLayerFilterTable layerVsBroad{broadPhaseLayers, 2, (setupLayers(), layerPairs), 3};
+    CollisionLayers                         collision;
+    JPH::BroadPhaseLayerInterfaceTable      broadPhaseLayers{kAllLayers, 2};
+    JPH::ObjectLayerPairFilterTable         layerPairs{kAllLayers};
+    JPH::ObjectVsBroadPhaseLayerFilterTable layerVsBroad{broadPhaseLayers, 2, (setupLayers(), layerPairs), kAllLayers};
     JPH::JobSystemThreadPool                jobs{JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
                                   std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, 64)};
     ContactRecorder                         recorder;
@@ -323,6 +377,7 @@ struct PhysicsWorld::Impl {
     bool                                    carriedChanged = true;
 
     std::unordered_map<uint32_t, EntityId>  owners;   // of bodies
+    uint32_t                                floorBody = JPH::BodyID::cInvalidBodyID;
     std::vector<uint32_t>                   expired;  // removed bodies, whose contacts still have to be reported as ended
     std::unordered_map<uint64_t, Pair>      pairs;
     std::vector<uint64_t>                   resting;
@@ -331,18 +386,34 @@ struct PhysicsWorld::Impl {
     std::vector<ContactRecorder::Removed>   removed;
     std::vector<Contact>                    contacts;
 
+    std::map<entt::entity, Link>            links;         // by the entity with the Joint; in a fixed order
+    bool                                    loose = false;  // some have no constraint, but could have one
+    std::vector<EntityId>                   broken;
+
     float gravity     = 9.81f;
     bool  floor       = true;
     float accumulator = 0.0f;
     bool  jumpQueued  = false;
 
     void setupLayers() {
-        broadPhaseLayers.MapObjectToBroadPhaseLayer(kStaticLayer, kStaticBroad);
-        broadPhaseLayers.MapObjectToBroadPhaseLayer(kMovingLayer, kMovingBroad);
-        broadPhaseLayers.MapObjectToBroadPhaseLayer(kTriggerLayer, kMovingBroad);
-        layerPairs.EnableCollision(kStaticLayer, kMovingLayer);
-        layerPairs.EnableCollision(kMovingLayer, kMovingLayer);
-        layerPairs.EnableCollision(kTriggerLayer, kMovingLayer);
+        const auto count = static_cast<JPH::ObjectLayer>(std::min<size_t>(collision.names.size(), kLayers));
+        for (JPH::ObjectLayer i = 0; i < kLayers; ++i) {
+            broadPhaseLayers.MapObjectToBroadPhaseLayer(kStaticLayer + i, kStaticBroad);
+            broadPhaseLayers.MapObjectToBroadPhaseLayer(kMovingLayer + i, kMovingBroad);
+            broadPhaseLayers.MapObjectToBroadPhaseLayer(kTriggerLayer + i, kMovingBroad);
+            layerPairs.EnableCollision(kFloorLayer, kMovingLayer + i);
+        }
+        broadPhaseLayers.MapObjectToBroadPhaseLayer(kFloorLayer, kStaticBroad);
+        for (JPH::ObjectLayer i = 0; i < count; ++i) for (JPH::ObjectLayer k = 0; k < count; ++k) {
+            if (!collision.collide(collision.names[i], collision.names[k])) continue;
+            for (const JPH::ObjectLayer kind : {kStaticLayer, kMovingLayer, kTriggerLayer}) layerPairs.EnableCollision(kind + i, kMovingLayer + k);
+        }
+    }
+
+    JPH::ObjectLayer layerOf(const std::string& name) const {
+        const auto it = std::find(collision.names.begin(), collision.names.end(), name);
+        const auto i  = static_cast<size_t>(it - collision.names.begin());
+        return i < std::min<size_t>(collision.names.size(), kLayers) ? static_cast<JPH::ObjectLayer>(i) : JPH::ObjectLayer{0};
     }
 
     JPH::BodyInterface&       interface() { return system->physics.GetBodyInterface(); }
@@ -358,9 +429,10 @@ struct PhysicsWorld::Impl {
         system->physics.SetGravity(JPH::Vec3(0, -gravity, 0));
         system->physics.SetContactListener(&recorder);
         if (!floor) return;
-        JPH::BodyCreationSettings ground(new JPH::BoxShape(JPH::Vec3(1000, 1, 1000)), JPH::RVec3(0, -1, 0), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kStaticLayer);
+        JPH::BodyCreationSettings ground(new JPH::BoxShape(JPH::Vec3(1000, 1, 1000)), JPH::RVec3(0, -1, 0), JPH::Quat::sIdentity(), JPH::EMotionType::Static, kFloorLayer);
         ground.mFriction = 0.6f;
-        owners[interface().CreateAndAddBody(ground, JPH::EActivation::DontActivate).GetIndexAndSequenceNumber()] = 0;
+        floorBody         = interface().CreateAndAddBody(ground, JPH::EActivation::DontActivate).GetIndexAndSequenceNumber();
+        owners[floorBody] = 0;
     }
 
     // One after the other, as they get in each other's way; the result must not depend on which one is faster.
@@ -439,10 +511,21 @@ struct PhysicsWorld::Impl {
     }
 
     void build(const Scene& scene, std::span<const entt::entity> entities, const std::unordered_map<entt::entity, Kept>& kept);
+    void restore(const Scene& scene, const json& saved);
     void removeBody(entt::entity e, std::unordered_map<entt::entity, Kept>* kept);
     void clearGaps();
     void follow(const Scene& scene);
     void sortContacts(const Scene& scene);
+
+    void link(const Scene& scene, entt::entity e);  // knows its Joint afterwards, if it has one
+    void unlink(Link& l);
+    void connect(const Scene& scene);  // makes the constraints that are missing
+    void tune(Link& l);
+    void breakJoints(const Scene& scene);
+    entt::entity owner(const Scene& scene, entt::entity e) const {  // of the body, moving or not; null if there is none
+        const entt::entity mover = moverOf(scene, e);
+        return bodies.count(mover != entt::null ? mover : e) ? (mover != entt::null ? mover : e) : entt::entity{entt::null};
+    }
 
     // The moving body that the entity belongs to, or an invalid id.
     JPH::BodyID bodyOf(const Scene& scene, entt::entity e) const {
@@ -470,13 +553,13 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
     std::unordered_map<entt::entity, std::vector<size_t>> parts;  // items that belong to the body of another entity
     std::vector<ShapeJob>                                 missing;
     for (const entt::entity e : entities) {
-        if (!scene.has<RigidBody>(e) && !scene.has<PlayerController>(e)) continue;
+        if (!scene.has<RigidBody>(e) && !walks(scene, e)) continue;
         const MeshRenderer*  mesh    = scene.find<MeshRenderer>(e);
         const bool           trigger = isTrigger(scene, e);
         const entt::entity   mover   = trigger ? entt::entity{entt::null} : moverOf(scene, e);
         const bool           solid   = trigger || mover != entt::null;  // not just a surface
         const WorldTransform world   = scene.world(e);
-        const ShapeKind      kind    = !solid ? ShapeKind::Surface : scene.has<PlayerController>(e) && isFigure(mesh, world.scale) ? ShapeKind::Figure : ShapeKind::Solid;
+        const ShapeKind      kind    = !solid ? ShapeKind::Surface : walks(scene, e) && isFigure(mesh, world.scale) ? ShapeKind::Figure : ShapeKind::Solid;
         const auto [it, isNew]       = shapes.try_emplace(keyOf(mesh, world.scale, kind));
         if (isNew) missing.push_back({mesh, world.scale, kind, &it->second});
         if (mover != entt::null && mover != e) parts[mover].push_back(items.size());
@@ -497,7 +580,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const entt::entity e = item.entity;
         if (item.mover != entt::null && item.mover != e) continue;  // part of another body
         const RigidBody* component = scene.find<RigidBody>(e);
-        const bool       player    = scene.has<PlayerController>(e);
+        const bool       player    = walks(scene, e);
         const RigidBody  body      = component ? *component : RigidBody{};
         const bool       dynamic   = item.mover == e;
         const auto       before    = kept.find(e);
@@ -544,7 +627,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         };
         if (player) {
             const Character::State state = before != kept.end() && before->second.character ? *before->second.character : Character::State{};
-            auto character = std::make_unique<Character>(system->physics, kMovingLayer, kTriggerLayer, Character::Shape{shape, std::move(worn)}, mass,
+            auto character = std::make_unique<Character>(system->physics, static_cast<JPH::ObjectLayer>(kMovingLayer + layerOf(body.layer)), kTriggerLayer, Character::Shape{shape, std::move(worn)}, mass,
                                                          pose.position - glm::vec3(0.0f, state.step, 0.0f), pose.rotation, state);
             const JPH::BodyID id = character->id();
             if (id.IsInvalid()) continue;
@@ -556,7 +639,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
 
         JPH::BodyCreationSettings s(shape, toJoltPosition(pose.position), toJolt(pose.rotation),
                                     dynamic ? JPH::EMotionType::Dynamic : item.trigger ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
-                                    dynamic ? kMovingLayer : item.trigger ? kTriggerLayer : kStaticLayer);
+                                    static_cast<JPH::ObjectLayer>((dynamic ? kMovingLayer : item.trigger ? kTriggerLayer : kStaticLayer) + layerOf(body.layer)));
         s.mFriction    = body.friction;
         s.mRestitution = body.bounciness;
         s.mIsSensor    = item.trigger;
@@ -585,6 +668,192 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         interface.AddBodiesFinalize(ids.data(), static_cast<int>(ids.size()), prepared, active ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
     }
     for (const size_t i : characters) moving[i].character->settle(*system->tempAllocator);
+    for (const entt::entity e : entities) link(scene, e);
+    connect(scene);
+}
+
+void PhysicsWorld::Impl::link(const Scene& scene, entt::entity e) {
+    const Joint* joint = scene.find<Joint>(e);
+    const auto   it    = links.find(e);
+    if (!joint) {
+        if (it == links.end()) return;
+        unlink(it->second);
+        links.erase(it);
+        return;
+    }
+    Link& l = it == links.end() ? links[e] : it->second;
+    if (!sameJoint(l.joint, *joint)) {
+        unlink(l);
+        l.framed = false;
+    } else if (l.joint.limited != joint->limited && l.constraint) unlink(l);
+    const bool changed = !(l.joint == *joint);
+    l.joint            = *joint;
+    if (!l.constraint) loose = true;
+    else if (changed) {
+        tune(l);
+        interface().ActivateConstraint(l.constraint);
+    }
+}
+
+void PhysicsWorld::Impl::unlink(Link& l) {
+    if (!l.constraint) return;
+    interface().ActivateConstraint(l.constraint);
+    system->physics.RemoveConstraint(l.constraint);
+    l.constraint = nullptr;
+    if (l.apart) recorder.apart.erase(l.apart);
+    l.apart = 0;
+}
+
+void PhysicsWorld::Impl::connect(const Scene& scene) {
+    if (!std::exchange(loose, false)) return;
+    for (auto it = links.begin(); it != links.end();) {
+        const entt::entity e = it->first;
+        Link&              l = it->second;
+        if (!scene.registry().valid(e) || !scene.has<Joint>(e)) {
+            unlink(l);
+            it = links.erase(it);
+            continue;
+        }
+        ++it;
+        if (l.constraint) continue;
+        const entt::entity target = l.joint.target ? scene.findById(l.joint.target) : entt::entity{entt::null};
+        const entt::entity a = owner(scene, e), b = target == entt::null ? target : owner(scene, target);
+        if (a == entt::null || a == b || (l.joint.target && b == entt::null)) continue;
+        const JPH::BodyID idA = bodies.at(a).id, idB = b == entt::null ? JPH::BodyID() : bodies.at(b).id;
+        if (interface().GetMotionType(idA) != JPH::EMotionType::Dynamic && (idB.IsInvalid() || interface().GetMotionType(idB) != JPH::EMotionType::Dynamic)) continue;
+
+        const WorldTransform world;
+        if (!l.framed || l.a != a || l.b != b) {
+            const WorldTransform at = unscaled(scene.world(e)), inA = unscaled(scene.world(a)), inB = b == entt::null ? world : unscaled(scene.world(b));
+            // Around the axis, any direction will do, as long as it is the same in both.
+            const glm::quat      turned = glm::rotation(glm::vec3(0.0f, 1.0f, 0.0f), direction(l.joint.axis));
+            const WorldTransform place{at.position + at.rotation * l.joint.anchor, at.rotation * turned, glm::vec3(1.0f)};
+            l.inA = inA.toLocal(place);
+            l.inB = inB.toLocal(place);
+            if (l.joint.type == Joint::Type::Spring) {
+                const WorldTransform other = target == entt::null ? world : unscaled(scene.world(target));
+                const glm::vec3      point = other.position + other.rotation * l.joint.targetAnchor;
+                l.inB.position             = inB.toLocal({point, glm::quat(1.0f, 0.0f, 0.0f, 0.0f), glm::vec3(1.0f)}).position;
+                l.length                   = glm::distance(point, place.position);
+            }
+            l.a      = a;
+            l.b      = b;
+            l.framed = true;
+        }
+
+        const auto centre = [&](JPH::BodyID id) { return id.IsInvalid() ? glm::vec3(0.0f) : fromJolt(interface().GetShape(id)->GetCenterOfMass()); };
+        const JPH::RVec3 p1 = toJoltPosition(l.inB.position - centre(idB)), p2 = toJoltPosition(l.inA.position - centre(idA));
+        const JPH::Vec3  axis1 = toJolt(l.inB.rotation * glm::vec3(0, 1, 0)), axis2 = toJolt(l.inA.rotation * glm::vec3(0, 1, 0));
+        const JPH::Vec3  side1 = toJolt(l.inB.rotation * glm::vec3(1, 0, 0)), side2 = toJolt(l.inA.rotation * glm::vec3(1, 0, 0));
+        const bool       limits = l.joint.limited && l.joint.min <= l.joint.max;
+        const float      low = std::min(l.joint.min, 0.0f), high = std::max(l.joint.max, 0.0f);
+        const auto       create = [&](auto& s) {
+            s.mSpace     = JPH::EConstraintSpace::LocalToBodyCOM;
+            l.constraint = interface().CreateConstraint(&s, idB, idA);
+        };
+        const auto place = [&](auto& s) { s.mPoint1 = p1, s.mPoint2 = p2; };
+        switch (l.joint.type) {
+            case Joint::Type::Hinge: {
+                JPH::HingeConstraintSettings s;
+                s.SetEmbedded();
+                place(s);
+                s.mHingeAxis1 = axis1, s.mHingeAxis2 = axis2, s.mNormalAxis1 = side1, s.mNormalAxis2 = side2;
+                if (limits) s.mLimitsMin = glm::radians(std::max(low, -180.0f)), s.mLimitsMax = glm::radians(std::min(high, 180.0f));
+                create(s);
+                break;
+            }
+            case Joint::Type::Slider: {
+                JPH::SliderConstraintSettings s;
+                s.SetEmbedded();
+                place(s);
+                s.mSliderAxis1 = axis1, s.mSliderAxis2 = axis2, s.mNormalAxis1 = side1, s.mNormalAxis2 = side2;
+                if (limits) s.mLimitsMin = low, s.mLimitsMax = std::max(high, low + 1e-4f);
+                create(s);
+                break;
+            }
+            case Joint::Type::Ball: {
+                JPH::PointConstraintSettings s;
+                s.SetEmbedded();
+                place(s);
+                create(s);
+                break;
+            }
+            case Joint::Type::Spring: {
+                JPH::DistanceConstraintSettings s;
+                s.SetEmbedded();
+                place(s);
+                create(s);
+                break;
+            }
+            default: {
+                JPH::FixedConstraintSettings s;
+                s.SetEmbedded();
+                place(s);
+                s.mAxisX1 = side1, s.mAxisX2 = side2, s.mAxisY1 = axis1, s.mAxisY2 = axis2;
+                create(s);
+            }
+        }
+        if (!l.constraint) continue;
+        tune(l);
+        if (!l.joint.collide && !idB.IsInvalid()) recorder.apart.insert(l.apart = ContactRecorder::pairOf(idA, idB));
+        system->physics.AddConstraint(l.constraint);
+        interface().ActivateConstraint(l.constraint);
+    }
+}
+
+// What can change while it holds.
+void PhysicsWorld::Impl::tune(Link& l) {
+    const Joint&              j = l.joint;
+    const JPH::SpringSettings spring(JPH::ESpringMode::FrequencyAndDamping, j.stiffness, j.damping);
+    const JPH::EMotorState    state = j.motor == Joint::Motor::Speed ? JPH::EMotorState::Velocity : j.motor == Joint::Motor::Position ? JPH::EMotorState::Position : JPH::EMotorState::Off;
+    const float               force = j.force > 0.0f ? j.force : FLT_MAX;
+    const bool                limits = j.limited && j.min <= j.max;
+    if (j.type == Joint::Type::Hinge) {
+        auto& c                              = static_cast<JPH::HingeConstraint&>(*l.constraint);
+        c.GetMotorSettings().mSpringSettings = spring;
+        c.GetMotorSettings().SetTorqueLimit(force);
+        c.SetMaxFrictionTorque(j.friction);
+        if (limits) c.SetLimits(glm::radians(std::clamp(j.min, -180.0f, 0.0f)), glm::radians(std::clamp(j.max, 0.0f, 180.0f)));
+        c.SetTargetAngularVelocity(glm::radians(j.speed));
+        c.SetTargetAngle(glm::radians(j.goal));
+        c.SetMotorState(state);
+    } else if (j.type == Joint::Type::Slider) {
+        auto& c                              = static_cast<JPH::SliderConstraint&>(*l.constraint);
+        c.GetMotorSettings().mSpringSettings = spring;
+        c.GetMotorSettings().SetForceLimit(force);
+        c.SetMaxFrictionForce(j.friction);
+        if (limits) c.SetLimits(std::min(j.min, 0.0f), std::max({j.max, 0.0f, std::min(j.min, 0.0f) + 1e-4f}));
+        c.SetTargetVelocity(j.speed);
+        c.SetTargetPosition(j.goal);
+        c.SetMotorState(state);
+    } else if (j.type == Joint::Type::Spring) {
+        auto&       c      = static_cast<JPH::DistanceConstraint&>(*l.constraint);
+        const float length = j.length > 0.0f ? j.length : l.length;
+        c.SetDistance(length, length);
+        c.SetLimitsSpringSettings(spring);
+    }
+}
+
+void PhysicsWorld::Impl::breakJoints(const Scene& scene) {
+    for (auto& [e, l] : links) {
+        if (!l.constraint || l.joint.breakForce <= 0.0f) continue;
+        float impulse = 0.0f;
+        switch (l.joint.type) {
+            case Joint::Type::Hinge: impulse = static_cast<JPH::HingeConstraint&>(*l.constraint).GetTotalLambdaPosition().Length(); break;
+            case Joint::Type::Slider: {
+                const auto&     c = static_cast<JPH::SliderConstraint&>(*l.constraint);
+                const auto      p = c.GetTotalLambdaPosition();
+                impulse = glm::length(glm::vec3(p[0], p[1], c.GetTotalLambdaPositionLimits() + c.GetTotalLambdaMotor()));
+                break;
+            }
+            case Joint::Type::Ball: impulse = static_cast<JPH::PointConstraint&>(*l.constraint).GetTotalLambdaPosition().Length(); break;
+            case Joint::Type::Spring: impulse = std::abs(static_cast<JPH::DistanceConstraint&>(*l.constraint).GetTotalLambdaPosition()); break;
+            default: impulse = static_cast<JPH::FixedConstraint&>(*l.constraint).GetTotalLambdaPosition().Length(); break;
+        }
+        if (impulse / kStep <= l.joint.breakForce) continue;
+        unlink(l);
+        broken.push_back(scene.id(e));
+    }
 }
 
 void PhysicsWorld::Impl::removeBody(entt::entity e, std::unordered_map<entt::entity, Kept>* kept) {
@@ -607,6 +876,11 @@ void PhysicsWorld::Impl::removeBody(entt::entity e, std::unordered_map<entt::ent
         carriedChanged = true;
     }
     std::erase(triggers, e);
+    for (auto& [other, l] : links) {
+        if (l.a != e && l.b != e) continue;
+        unlink(l);
+        loose = true;
+    }
     // What rested on it has to fall.
     JPH::AABox around;
     {
@@ -720,20 +994,148 @@ void PhysicsWorld::Impl::sortContacts(const Scene& scene) {
               [](const Contact& x, const Contact& y) { return std::tie(x.begins, x.a, x.b) < std::tie(y.begins, y.a, y.b); });
 }
 
-PhysicsWorld::PhysicsWorld(const Scene& scene) {
+entt::entity moverOf(const Scene& scene, entt::entity e) {
+    entt::entity mover = entt::null;
+    for (; e != entt::null; e = scene.parent(e)) {
+        if (walks(scene, e)) return e;
+        const RigidBody* body = scene.find<RigidBody>(e);
+        if (body && body->type == RigidBody::Type::Dynamic) mover = e;
+    }
+    return mover;
+}
+
+PhysicsWorld::PhysicsWorld(const Scene& scene, const json* saved) {
     initJolt();
-    impl_     = std::make_unique<Impl>();
+    impl_     = std::make_unique<Impl>(scene.environment.collision);
     Impl& w   = *impl_;
     w.gravity = scene.environment.gravity;
     w.floor   = scene.environment.groundCollision;
     w.createSystem(scene.entities().size() + 1);
-    w.build(scene, scene.entities(), {});
+    if (saved) w.restore(scene, *saved);
+    else w.build(scene, scene.entities(), {});
     w.system->physics.OptimizeBroadPhase();
+}
+
+json PhysicsWorld::save(const Scene& scene) const {
+    const Impl& w     = *impl_;
+    const auto& state = w.system->physics.GetBodyInterface();
+    json        bodies = json::array(), joints = json::array(), touching = json::array();
+    const auto  pose = [](const Pose& p) { return json{{"position", SceneJson::toJson(p.position)}, {"rotation", SceneJson::toJson(p.rotation)}}; };
+    std::vector<json> made(w.moving.size());
+    const auto        describe = [&](const Impl::Body& b) {
+        json j = {{"id", scene.id(b.entity)}, {"now", pose(b.current)}, {"before", pose(b.previous)}};
+        if (b.character) {
+            const Character::State& s = b.character->state();
+            j["character"] = {{"velocity", SceneJson::toJson(s.velocity)}, {"grounded", s.grounded}, {"crouching", s.crouching}, {"airTime", std::min(s.airTime, 1e6f)},
+                              {"jumpLeft", s.jumpLeft}, {"step", s.step}, {"lowered", s.lowered}, {"crouchHeight", s.crouchHeight}};
+        } else {
+            JPH::Vec3 velocity, angular;
+            state.GetLinearAndAngularVelocity(b.id, velocity, angular);
+            j["velocity"] = SceneJson::toJson(fromJolt(velocity));
+            j["angular"]  = SceneJson::toJson(fromJolt(angular));
+            if (!state.IsActive(b.id)) j["asleep"] = true;
+        }
+        return j;
+    };
+    ::jobs::parallelFor(made.size(), 64, [&](size_t begin, size_t end) { for (size_t i = begin; i < end; ++i) if (w.moving[i].entity != entt::null) made[i] = describe(w.moving[i]); });
+    for (json& j : made) if (!j.is_null()) bodies.push_back(std::move(j));
+    for (const auto& [e, l] : w.links) {
+        if (!l.framed || !scene.registry().valid(e) || !scene.registry().valid(l.a) || (l.b != entt::null && !scene.registry().valid(l.b))) continue;
+        joints.push_back({{"id", scene.id(e)}, {"a", scene.id(l.a)}, {"b", l.b == entt::null ? 0 : scene.id(l.b)}, {"inA", pose({l.inA.position, l.inA.rotation})},
+                          {"inB", pose({l.inB.position, l.inB.rotation})}, {"length", l.length}});
+    }
+    std::vector<std::tuple<EntityId, EntityId, bool>> pairs;
+    for (const auto& [k, p] : w.pairs) pairs.emplace_back(p.a, p.b, p.trigger);
+    std::sort(pairs.begin(), pairs.end());
+    for (const auto& [a, b, trigger] : pairs) touching.push_back({a, b, trigger});
+    return {{"rest", w.accumulator}, {"bodies", std::move(bodies)}, {"joints", std::move(joints)}, {"touching", std::move(touching)}};
+}
+
+void PhysicsWorld::Impl::restore(const Scene& scene, const json& saved) {
+    const auto pose = [](const json& j) {
+        Pose p{};
+        SceneJson::read(j, "position", p.position);
+        SceneJson::read(j, "rotation", p.rotation);
+        return p;
+    };
+    const auto find = [&](const json& id) { return scene.findById(id.get<EntityId>()); };
+    std::unordered_map<entt::entity, Kept> kept;
+    std::vector<entt::entity>              asleep;
+    for (const json& j : saved.at("bodies")) {
+        const entt::entity e = find(j.at("id"));
+        if (e == entt::null) continue;
+        glm::vec3 velocity(0.0f), angular(0.0f);
+        SceneJson::read(j, "velocity", velocity);
+        SceneJson::read(j, "angular", angular);
+        Kept& k = kept[e];
+        k       = {pose(j.at("before")), pose(j.at("now")), toJolt(velocity), toJolt(angular), true};
+        if (const auto c = j.find("character"); c != j.end()) {
+            Character::State& s = k.character.emplace();
+            SceneJson::read(*c, "velocity", s.velocity);
+            s.grounded  = c->value("grounded", false);
+            s.crouching = c->value("crouching", false);
+            for (const auto& [name, value] : std::initializer_list<std::pair<const char*, float*>>{{"airTime", &s.airTime}, {"jumpLeft", &s.jumpLeft}, {"step", &s.step}, {"lowered", &s.lowered}, {"crouchHeight", &s.crouchHeight}})
+                SceneJson::read(*c, name, *value, -1e6f, 1e6f);
+        }
+        if (j.value("asleep", false)) asleep.push_back(e);
+    }
+    // Where joints hold is decided when they are made, not by where things are now.
+    for (const json& j : saved.at("joints")) {
+        const entt::entity e = find(j.at("id")), a = find(j.at("a"));
+        const EntityId     to = j.at("b").get<EntityId>();
+        const entt::entity b  = to ? scene.findById(to) : entt::entity{entt::null};
+        if (e == entt::null || a == entt::null || (to && b == entt::null) || !scene.has<Joint>(e)) continue;
+        const Pose inA = pose(j.at("inA")), inB = pose(j.at("inB"));
+        Link&      l = links[e];
+        l.joint      = *scene.find<Joint>(e);
+        l.a          = a;
+        l.b          = b;
+        l.framed     = true;
+        l.inA        = {inA.position, inA.rotation, glm::vec3(1.0f)};
+        l.inB        = {inB.position, inB.rotation, glm::vec3(1.0f)};
+        SceneJson::read(j, "length", l.length, 0.0f, 1e6f);
+    }
+    build(scene, scene.entities(), kept);
+    for (const entt::entity e : asleep) if (const auto it = bodies.find(e); it != bodies.end()) interface().DeactivateBody(it->second.id);
+    // What touched already does not begin to do so again. If it no longer does, that is noticed in the first steps.
+    const auto body = [&](EntityId id) {
+        if (id == 0) return floorBody;
+        const auto it = bodies.find(scene.findById(id));
+        return it == bodies.end() ? JPH::BodyID::cInvalidBodyID : it->second.id.GetIndexAndSequenceNumber();
+    };
+    for (const json& j : saved.at("touching")) {
+        const auto     a = j.at(0).get<EntityId>(), b = j.at(1).get<EntityId>();
+        const uint64_t k = uint64_t(std::min(a, b)) << 32 | std::max(a, b);
+        pairs[k] = {0, a, b, body(a), body(b), j.at(2).get<bool>(), true, 0};
+        resting.push_back(k);
+    }
+    SceneJson::read(saved, "rest", accumulator, 0.0f, kStep);
 }
 
 PhysicsWorld::~PhysicsWorld() = default;
 
 const std::vector<Contact>& PhysicsWorld::contacts() const { return impl_->contacts; }
+
+const std::vector<EntityId>& PhysicsWorld::brokenJoints() const { return impl_->broken; }
+
+void PhysicsWorld::jointChanged(const Scene& scene, entt::entity e) {
+    impl_->link(scene, e);
+    impl_->connect(scene);
+}
+
+float PhysicsWorld::jointPosition(const Scene& scene, entt::entity e) const {
+    const auto it = impl_->links.find(e);
+    if (it == impl_->links.end() || !it->second.constraint) return 0.0f;
+    const Impl::Link& l = it->second;
+    if (l.joint.type == Joint::Type::Hinge) return glm::degrees(static_cast<const JPH::HingeConstraint&>(*l.constraint).GetCurrentAngle());
+    if (l.joint.type == Joint::Type::Slider) return static_cast<const JPH::SliderConstraint&>(*l.constraint).GetCurrentPosition();
+    if (l.joint.type != Joint::Type::Spring) return 0.0f;
+    const auto at = [&](entt::entity body, const glm::vec3& p) {
+        const WorldTransform t = body == entt::null ? WorldTransform{} : scene.world(body);
+        return t.position + t.rotation * p;
+    };
+    return glm::distance(at(l.a, l.inA.position), at(l.b, l.inB.position));
+}
 
 void PhysicsWorld::refresh(const Scene& scene, entt::entity e) {
     Impl&              w       = *impl_;
@@ -837,6 +1239,15 @@ bool PhysicsWorld::grounded(const Scene& scene, entt::entity e) const {
     return it == impl_->bodies.end() || it->second.moving == SIZE_MAX || impl_->onGround(impl_->moving[it->second.moving]);
 }
 
+glm::vec3 PhysicsWorld::feet(const Scene& scene, entt::entity e) const {
+    const glm::vec3 at = scene.world(e).position;
+    const auto      it = impl_->bodies.find(e);
+    if (it == impl_->bodies.end() || it->second.moving == SIZE_MAX) return at;
+    if (const Character* c = impl_->moving[it->second.moving].character.get()) return at - glm::vec3(0.0f, c->standing() * 0.5f, 0.0f);
+    JPH::BodyLockRead lock(impl_->system->physics.GetBodyLockInterface(), it->second.id);
+    return lock.Succeeded() ? glm::vec3(at.x, lock.GetBody().GetWorldSpaceBounds().mMin.GetY(), at.z) : at;
+}
+
 bool PhysicsWorld::crouching(const Scene& scene, entt::entity e) const {
     const Character* c = impl_->characterOf(scene, e);
     return c && c->state().crouching;
@@ -860,7 +1271,8 @@ void PhysicsWorld::push(entt::entity e, const glm::vec3& by, float turn) {
     b.pushed = true;
 }
 
-std::optional<RayHit> PhysicsWorld::raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored) const {
+std::optional<RayHit> PhysicsWorld::raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored,
+                                            std::span<const std::string> layers) const {
     const Impl& w      = *impl_;
     const float length = glm::length(direction);
     if (!(length > 1e-6f) || !(distance > 0.0f)) return std::nullopt;
@@ -872,7 +1284,9 @@ std::optional<RayHit> PhysicsWorld::raycast(const Scene& scene, const glm::vec3&
     const glm::vec3     along = direction / length * distance;
     const JPH::RRayCast ray(toJoltPosition(origin), toJolt(along));
     JPH::RayCastResult  hit;
-    if (!w.system->physics.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, SolidFilter(skip))) return std::nullopt;
+    uint32_t mask = layers.empty() ? ~0u : 0u;
+    for (const std::string& name : layers) if (name == w.collision.names[w.layerOf(name)]) mask |= 1u << w.layerOf(name);
+    if (!w.system->physics.GetNarrowPhaseQuery().CastRay(ray, hit, {}, LayerMask(mask), SolidFilter(skip))) return std::nullopt;
     RayHit result{entt::null, origin + along * hit.mFraction, {}, distance * hit.mFraction};
     if (const auto it = w.owners.find(hit.mBodyID.GetIndexAndSequenceNumber()); it != w.owners.end() && it->second) result.entity = scene.findById(it->second);
     JPH::BodyLockRead lock(w.system->physics.GetBodyLockInterface(), hit.mBodyID);
@@ -882,7 +1296,7 @@ std::optional<RayHit> PhysicsWorld::raycast(const Scene& scene, const glm::vec3&
 
 float PhysicsWorld::clearance(const glm::vec3& from, const glm::vec3& to, float radius) const {
     class StaticOnly final : public JPH::ObjectLayerFilter {
-        bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer == kStaticLayer; }
+        bool ShouldCollide(JPH::ObjectLayer layer) const override { return layer < kMovingLayer || layer == kFloorLayer; }
     };
     const JPH::SphereShape shape(radius);
     shape.SetEmbedded();
@@ -892,9 +1306,10 @@ float PhysicsWorld::clearance(const glm::vec3& from, const glm::vec3& to, float 
     return hit.HadHit() ? std::clamp(hit.mHit.mFraction, 0.0f, 1.0f) : 1.0f;
 }
 
-void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input) {
+void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves) {
     Impl& w = *impl_;
     w.contacts.clear();
+    w.broken.clear();
     w.clearGaps();
     w.jumpQueued |= input.jump;  // remembered until a step runs
     w.accumulator = std::min(w.accumulator + deltaSeconds, kStep * kMaxSteps);
@@ -912,13 +1327,25 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         const int left = static_cast<int>(w.accumulator / kStep) + 1;  // steps in this frame, with this one
         const CharacterInput wanted{input.move, w.jumpQueued, input.sprint, input.crouch, input.walk};
         for (Impl::Body& b : w.moving) {
-            if (b.character) w.drivePlayer(*scene.find<PlayerController>(b.entity), b, wanted, left);
-            else w.drivePushed(b, left);
+            if (b.character) {
+                const PlayerController* player = scene.find<PlayerController>(b.entity);
+                const auto              guided = moves.find(b.entity);
+                if (scene.has<Navigator>(b.entity)) {
+                    PlayerController p = player ? *player : PlayerController{};
+                    CharacterInput   in;
+                    if (guided != moves.end()) {
+                        p.moveSpeed = guided->second.speed, p.acceleration = guided->second.acceleration, p.turnSpeed = guided->second.turnSpeed;
+                        in.move     = guided->second.move;
+                    }
+                    w.drivePlayer(p, b, in, left);
+                } else if (player) w.drivePlayer(*player, b, wanted, left);
+            } else w.drivePushed(b, left);
         }
         w.follow(scene);
         w.jumpQueued = false;
         w.system->physics.Update(kStep, 1, w.system->tempAllocator.get(), &w.jobs);
         w.sortContacts(scene);
+        w.breakJoints(scene);
         jobs::parallelFor(w.moving.size(), 512, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; ++i) {
                 Impl::Body& b = w.moving[i];

@@ -6,7 +6,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer, Basis Universal, miniaudio, nanobind, bc7enc, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
+meshoptimizer, Basis Universal, miniaudio, nanobind, bc7enc, Recast/Detour, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
 Python does not have to be installed; what scripts need is copied beside the programs (16 MB in `python/`, and two DLLs).
 
 ```powershell
@@ -22,7 +22,7 @@ Debug builds enable the validation layer automatically.
 
 | Input | Action |
 |---|---|
-| Hierarchy buttons / **Add** menu | Add Cube, Sphere, Cylinder, Cone, Plane, Torus |
+| Hierarchy buttons / **Add** menu | Add shapes, lights, cameras, a player, sounds, menus (*UI*) and particles |
 | Drag from **Assets** | Models into the viewport; textures and scripts onto an object or an Inspector slot |
 | Drag from Windows Explorer | The same, for files anywhere on disk |
 | LMB in viewport | Select object (ray picking) |
@@ -46,8 +46,8 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Hierarchy**: entities can have a parent, whose movement, rotation and scale they follow; see [below](#parents-and-children).
 - **Projects**: a folder with everything that belongs to a game, from which *Build Game* makes a program of its own; see [below](#projects-and-finished-games).
 - **Scenes**: JSON `.scene` files (Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S), with a prompt for unsaved changes.
-  `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 to 4) still open;
-  saving writes version 5, which older builds of the engine cannot read.
+  `VulkanEngine.exe scenes\demo.scene` opens one directly. Older files (version 1 to 5) still open;
+  saving writes version 6, which older builds of the engine cannot read.
 - **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
 - **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
 - **Player**: any entity with a *Player* component is moved with WASD, jumps with Space, sprints with Shift, crouches with C and walks slowly with Alt, or with a
@@ -72,6 +72,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   Moving models collide as their convex hull in the default pose, and players with a skeleton as an upright capsule; static ones use their exact triangles.
 - **Animation**: skeletons, moving parts and morph targets of glTF files, with state machines, blending and IK; see [below](#animation).
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
+- **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
 - **Sound**: effects and music that come from objects in the world or are heard everywhere, with volumes for groups; see [below](#sound).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
@@ -119,6 +120,7 @@ used, but a build points them out, because they get lost when the folder is move
   difference is below one pixel.
 - **Lights** are sorted into 16 x 9 x 24 cells of the view, so a pixel only computes those that reach it. A shadow map is drawn again only if
   something in it has changed.
+- **Particles** are moved and drawn by the GPU: 250,000 at once take about 2 ms on a laptop RTX 3070 Ti, and the CPU next to nothing (`engine_tests benchParticles`).
 - **All CPU cores** (`Runtime/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews
   (half of them) and physics. Use `jobs::parallelFor` for new work on many items.
 - **Memory**: undo steps share all entities that did not change. Opening another scene frees the models and textures that it does not use.
@@ -137,6 +139,10 @@ See also [TODO.md](TODO.md).
 | `Surface` | `material` | Without one, a mesh uses the materials of its model, or plain grey |
 | `Light` | `light` | Point, spot or directional. The last two shine along the entity's -Z axis |
 | `RigidBody` | `rigidBody` | Shaped like the mesh; without one, an invisible box of the entity's scale |
+| `Joint` | `joint` | Connects its body with another one or with the world |
+| `Navigator` | `navigator` | Walks by itself to a goal |
+| `ParticleEmitter` | `particles` | Fire, smoke, sparks. Sends them out along the entity's +Y axis |
+| `UiElement` | `ui` | A part of a menu or display. Its place comes from its parent, not from the transform |
 | `PlayerController` | `player` | How it walks, jumps and crouches; see [below](#players) |
 | `GameCamera` | `camera` | Shows the game while playing. Looks along the entity's -Z axis |
 | `Animator` | `animation` | Moves a model that has clips |
@@ -219,6 +225,33 @@ a file plays it. `scenes/character.scene` has music, footsteps and crates that k
 
 The sounds in `assets/sounds` are made by `tools/make_sounds.mjs` and can be used freely.
 
+## Building blocks for games
+
+**Menus and displays** are drawn by the engine itself, in the editor as well as in a finished game. *UI* in the Hierarchy adds panels, texts, pictures, buttons, sliders,
+toggles and bars. One within another in the hierarchy also lies within it on the screen; a panel puts its contents in a column, a row, or anywhere.
+
+- **Sizes** are in units of which the screen is always 1080 high, so a menu looks the same on every screen. The nine squares under *Place* choose the edge or corner that it keeps to.
+- **In the editor** they can be selected and dragged in the viewport; *View > Game UI* hides them.
+- **Clicks** call `on_click` in a script on the button or on anything above it, sliders and toggles `on_change`. The mouse, the keyboard (arrows and Enter) and a gamepad all work.
+  While something can be clicked, the pointer is free and doesn't turn the view. `entity.ui.visible = False` closes a menu, `game.time_scale = 0` pauses the game.
+
+**Particles**: *Particles* in the Hierarchy adds fire (with a light), smoke or sparks. The effect only sets the values below it, so rain, snow, dust or an explosion are
+a matter of changing them. `entity.burst(50)` sends some out at once, also right before the entity is destroyed. Smoke is lit by the lights of the scene. Not there yet: soft edges where
+smoke touches the ground, and particles that bounce off things.
+
+**Finding the way**: a *Navigator* walks to where a script sends it with `entity.go_to(place)`, or follows another object. It climbs stairs, avoids others, and calls `on_arrive`.
+Walkable is what the size of a character under *Environment > Walkable Ground* allows, on the floor and on static bodies; *View > Walkable Ground* shows it in blue.
+Only the parts in which something static has changed are worked out again. `game.find_path` and `game.random_walkable` ask for ways and places.
+
+**Saved games** hold everything about a running game: objects, movement, animations, sounds, cameras, timers and the attributes of scripts. `game.save_game("Slot 1")`,
+`game.load_game` and `game.saved_games` are for scripts; *View > Saved Games* does the same by hand, which also helps to try out one place of a level again and again. Finished games keep them in
+`%LOCALAPPDATA%\<name>\saves`. They can only run scripts that belong to the game. `engine_tests benchSaves`: 5,000 bodies are saved in 0.1 s and loaded in 0.2 s.
+
+**Joints** connect a body with another one or with the world: *Hinge* (doors, wheels), *Slider* (drawers, lifts), *Ball* (chains), *Spring* and *Fixed*, with limits, motors, friction
+and a force at which they break. A door opens when a script changes `entity.joint.goal`.
+
+**Collision layers**: *View > Collision Layers* has a table of which layers touch each other. Every *Physics* component is in one of them; ray casts can be limited to some.
+
 ## Scripts
 
 Games are written in Python. A script is a `.py` file with one class; objects run it by their *Scripts* component.
@@ -244,7 +277,7 @@ class Spinner(Script):
 - **Values** at the top of the class that are numbers, texts, true/false, `Vec3` or entities can be set for each object in the Inspector. The comment
   behind one is its tooltip. Names that start with `_` or are all capitals are left out. The editor reads them without running the file.
 - **Functions** that are called if they exist: `start`, `update`, `on_collision`, `on_collision_end`, `on_trigger_enter`, `on_trigger_exit`,
-  `on_animation`, `on_sound_end`, `on_destroy`.
+  `on_animation`, `on_sound_end`, `on_arrive`, `on_click`, `on_change`, `on_joint_break`, `on_load`, `on_destroy`.
 - **Changes** take effect when the file is saved, also while playing: running scripts get the new functions and keep their values.
 - **Errors** stop only the script that made them. They are shown with file and line in the status bar, in the Inspector and in *View > Game Events*,
   where `print` writes to as well. A script that keeps the game waiting for 3 seconds is stopped, unless it is stuck inside of a library, such as in `time.sleep`.
@@ -324,6 +357,7 @@ Agents then work in the same live scene as you: every change they make is visibl
 | `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches |
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
+| `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
 | `undo`, `redo`, `new_scene`, `open_scene`, `save_scene` | History and files |
@@ -336,7 +370,7 @@ To add a plugin, derive from `Plugin` (`Plugins/plugins/Plugin.h`) and register 
 
 ## Tests
 
-Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, sound, scripts, projects and finished games, the agent tools and the MCP server:
+Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, model and texture import, compressed files, the asset folder and its cache, scene files, physics, joints, navigation, particles, menus, saved games, sound, scripts, projects and finished games, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -372,6 +406,11 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/audio/` | Sounds in use, the mixer, the sound card, and `GameAudio`, which plays the sounds of a game |
 | `Runtime/script/` | Python: starting it, the module `oryn`, running the scripts of a game |
 | `Runtime/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
+| `Runtime/navigation/` | Walkable ground and paths (Recast/Detour), and those who walk on it |
+| `Runtime/particles/`, `shaders/particles.*` | How many particles are born and when; moving and drawing them on the GPU |
+| `Runtime/ui/`, `shaders/ui.*` | Menus and displays of games: layout, input, text |
+| `Runtime/runtime/` | `Runtime`, which brings everything in a running game together, and saved games |
+| `Editor/editor/EditorBlocks.cpp` | Inspector and windows for joints, layers, navigation, particles, menus and saved games |
 | `Editor/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |
 | `Editor/editor/EditorSession.cpp` | Scene file handling, play mode |
 | `Editor/editor/EditorAssets.cpp`, `ThumbnailAtlas.*` | Assets panel, drag and drop, texture slots |

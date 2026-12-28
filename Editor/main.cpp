@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
             last            = now;
 
             ImDrawData* ui = editor.frame(dt);
-            renderer.drawFrame(scene, camera, ui);
+            renderer.drawFrame(scene, camera, editor.particles(), editor.gameUi(), ui);
         }
         vkDeviceWaitIdle(context.device);
     } catch (const std::exception& e) {
