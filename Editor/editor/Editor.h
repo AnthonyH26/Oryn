@@ -290,8 +290,13 @@ private:
     void drawBlock(entt::entity e);
     void placePrefab(const std::string& path, const glm::vec3* position);  // without one, on a free spot
     void makePrefab(entt::entity e);
+    void makeMaterial(entt::entity e);  // a file with the values of its material, which it uses from then on
+    bool applyMaterial(entt::entity e, const std::string& path);
+    void drawMaterialFile(entt::entity e, Surface& surface);
+    void commitChanges(bool agent = false);  // as an undo step. What was changed about a material reaches its file and all others that use it
+    uint64_t materialSteps_ = 0;             // of the history, when the materials were last compared
     void drawPrefab(entt::entity e);
-    std::set<std::string> changedPrefabs_;  // files that changed during a game
+    std::set<std::string> changedPrefabs_;  // and materials: files that changed during a game
     void addLight(Light::Type type);
     void addCamera(GameCamera::Mode mode);
     Transform viewTransform() const;  // of a camera that sees what the user sees

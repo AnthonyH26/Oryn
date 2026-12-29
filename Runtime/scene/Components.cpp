@@ -114,12 +114,12 @@ Surface defaultSurface(const MeshRenderer* mesh) {
 }
 
 const char* textureSlotName(TextureSlot slot) {
-    static const char* const kNames[] = {"colour", "normal", "metallic/roughness"};
+    static const char* const kNames[] = {"colour", "normal", "metallic/roughness", "occlusion", "glow"};
     return kNames[static_cast<int>(slot)];
 }
 
 const Surface::TextureRef& textureRef(const Surface& s, TextureSlot slot) {
-    return slot == TextureSlot::Color ? s.colorMap : slot == TextureSlot::Normal ? s.normalMap : s.metallicRoughnessMap;
+    return *s.maps()[static_cast<size_t>(slot)];
 }
 
 Surface::TextureRef& textureRef(Surface& s, TextureSlot slot) {
@@ -133,6 +133,8 @@ TextureSlot guessTextureSlot(const std::string& path) {
     auto endsIn  = [&](const char* part) { return name.ends_with(part); };
     if (has("normal") || has("nrm") || endsIn("_n") || endsIn("_nor") || endsIn("_norm")) return TextureSlot::Normal;
     if (has("rough") || has("metal") || endsIn("_orm") || endsIn("_mr") || endsIn("_arm")) return TextureSlot::MetallicRoughness;
+    if (has("occlusion") || endsIn("_ao")) return TextureSlot::Occlusion;
+    if (has("emissi") || endsIn("_glow")) return TextureSlot::Emissive;
     return TextureSlot::Color;
 }
 
@@ -214,10 +216,11 @@ bool assignTexture(Surface& s, TextureSlot slot, const std::string& path, std::s
         return true;
     }
     const std::string full = files::normalized(path);
-    const int         id   = assets::Later::now() ? -1 : TextureLibrary::load(full, slot == TextureSlot::Color, error);
+    const int         id   = assets::Later::now() ? -1 : TextureLibrary::load(full, isColor(slot), error);
     if (id < 0 && !assets::Later::now()) return false;
     if (ref.path.empty() && slot == TextureSlot::Color) s.color = glm::vec3(1.0f);
     if (ref.path.empty() && slot == TextureSlot::MetallicRoughness) s.roughness = s.metallic = 1.0f;
+    if (ref.path.empty() && slot == TextureSlot::Emissive && s.emissive == 0.0f) s.emissive = 1.0f;
     if (slot == TextureSlot::Color) s.gradient = false;
     ref        = {full, id};
     s.imported = false;

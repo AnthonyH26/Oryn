@@ -13,7 +13,12 @@ thread_local int later = 0;
 template <typename E, typename Model, typename Texture, typename Sound>
 void forEach(E& e, Model&& model, Texture&& texture, Sound&& sound) {
     if (auto& m = e.template get<MeshRenderer>(); m && !m->modelPath.empty()) model(m->modelPath, m->modelId);
-    if (auto& s = e.template get<Surface>()) texture(s->colorMap.path, true, s->colorMap.id), texture(s->normalMap.path, false, s->normalMap.id), texture(s->metallicRoughnessMap.path, false, s->metallicRoughnessMap.id);
+    if (auto& s = e.template get<Surface>()) {
+        for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) {
+            auto& map = textureRef(*s, static_cast<TextureSlot>(i));
+            texture(map.path, isColor(static_cast<TextureSlot>(i)), map.id);
+        }
+    }
     if (auto& u = e.template get<UiElement>()) texture(u->image, true, u->imageId);
     if (auto& p = e.template get<ParticleEmitter>()) texture(p->texture, true, p->textureId);
     if (auto& a = e.template get<AudioSource>(); a && !a->path.empty()) sound(a->path, a->soundId);

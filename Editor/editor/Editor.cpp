@@ -17,6 +17,7 @@
 #include "render/Renderer.h"
 #include "render/VulkanContext.h"
 #include "scene/Camera.h"
+#include "scene/Materials.h"
 #include "scene/Scene.h"
 
 #include <imgui.h>
@@ -190,7 +191,9 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     thumbnails_->endFrame(*assets_);
 
     // Anything that changed becomes an undo step as soon as the edit is finished.
-    if (!playing() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !stroke_) history_.commit(scene_);
+    const bool finished = !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !stroke_;
+    if (finished) commitChanges();
+    else if (!playing()) materials::follow(scene_, scene_.selectedId(), true);
     updateRecovery();
     updateTitle();
 
@@ -721,7 +724,10 @@ void Editor::drawInspector() {
     if (componentSection<Area>(e, "Area")) drawArea(e);
     if (componentSection<Terrain>(e, "Terrain")) drawTerrain(e);
     if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(e);
-    if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
+    if (componentSection<Surface>(e, "Material")) {
+        drawMaterialFile(e, *scene_.find<Surface>(e));
+        drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
+    }
     if (componentSection<Animator>(e, "Animation")) drawAnimation(e);
     if (componentSection<BoneAttachment>(e, "Bone")) drawAttachment(e);
     if (componentSection<Light>(e, "Light")) drawLight(*scene_.find<Light>(e));
@@ -1018,7 +1024,10 @@ void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
     if (mesh && mesh->hasMaterials()) {
         ui::propertyLabel("Source");
         int source = s.imported ? 0 : 1;
-        if (ImGui::Combo("##source", &source, "From the model file\0Custom\0")) s.imported = source == 0;
+        if (ImGui::Combo("##source", &source, "From the model file\0Custom\0")) {
+            s.imported = source == 0;
+            if (s.imported) s.file.clear();
+        }
         ImGui::SetItemTooltip("The model file comes with its own materials. Custom replaces them with the settings here.");
         if (s.imported) {
             for (const Material& m : MeshLibrary::get(mesh->modelId).materials) {
@@ -1055,7 +1064,9 @@ void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
     drawTextureSlot(s, TextureSlot::Color, "Color map");
     drawTextureSlot(s, TextureSlot::Normal, "Normal map");
     drawTextureSlot(s, TextureSlot::MetallicRoughness, "Metal/rough");
-    if (!s.colorMap.path.empty() || !s.normalMap.path.empty() || !s.metallicRoughnessMap.path.empty()) {
+    drawTextureSlot(s, TextureSlot::Occlusion, "Occlusion");
+    drawTextureSlot(s, TextureSlot::Emissive, "Glow map");
+    if (std::ranges::any_of(s.maps(), [](const auto* m) { return !m->path.empty(); })) {
         ui::propertyLabel("Tiling");
         ImGui::DragFloat("##tiling", &s.tiling, 0.02f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     }

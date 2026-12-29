@@ -473,7 +473,10 @@ SharedWorld::json SharedWorld::describe(EntityData data) const {
     json j = SceneJson::toJson(data, runtime_.root());
     for (const char* key : {"parent", "position", "rotation", "scale"}) j.erase(key);
     if (const auto m = j.find("material"); m != j.end()) {
-        if (!m->contains("tiling")) (*m)["tiling"] = 1.0f;
+        if (!m->contains("file")) {
+            (*m)["file"] = "";
+            if (!m->contains("tiling")) (*m)["tiling"] = 1.0f;
+        }
         if (!m->contains("imported")) (*m)["imported"] = false;
     }
     if (const auto ui = j.find("ui"); ui != j.end() && ui->value("image", "x").empty()) ui->erase("image");

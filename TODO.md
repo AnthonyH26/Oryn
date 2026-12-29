@@ -5,7 +5,7 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Decals, water and glass, mirrors, materials as files |
+| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Decals, water and glass, mirrors |
 | 2 | [Editor](#2-editor) | Working faster, and visual tools |
 | 3 | [Automatic builds and tests](#3-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
@@ -20,7 +20,6 @@ What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 
 - [ ] **Temporal anti-aliasing or upscaling**, for shimmering surfaces and weaker graphics cards.
 - [ ] **Decals**, such as dirt and signs on surfaces.
-- [ ] **Materials as files**, shared by many objects. Each object has its own copy of the values, and glow and occlusion maps only come from model files.
 - [ ] **Cameras that draw into a texture**, for mirrors, screens and small maps, and a view without perspective for strategy games.
 - [ ] **Water and glass**: transparent surfaces do not bend what is behind them.
 - [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
@@ -212,7 +211,7 @@ Done: menus and displays, particles on the GPU, walkable ground with characters 
 ### Picture quality and HDR
 
 Done: light in full range with one last pass for tone mapping, contrast and colours; four levels of quality, and a resolution scale; shadow maps only as large and as many as
-needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; and soft particles.
+needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; and materials as files, with glow and occlusion maps.
 
 - [ ] **Try HDR on other screens**, and turning it on and off in Windows while a game runs.
 - [ ] **Try weaker graphics cards**: what suits them is decided by their memory, not by measuring.

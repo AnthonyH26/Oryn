@@ -1,6 +1,7 @@
 #include "scene/Prefabs.h"
 
 #include "assets/Files.h"
+#include "scene/Materials.h"
 #include "scene/SceneJson.h"
 
 #include <algorithm>
@@ -22,6 +23,7 @@ constexpr const char* kRemoved = "~";  // in a difference: the keys that are gon
 struct File {
     ContentPtr  content;
     std::string text;  // that it was made from
+    uint64_t    materials = 0;  // materials::revision()
 };
 
 std::mutex& mutex() {
@@ -36,7 +38,22 @@ std::map<std::string, File>& known() {
 ContentPtr cached(const std::string& path) {
     const std::lock_guard lock(mutex());
     const auto            it = known().find(path);
-    return it == known().end() ? nullptr : it->second.content;
+    if (it == known().end()) return nullptr;
+    File& f = it->second;
+    if (f.materials != materials::revision()) {  // materials that it uses may look different now
+        f.materials  = materials::revision();
+        auto now     = std::make_shared<Content>(*f.content);
+        bool changed = false;
+        for (EntityData& e : now->parts) if (auto& s = e.get<Surface>()) changed |= materials::refresh(*s);
+        if (changed) f.content = std::move(now);
+    }
+    return f.content;
+}
+
+// Such as those of a material that has got one since the prefab was read.
+void loadTextures(std::vector<EntityData>& all) {
+    std::string ignored;
+    for (EntityData& e : all) if (auto& s = e.get<Surface>(); s && !s->file.empty()) materials::loadTextures(*s, ignored);
 }
 
 std::filesystem::path folderOf(const std::string& path) { return files::toPath(path).parent_path(); }
@@ -276,7 +293,7 @@ std::string textOf(const std::string& path) {
 
 void remember(const std::string& path, ContentPtr content, std::string text) {
     const std::lock_guard lock(mutex());
-    known()[path] = {std::move(content), std::move(text)};
+    known()[path] = {std::move(content), std::move(text), 0};
 }
 
 // All copies in the scene follow from the old content to the new one.
@@ -288,6 +305,7 @@ void follow(Scene& scene, const std::string& path, const ContentPtr& before, con
         if (state.entities[copy.root].get<PrefabPart>()->file != path) return;
         rebuild(state.entities, copy, now, before ? ownOf(copy, state.entities, *before, dir) : Own{}, dir, next, warning);
     });
+    loadTextures(state.entities);
     if (scene.matches(state)) return;
     scene.setState(state, scene.selectedId());
     scene.reserveIds(next);
@@ -326,7 +344,10 @@ entt::entity place(Scene& scene, const std::string& requested, const glm::vec3& 
         d.id     = ids[part.id];
         d.parent = part.parent ? ids[part.parent] : 0;
         if (root) d.name = scene.uniqueName(part.name), d.transform.position = position;
-        const entt::entity e = scene.add(expected(part, ids, d, path, root));
+        d = expected(part, ids, d, path, root);
+        std::string ignored;
+        if (auto& s = d.get<Surface>(); s && !s->file.empty()) materials::loadTextures(*s, ignored);
+        const entt::entity e = scene.add(d);
         if (root) top = e;
     }
     return scene.selected = top;
@@ -401,6 +422,7 @@ bool save(Scene& scene, entt::entity e, const std::string& requested, std::strin
                 if (state.entities[copy.root].id == self || state.entities[copy.root].get<PrefabPart>()->file != path) return;
                 rebuild(state.entities, copy, *now, ownOf(copy, state.entities, *before, dir), dir, id, warning);
             });
+            loadTextures(state.entities);
             if (!scene.matches(state)) {
                 scene.setState(state, scene.selectedId());
                 scene.reserveIds(id);
@@ -428,6 +450,7 @@ void revert(Scene& scene, entt::entity e) {
         rebuild(state.entities, copy, *now, {}, folderOf(path), next, warning);
         break;
     }
+    loadTextures(state.entities);
     scene.setState(state, scene.selectedId());
     scene.reserveIds(next);
 }

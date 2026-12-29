@@ -27,7 +27,7 @@ json toJson(const glm::vec3& v);
 json toJson(const glm::quat& q);  // w, x, y, z
 
 // Everything that the text of a scene file refers to, by the path as written there. `owner` is the JSON object that contains it.
-enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script, Sky, Terrain };
+enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script, Sky, Terrain, Material };
 void forEachFile(json& scene, const std::function<void(FileUse use, json& path, json& owner)>& f);
 
 // {"name", "parent" (an id, if any), "position", "rotation", "scale"} plus one object per component: "mesh", "material", "light", "rigidBody"
@@ -46,6 +46,9 @@ void read(const json& j, const char* key, glm::quat& out);
 // "parent" is left to the caller. A component that the entity doesn't have yet is added with defaults; null removes it.
 // Sets `warning` if a model or texture cannot be loaded.
 void read(const json& j, EntityData& e, const std::filesystem::path& baseDir, std::string& warning);
+// The values of a material alone, for its file; see Materials.h.
+json materialValues(const Surface& s, const std::filesystem::path& baseDir);
+void readMaterial(const json& j, Surface& s, const std::filesystem::path& baseDir, std::string& warning);
 // All entities with their ids, and the environment: what a scene file contains, except for the camera of the editor. Reading loads
 // the models, textures and sounds on all cores. The ids are only those of the file; see Scene::load() and setState().
 json toJson(const SceneState& state, const std::filesystem::path& baseDir);
@@ -54,7 +57,7 @@ void read(json& j, SceneState& state, const std::filesystem::path& baseDir, std:
 bool has(const Scene& scene, entt::entity e, const std::string& key);
 std::vector<std::string> keys();                                   // of all components
 std::vector<std::string> keys(const Scene& scene, entt::entity e);  // of those that it has
-json component(const Scene& scene, entt::entity e, const std::string& key, const std::filesystem::path& baseDir);  // null if it has none
+json component(const Scene& scene, entt::entity e, const std::string& key, const std::filesystem::path& baseDir);  // null if it has none. A material has all of its values, also if they are those of its file
 void setComponent(oryn::Entity entity, const std::string& key, const json& j, const std::filesystem::path& baseDir, std::string& warning);
 
 json toJson(const ScriptValue& value);  // a bool, number, text or list of 3 numbers; {"entity": id or null}

@@ -29,7 +29,7 @@ void Editor::updateInBackground(float deltaSeconds) {
 }
 
 void Editor::commitEdit() {
-    if (!playing()) history_.commit(scene_, agentActs_);
+    commitChanges(agentActs_);
 }
 
 void Editor::agentActs(bool now) {

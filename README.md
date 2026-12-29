@@ -97,7 +97,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
   transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, HDR, KTX2 with Basis Universal).
-  Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up.
+  Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up. As a file, many objects share one material; see [below](#levels-prefabs-and-tests).
 - **Assets panel**: finds all models, textures, sounds and scripts in the asset folder (`assets/`, or that of the project; change it with *Folder...*) and its
   subfolders, with thumbnails. Changes on disk show up within seconds, also in the scene. Thumbnails and details are
   cached in `%LOCALAPPDATA%\Oryn Editor\editor_cache`, which can be deleted at any time; models themselves are read again at each start.
@@ -368,6 +368,10 @@ and a force at which they break. A door opens when a script changes `entity.join
 into the file, and all others follow, also those in scenes that are opened later. What was changed about a copy itself stays; its name, place and rotation are always its own.
 Copies are complete in scene files, so a lost prefab breaks nothing. `game.place("../prefabs/Guard.prefab", (4, 0, -8))` places one in a script.
 
+**Materials** can be `.material` files in the asset folder (`Runtime/scene/Materials.*`), which any number of objects use: *File > Save as a new material* in the Inspector makes one. Whoever changes one of the objects changes the
+file, and with it all others in all scenes, at once; undo goes back there, too. Scene files only have its name (`"material": {"file": "../assets/materials/brick.material"}`) and values that a script has changed, which stay with that
+one object: `entity.material.file = "../materials/lamp.material"`.
+
 **Check Scene** looks for missing files, bodies inside of each other, things that float or lie below the floor, goals that cannot be reached, covered buttons, a scene without light, and scripts with errors.
 
 **Tests** are `.test` files in the folder `tests/` of a project: a scene, steps (hold keys, walk, wait, click, type) and what has to be so then. The window under *View > Game Tests* edits and runs them.
@@ -492,6 +496,7 @@ a project run before anything is played. What you lock, agents cannot change.
 | `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches. Things can be put on or beside others without calculating |
 | `terrain` | Shape and paint the ground with brushes, along paths or by rule, and ask how high it is |
 | `duplicate_entities`, `prefab` | Copies in rows, grids or at places; making, placing and changing prefabs |
+| `material` | Make and change material files that many entities share, and see who uses them |
 | `game_tests` | Write and run tests of the game |
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
@@ -526,7 +531,7 @@ ctest --test-dir build -C Debug -j4
 |---|---|
 | `Runtime/network/Session.*`, `Packet.h` | Connections between players; reading messages that may be damaged |
 | `Runtime/check/` | Checking a scene for mistakes, and tests of games |
-| `Runtime/render/Blocks.*`, `Runtime/scene/Prefabs.*` | Stairs, walls and other building blocks; prefabs |
+| `Runtime/render/Blocks.*`, `Runtime/scene/Prefabs.*`, `Runtime/scene/Materials.*` | Stairs, walls and other building blocks; prefabs; materials as files |
 | `Runtime/physics/Placement.*` | Where things are in the world, and putting them on or beside each other |
 | `Editor/CommandLine.*` | Building and testing from a terminal |
 | `Editor/editor/Explain.*`, `EditorTests.cpp` | What is drawn into pictures to explain them; the window for tests |

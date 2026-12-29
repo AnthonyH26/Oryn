@@ -12,6 +12,7 @@
 #include "runtime/Runtime.h"
 #include "runtime/TestPlayers.h"
 #include "scene/History.h"
+#include "scene/Materials.h"
 #include "scene/SceneIO.h"
 #include "script/Scripting.h"
 
@@ -47,7 +48,7 @@ public:
     void        agentActs(bool now) override { acts = now; }
     int         agentSteps() const override { return history.agentSteps(); }
     void        commitEdit() override { history.commit(theScene, acts); }
-    bool        undoEdit() override { const bool can = history.canUndo(); history.undo(theScene); return can; }
+    bool        undoEdit() override { const bool can = history.canUndo(); history.undo(theScene); materials::follow(theScene); return can; }
     bool        redoEdit() override { const bool can = history.canRedo(); history.redo(theScene); return can; }
     std::string sceneFile() const override { return path; }
     bool        hasUnsavedChanges() const override { return !theScene.matches(saved); }
@@ -522,6 +523,43 @@ static void testBuildingTools() {
 
     // A script places one while the game runs.
     call("control_play", {{"action", "play"}});
+    // Materials.
+    call("control_play", {{"action", "stop"}});
+    r = call("material", {{"action", "make"}, {"file", "materials/brick.material"}, {"values", {{"color", {0.6, 0.2, 0.1}}, {"roughness", 0.8}}}});
+    CHECK(!call.failed && r["usersInScene"] == 0 && std::filesystem::exists(folder / "assets" / "materials" / "brick.material"));
+    const std::string brick = r["file"];
+    const EntityId steps = scene.id(named("Steps"));
+    call("update_entities", {{"updates", {{{"entity", "Hall"}, {"material", {{"file", brick}}}}, {{"entity", steps}, {"material", {{"file", brick}}}}}}});
+    if (call.failed) std::cerr << call.text << "\n";
+    CHECK(!call.failed && scene.find<Surface>(named("Steps"))->roughness == 0.8f && scene.find<Surface>(named("Steps"))->file == brick);
+    r = call("material", {{"action", "change"}, {"file", brick}, {"values", {{"roughness", 0.3}}}});
+    CHECK(!call.failed && r["usersInScene"] == 2 && scene.find<Surface>(named("Hall"))->roughness == 0.3f && scene.find<Surface>(named("Hall"))->color == glm::vec3(0.6f, 0.2f, 0.1f));
+    call("update_entities", {{"updates", {{{"entity", "Hall"}, {"material", {{"roughness", 0.5}}}}}}});
+    CHECK(!call.failed && scene.find<Surface>(named("Steps"))->roughness == 0.5f);
+    call("undo", json::object());
+    CHECK(!call.failed && scene.find<Surface>(named("Steps"))->roughness == 0.3f);
+    const auto dot = encodePng({2, 2, std::vector<uint8_t>(16, 255)});
+    std::ofstream(folder / "assets" / "dot.png", std::ios::binary).write(reinterpret_cast<const char*>(dot.data()), static_cast<std::streamsize>(dot.size()));
+    call("material", {{"action", "change"}, {"file", brick}, {"values", {{"emissiveMap", (folder / "assets" / "dot.png").string()}}}});
+    CHECK(!call.failed && scene.find<Surface>(named("Hall"))->emissiveMap.id >= 0 && scene.find<Surface>(named("Steps"))->emissiveMap.id >= 0);
+    r = call("material", {{"action", "show"}, {"file", "materials/brick.material"}});
+    CHECK(!call.failed && std::abs(r["values"]["roughness"].get<float>() - 0.3f) < 1e-5f);
+    for (const json& bad : {json{{"action", "make"}, {"file", "materials/brick.material"}, {"values", json::object()}}, json{{"action", "make"}, {"file", "../out.material"}, {"values", json::object()}}, json{{"action", "make"}, {"file", "x.material"}},
+                            json{{"action", "change"}, {"file", "no.material"}, {"values", json::object()}}, json{{"action", "change"}, {"file", brick}, {"values", {{"shine", 1}}}}, json{{"action", "change"}, {"file", brick}}}) {
+        call("material", bad);
+        CHECK(call.failed);
+    }
+    call("update_entities", {{"updates", {{{"entity", "Hall"}, {"material", {{"file", brick}, {"roughness", 1}}}}}}});
+    CHECK(call.failed);
+    // One that is locked would change, too: nothing happens.
+    scene.registry().emplace_or_replace<Locked>(named("Steps"));
+    host.commitEdit();
+    call("material", {{"action", "change"}, {"file", brick}, {"values", {{"roughness", 0.9}}}});
+    CHECK(call.failed && scene.find<Surface>(named("Hall"))->roughness == 0.3f && scene.find<Surface>(named("Steps"))->roughness == 0.3f);
+    scene.registry().remove<Locked>(named("Steps"));
+    host.commitEdit();
+    call("control_play", {{"action", "play"}});
+
     const oryn::Entity made = host.game->game().place((folder / "assets" / "prefabs" / "Hall.prefab").string(), {0, 50, 0});
     CHECK(made.exists() && scene.entities().size() == 8 && !host.game->game().place("no.prefab", {}).exists());
     call("control_play", {{"action", "stop"}});

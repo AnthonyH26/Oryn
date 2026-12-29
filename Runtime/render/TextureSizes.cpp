@@ -117,7 +117,7 @@ void TextureSizes::look(const Scene& scene, const WorldTransforms& world, const 
         const MeshRenderer& mesh    = meshes->get(e);
         const Surface*      surface = scene.find<Surface>(e);
         const bool          own     = mesh.modelId < 0 || !mesh.hasMaterials() || (surface && !surface->imported);
-        if (own && (!surface || (surface->colorMap.id < 0 && surface->normalMap.id < 0 && surface->metallicRoughnessMap.id < 0))) continue;
+        if (own && (!surface || std::ranges::all_of(surface->maps(), [](const auto* m) { return m->id < 0; }))) continue;
         const WorldTransform& t      = world[e];
         const glm::vec3       scale  = glm::abs(t.scale);
         const float           most   = std::max({scale.x, scale.y, scale.z});
@@ -126,7 +126,7 @@ void TextureSizes::look(const Scene& scene, const WorldTransforms& world, const 
         const float           pixels = kAhead * view.pixels * most / std::max(glm::distance(t.position, view.eye) - radius, view.nearPlane);
         if (own) {
             const glm::vec2 p = (mesh.modelId < 0 ? shapes_[static_cast<size_t>(mesh.shape)] : model(mesh.modelId).stretch[0]) * pixels / std::max(std::abs(surface->tiling), 1e-3f);
-            for (const int id : {surface->colorMap.id, surface->normalMap.id, surface->metallicRoughnessMap.id}) need(id, p);
+            for (const auto* map : surface->maps()) need(map->id, p);
             continue;
         }
         const MeshLibrary::Asset& asset = MeshLibrary::get(mesh.modelId);

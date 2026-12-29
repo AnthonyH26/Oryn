@@ -313,7 +313,7 @@ void Editor::startPlaying() {
     if (playing()) return;
     stopNavigating();
     viewCamera(entt::null, 0.0f);
-    history_.commit(scene_);
+    commitChanges();
     playBackup_   = history_.current();
     nextKeep_     = 0.0;  // games are where crashes are most likely
     playSelected_ = scene_.selectedId();

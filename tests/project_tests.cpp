@@ -478,10 +478,13 @@ void testPrefabBuild() {
     };
     fs::create_directories(files::toPath(p.path("assets/prefabs")));
     lamp("assets/prefabs/lamp.prefab", "../bricks.png");
+    fs::create_directories(files::toPath(p.path("assets/materials")));
+    writeFile(files::toPath(p.path("assets/materials/wall.material")), json{{"material", 1}, {"roughness", 0.3}, {"emissiveMap", "../glow.png"}}.dump());
+    fs::copy_file(files::toPath(p.path("assets/bricks.png")), files::toPath(p.path("assets/glow.png")));
     lamp("assets/prefabs/unused.prefab", "../unused.png");
-    writeFile(files::toPath(p.path("assets/scripts/play.py")), std::string("from oryn import Script, game\n\nclass Play(Script):\n    def start(self):\n        e = game.place('../prefabs/lamp.prefab', (1, 2, 3))\n        print(e.name, len(e.children))\n"));
+    writeFile(files::toPath(p.path("assets/scripts/play.py")), std::string("from oryn import Script, game\n\nclass Play(Script):\n    def start(self):\n        e = game.place('../prefabs/lamp.prefab', (1, 2, 3))\n        print(e.name, len(e.children))\n        e.material.file = '../materials/wall.material'\n        print(round(e.material.roughness, 2))\n        e.material.roughness = 0.5\n        print(e.material.file is not None, round(e.material.roughness, 2), round(game.find('Copy').material.roughness, 2))\n"));
     json main = {{"version", 6}, {"entities", {{{"id", 1}, {"name", "Start"}, {"locked", json::object()}, {"scripts", {{"files", {{{"file", "../assets/scripts/play.py"}}}}}}},
-                                              {{"id", 2}, {"name", "Copy"}, {"mesh", {{"shape", "Cube"}}}, {"prefab", {{"file", "../assets/prefabs/unused.prefab"}, {"part", 1}}}}}}};
+                                              {{"id", 2}, {"name", "Copy"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"file", "../assets/materials/wall.material"}}}, {"prefab", {{"file", "../assets/prefabs/unused.prefab"}, {"part", 1}}}}}}};
     writeFile(files::toPath(p.path("scenes/Main.scene")), main.dump());
     const GameBuildResult r = f.build();
     CHECK(f.has("game/assets/prefabs/lamp.prefab") && f.has("game/assets/bricks.png") && !f.has("game/assets/prefabs/unused.prefab") && r.notes.empty());
@@ -493,6 +496,9 @@ void testPrefabBuild() {
     std::string message;
     const std::string start = f.options.output + "/game/scenes/Main.scene";
     CHECK(loadScene(start, state, camera, message) && message.empty() && state.entities.size() == 2);
+    CHECK(f.has("game/assets/materials/wall.material") && f.has("game/assets/glow.png"));
+    const auto& wall = state.entities[1].get<Surface>();
+    CHECK(wall && wall->roughness == 0.3f && wall->emissiveMap.path == files::normalized(f.options.output + "/game/assets/glow.png"));
     Scene scene;
     scene.load(std::move(state));
     Runtime     game(scene, camera, nullptr, start);
@@ -501,8 +507,9 @@ void testPrefabBuild() {
         game.step(0.05f, {});
     }
     for (const auto& e : game.events()) if (e.type == oryn::Event::Type::Log || e.type == oryn::Event::Type::Error) said += e.text;
-    CHECK(said == "Lamp 1 1");  // its name, and that it has one child
-    if (said != "Lamp 1 1") std::cerr << said << "\n";
+    const std::string expected = "Lamp 1 10.3True 0.5 0.3";  // its name, that it has one child, and materials: one that is changed by itself
+    CHECK(said == expected);
+    if (said != expected) std::cerr << said << "\n";
 }
 
 void testBuild() {

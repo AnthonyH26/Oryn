@@ -2,6 +2,7 @@
 
 #include "check.h"
 #include "assets/Files.h"
+#include "assets/Preview.h"
 #include "navigation/NavMesh.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/Placement.h"
@@ -9,6 +10,7 @@
 #include "render/MeshLibrary.h"
 #include "scene/Camera.h"
 #include "scene/History.h"
+#include "scene/Materials.h"
 #include "scene/Prefabs.h"
 #include "scene/SceneIO.h"
 #include "scene/SceneJson.h"
@@ -165,11 +167,11 @@ void testBuildingBlocks() {
 namespace {
 
 struct PrefabTest {
-    std::filesystem::path dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "prefabs";
+    std::filesystem::path dir;
     Scene                 scene;
     std::string           problem;
 
-    PrefabTest() {
+    explicit PrefabTest(const char* name) : dir(std::filesystem::temp_directory_path() / "vulkan_engine_tests" / name) {
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
     }
@@ -200,7 +202,7 @@ struct PrefabTest {
 }  // namespace
 
 void testPrefabs() {
-    PrefabTest   t;
+    PrefabTest   t("prefabs");
     Scene&       scene = t.scene;
     entt::entity lamp  = scene.add(PrimitiveType::Cube, {5, 0.5f, 0});
     scene.name(lamp)               = "Lamp";
@@ -344,4 +346,113 @@ void testPrefabs() {
     const auto t3 = now();
     if (std::getenv("TIMES")) std::cerr << "401 copies of 13 parts: apply " << seconds(t0, t1) << " s, save " << seconds(t1, t2) << " s, load " << seconds(t2, t3) << " s\n";
     CHECK(seconds(t0, t3) < 20.0);
+}
+
+// Materials as files.
+void testMaterials() {
+    PrefabTest t("materials");
+    Scene&     scene = t.scene;
+    const auto png   = encodePng({8, 8, std::vector<uint8_t>(8 * 8 * 4, 200)});
+    std::ofstream(t.dir / "glow.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    const auto textOf = [](const std::string& path) {
+        const auto data = files::read(path);
+        return std::string(data.begin(), data.end());
+    };
+    const entt::entity a = scene.add(PrimitiveType::Cube, {0, 0, 0}), b = scene.add(PrimitiveType::Sphere, {3, 0, 0}), c = scene.add(PrimitiveType::Cube, {6, 0, 0});
+    const EntityId     ida = scene.id(a), idb = scene.id(b), idc = scene.id(c);
+    const auto         look = [&](EntityId id) -> Surface& { return *scene.find<Surface>(scene.findById(id)); };
+    Surface            s;
+    s.color     = {0.5f, 0.25f, 0.375f};
+    s.roughness = 0.75f;
+    std::string error;
+    CHECK(assignTexture(s, TextureSlot::Emissive, t.file("glow.png"), error) && s.emissive == 1.0f && s.emissiveMap.id >= 0);
+
+    const std::string path = t.file("lava.material");
+    CHECK(!materials::save(scene, t.file("lava.txt"), s, t.problem) && !std::filesystem::exists(t.dir / "lava.txt"));
+    t.problem.clear();
+    CHECK(materials::save(scene, path, s, t.problem) && t.problem.empty() && textOf(path).find("\"glow.png\"") != std::string::npos);
+    CHECK(materials::use(look(ida), path, t.problem) && materials::use(look(idb), path, t.problem) && t.problem.empty());
+    CHECK(look(ida).color == s.color && look(ida).emissiveMap.id == s.emissiveMap.id && materials::users(scene, path) == 2);
+
+    // A scene only has the name of the file.
+    const auto json = SceneJson::toJson(scene.data(a), t.dir)["material"];
+    CHECK(json.size() == 1 && json["file"] == "lava.material");
+    CHECK(SceneJson::component(scene, a, "material", t.dir)["roughness"] == 0.75f);
+
+    // One change reaches all, and undo takes it back in the file, too.
+    History history;
+    history.reset(scene);
+    const auto commit = [&] {
+        materials::follow(scene, ida);
+        CHECK(materials::write(t.problem));
+        history.commit(scene);
+    };
+    look(ida).roughness = 0.1f;
+    commit();
+    CHECK(look(idb).roughness == 0.1f && look(idc).roughness != 0.1f && textOf(path).find("0.1") != std::string::npos);
+    history.undo(scene);
+    commit();
+    CHECK(look(ida).roughness == 0.75f && look(idb).roughness == 0.75f && textOf(path).find("0.75") != std::string::npos);
+    history.redo(scene);
+    commit();
+    CHECK(look(idb).roughness == 0.1f && textOf(path).find("0.75") == std::string::npos);
+
+    // Values of its own, as a script would set them, are in the file of the scene and win.
+    look(idb).roughness = 0.4f;
+    look(idb).emissiveMap = {};
+    const auto own = SceneJson::toJson(scene.data(scene.findById(idb)), t.dir);
+    CHECK(own["material"]["roughness"] == 0.4f && own["material"]["emissiveMap"] == "");
+    EntityData  read;
+    std::string warning;
+    SceneJson::read(own, read, t.dir, warning);
+    CHECK(warning.empty() && read.get<Surface>() == look(idb));
+    CHECK(materials::refresh(look(idb)) && look(idb).roughness == 0.1f && !materials::refresh(look(idb)));
+    materials::loadTextures(look(idb), warning);
+    SceneJson::read({{"material", {{"file", ""}}}}, read, t.dir, warning);
+    CHECK(read.get<Surface>()->file.empty() && read.get<Surface>()->roughness == 0.4f);
+    SceneJson::read({{"material", {{"file", "nothing.material"}}}}, read, t.dir, warning);
+    CHECK(!warning.empty() && read.get<Surface>()->file == t.file("nothing.material"));  // not lost when it is saved again
+
+    // Something else changes the file.
+    std::string text = textOf(path);
+    CHECK(!materials::reload(scene, path, t.problem));
+    files::write(path, text.replace(text.find("0.1"), 3, "0.9"));
+    CHECK(materials::reload(scene, path, t.problem) && look(ida).roughness == 0.9f && look(idb).roughness == 0.9f);
+    files::write(path, "{ broken");
+    CHECK(!materials::reload(scene, path, t.problem) && !t.problem.empty() && look(ida).roughness == 0.9f);
+    t.problem.clear();
+    files::write(path, text);
+    history.commit(scene);
+
+    // If it happens while nothing uses it, undo does not put the old one back.
+    materials::use(look(idc), path, t.problem);
+    history.commit(scene);
+    for (const EntityId id : {ida, idb, idc}) look(id).file.clear();
+    history.commit(scene);
+    text.replace(text.find("0.9"), 3, "0.6");
+    files::write(path, text);
+    CHECK(materials::reload(scene, path, t.problem));
+    history.undo(scene);
+    commit();
+    CHECK(look(ida).roughness == 0.6f && look(idc).roughness == 0.6f && textOf(path) == text);
+
+    // Prefabs that use it follow, also those that are placed later.
+    const std::string prefab = t.file("stone.prefab");
+    CHECK(prefabs::save(scene, scene.findById(idc), prefab, t.problem) && textOf(prefab).find("roughness") == std::string::npos);
+    look(ida).roughness = 0.2f;
+    commit();
+    CHECK(prefabs::changes(scene, scene.findById(idc)).empty());
+    const entt::entity placed = prefabs::place(scene, prefab, {9, 0, 0}, t.problem);
+    CHECK(placed != entt::null && scene.find<Surface>(placed)->roughness == 0.2f && scene.find<Surface>(placed)->emissiveMap.id >= 0 && scene.find<Surface>(placed)->file == path);
+
+    // A picture for the assets.
+    const AssetPreview p = makePreview(path);
+    CHECK(p.textures == 1 && p.thumbnail.width == kThumbnailSize && p.thumbnail.rgba[(size_t(kThumbnailSize / 2) * kThumbnailSize + kThumbnailSize / 2) * 4 + 3] == 255);
+
+    // Many that use the same are no trouble.
+    for (int i = 0; i < 20000; ++i) scene.registry().emplace_or_replace<Surface>(scene.registry().create(), look(ida));
+    const auto start = std::chrono::steady_clock::now();
+    materials::follow(scene, ida);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    std::cout << "materials: 20,000 users looked at in " << ms << " ms\n";
 }

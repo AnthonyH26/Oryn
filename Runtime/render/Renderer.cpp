@@ -295,8 +295,10 @@ public:
             i.params      = {float(s.gradient ? kLitGradient : kLit), s.roughness, s.metallic, s.normalMap.id >= 0 ? 1.0f : 0.0f};
             i.extra       = {s.tiling, 0.0f, s.emissive, 0.0f};
             i.maps        = {scene_.textureSlot(s.colorMap.id), scene_.textureSlot(s.metallicRoughnessMap.id),
-                             scene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), GpuScene::kWhite};
-            i.emissiveMap = GpuScene::kWhite;
+                             scene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), scene_.textureSlot(s.occlusionMap.id)};
+            i.emissiveMap = scene_.textureSlot(s.emissiveMap.id);
+            if (s.occlusionMap.id >= 0) i.extra.y = 1.0f;
+            if (s.emissiveMap.id >= 0) i.emissive = glm::vec4(glm::vec3(s.emissive), 0.0f), i.extra.z = 0.0f;
             return drawables(mesh, surface, [&](uint32_t drawable) { f(i, drawable); });
         }
         const MeshLibrary::Asset& asset = MeshLibrary::get(mesh.modelId);

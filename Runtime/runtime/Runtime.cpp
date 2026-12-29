@@ -91,7 +91,7 @@ Used usedAssets(const Scene& scene) {
     auto& [models, textures, clips] = u;
     for (const auto [e, mesh] : scene.registry().view<const MeshRenderer>().each()) models.insert(mesh.modelId);
     for (const auto [e, surface] : scene.registry().view<const Surface>().each()) {
-        for (const auto* map : {&surface.colorMap, &surface.normalMap, &surface.metallicRoughnessMap}) textures.insert(map->id);
+        for (const auto* map : surface.maps()) textures.insert(map->id);
     }
     for (const auto [e, ui] : scene.registry().view<const UiElement>().each()) textures.insert(ui.imageId);
     for (const auto [e, particles] : scene.registry().view<const ParticleEmitter>().each()) textures.insert(particles.textureId);

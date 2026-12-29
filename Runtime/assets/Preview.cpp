@@ -3,6 +3,7 @@
 #include "assets/ModelImporter.h"
 #include "assets/Prepared.h"
 #include "assets/Sound.h"
+#include "render/Mesh.h"
 
 #include <nlohmann/json.hpp>
 
@@ -40,7 +41,7 @@ float toLinear(uint8_t v) { return std::pow(float(v) / 255.0f, 2.2f); }
 }  // namespace
 
 // A small software renderer: no GPU needed, so it can run in the background and in tests.
-Image renderThumbnail(const ImportedModel& model) {
+Image renderThumbnail(const ImportedModel& model, bool shiny) {
     constexpr int kSize = kThumbnailSize * 2;  // averaged down for smooth edges
 
     // Small copies of the colour textures, so that sampling doesn't flicker.
@@ -111,7 +112,12 @@ Image renderThumbnail(const ImportedModel& model) {
                     n           = glm::dot(n, n) > 0.0f ? glm::normalize(n) : toEye;
                     if (glm::dot(n, toEye) < 0.0f) n = -n;
                     const float     shade = m.unlit ? 1.0f : 0.35f + 0.85f * std::max(glm::dot(n, light), 0.0f);
-                    const glm::vec3 lit   = glm::vec3(color) * shade + m.emissive * (m.emissiveMap >= 0 ? 0.0f : 1.0f);
+                    glm::vec3       lit   = glm::vec3(color) * shade + m.emissive * (m.emissiveMap >= 0 ? 0.0f : 1.0f);
+                    if (shiny) {  // how rough it is and whether it is metal can only be seen in highlights
+                        const float     smooth = 1.0f - m.roughness, d = std::max(glm::dot(n, glm::normalize(light + toEye)), 0.0f);
+                        const glm::vec3 tint = glm::mix(glm::vec3(1.0f), glm::vec3(color), m.metallic);
+                        lit = lit * (1.0f - 0.45f * m.metallic) + tint * (smooth * smooth * std::pow(d, 4.0f + 200.0f * smooth * smooth) + 0.5f * m.metallic * smooth * std::max(n.y, 0.0f));
+                    }
                     const glm::vec3 out   = glm::pow(glm::clamp(lit, 0.0f, 1.0f), glm::vec3(1.0f / 2.2f)) * 255.0f;
                     big.rgba[at * 4]      = static_cast<uint8_t>(out.r);
                     big.rgba[at * 4 + 1]  = static_cast<uint8_t>(out.g);
@@ -125,6 +131,46 @@ Image renderThumbnail(const ImportedModel& model) {
     if (model.data.parts.empty()) drawPart({0, static_cast<uint32_t>(model.data.indices.size()), 0});
     for (const MeshPart& part : model.data.parts) drawPart(part);
     return shrinkImage(big, kThumbnailSize);
+}
+
+// A ball that is made of it. `json` as in Runtime/scene/Materials.cpp.
+static AssetPreview materialPreview(const std::string& path) {
+    AssetPreview               p;
+    const std::vector<uint8_t> data = files::read(path);
+    const nlohmann::json       j    = nlohmann::json::parse(data.begin(), data.end());
+    if (!j.is_object() || !j.contains("material")) throw std::runtime_error("it is not a material");
+    p.sources = {files::stamp(path)};
+    ImportedModel ball;
+    ball.data = primitiveMesh(PrimitiveType::Sphere);
+    Material m;
+    if (const auto c = j.find("color"); c != j.end() && c->is_array() && c->size() == 3) for (int i = 0; i < 3; ++i) m.baseColor[i] = std::pow(std::clamp((*c)[static_cast<size_t>(i)].get<float>(), 0.0f, 1.0f), 2.2f);
+    m.emissive           = glm::vec3(m.baseColor) * j.value("emissive", 0.0f);
+    const float tiling   = j.value("tiling", 1.0f);
+    const auto  file     = [&](const char* key) {
+        const std::string name = j.value(key, "");
+        return name.empty() ? name : files::normalized(files::toUtf8(files::toPath(path).parent_path() / files::toPath(name)));
+    };
+    for (const char* key : {"colorMap", "normalMap", "metallicRoughnessMap", "occlusionMap", "emissiveMap"}) p.textures += !file(key).empty();
+    if (const std::string map = file("colorMap"); !map.empty()) {
+        ball.textures.push_back({});
+        ball.textures.back().image = loadImage(map);
+        m.baseColorMap             = 0;
+        p.sources.push_back(files::stamp(map));
+    }
+    if (!file("emissiveMap").empty()) m.emissiveMap = 0;
+    for (Vertex& v : ball.data.vertices) v.uv *= tiling;
+    if (j.value("gradient", false)) {
+        m.baseColor = glm::vec4(1.0f);
+        for (Vertex& v : ball.data.vertices) {
+            const float     hue = std::atan2(v.position.z, v.position.x) / 6.2831853f + 0.5f + v.position.y * 0.35f;
+            const glm::vec3 k   = glm::abs(glm::fract(glm::vec3(hue) + glm::vec3(1.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f);
+            v.setColor(glm::vec4(glm::pow(glm::mix(glm::vec3(1.0f), glm::clamp(k - 1.0f, 0.0f, 1.0f), 0.8f), glm::vec3(2.2f)), 1.0f));
+        }
+    }
+    m.roughness = j.value("roughness", 0.45f), m.metallic = j.value("metallic", 0.0f);
+    ball.materials = {m};
+    p.thumbnail    = renderThumbnail(ball, true);
+    return p;
 }
 
 // The loudness over time, from left to right.
@@ -158,6 +204,7 @@ AssetPreview makePreview(const std::string& path) {
         p.thumbnail        = waveform(s.peaks);
         return p;
     }
+    if (files::extension(path) == ".material") return materialPreview(path);
     if (isTextureFile(path)) {
         p.sources         = {files::stamp(path)};
         const Image image = loadImage(path);

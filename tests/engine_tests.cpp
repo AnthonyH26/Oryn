@@ -36,6 +36,7 @@ void testTools();  // agent_tests.cpp
 void testBuildingBlocks();
 void testGameTests();     // gametest_tests.cpp
 void testPrefabs();
+void testMaterials();
 void testMcp();
 void testGltf();
 void testAssets();
@@ -831,6 +832,7 @@ int main(int argc, char** argv) {
     if (only == "benchPile") benchPile();
     if (only.empty() || only == "blocks") testBuildingBlocks();
     if (only.empty() || only == "prefabs") testPrefabs();
+    if (only.empty() || only == "materials") testMaterials();
     if (only.empty() || only == "gametests") testGameTests();
         if (only.empty() || only == "mcp") testMcp();
         if (only.empty() || only == "gltf") testGltf();

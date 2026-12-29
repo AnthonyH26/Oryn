@@ -12,6 +12,7 @@
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
 #include "render/MeshLibrary.h"
+#include "scene/Materials.h"
 #include "scene/Prefabs.h"
 #include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
@@ -59,6 +60,7 @@ std::string details(const AssetInfo& a) {
         const auto  content = prefabs::load(a.path, problem);
         return content ? "Prefab of " + std::to_string(content->parts.size()) + (content->parts.size() == 1 ? " entity" : " entities") : problem;
     }
+    if (a.type == AssetType::Material) return a.preview.textures == 0 ? "Material without textures" : "Material with " + std::to_string(a.preview.textures) + (a.preview.textures == 1 ? " texture" : " textures");
     if (a.type == AssetType::Texture) {
         std::snprintf(buffer, sizeof(buffer), "%d x %d pixels", a.preview.width, a.preview.height);
     } else {
@@ -152,6 +154,11 @@ void Editor::updateAssets() {
             else if (prefabs::reload(scene_, path, error)) updated.push_back(files::fileName(path));
             continue;
         }
+        if (materials::isMaterialFile(path)) {
+            if (playing()) changedPrefabs_.insert(path);
+            else if (materials::reload(scene_, path, error)) updated.push_back(files::fileName(path));
+            continue;
+        }
         if (isSoundFile(path)) {
             if (SoundLibrary::reload(path, error)) updated.push_back(files::fileName(path));
             continue;
@@ -238,6 +245,109 @@ bool Editor::applyTexture(entt::entity entity, TextureSlot slot, const std::stri
     return true;
 }
 
+bool Editor::applyMaterial(entt::entity e, const std::string& path) {
+    const Surface* current = scene_.find<Surface>(e);
+    Surface        surface = current ? *current : defaultSurface(scene_.find<MeshRenderer>(e));
+    std::string    problem;
+    if (!materials::use(surface, path, problem)) {
+        notify(problem, true);
+        return false;
+    }
+    scene_.registry().emplace_or_replace<Surface>(e, surface);
+    if (!problem.empty()) notify(problem, true);
+    else notify(scene_.name(e) + " is made of " + files::fileName(path) + " now");
+    return true;
+}
+
+void Editor::makeMaterial(entt::entity e) {
+    std::string name = scene_.name(e);
+    for (char& c : name) if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 32) c = '_';
+    if (name.empty()) name = "Material";
+    const std::string folder = files::normalized(assets_->folder() + "/materials") + "/";
+    std::string       path   = folder + name + materials::kExtension;
+    std::error_code   ec;
+    for (int i = 2; std::filesystem::exists(files::toPath(path), ec); ++i) path = folder + name + " " + std::to_string(i) + materials::kExtension;
+    std::string problem;
+    if (!materials::save(scene_, path, *scene_.find<Surface>(e), problem)) return notify("The material could not be saved: " + problem, true);
+    if (materials::use(*scene_.find<Surface>(e), path, problem)) notify("Saved as materials/" + files::fileName(path) + " among the assets");
+}
+
+// While something is dragged, the others follow already; the file is written once it is finished.
+void Editor::commitChanges(bool agent) {
+    if (playing()) return;
+    const auto follow = [&] { materials::follow(scene_, scene_.selectedId()); };
+    if (std::exchange(materialSteps_, history_.steps()) != history_.steps()) follow();
+    history_.commit(scene_, agent, follow);
+    std::string problem;
+    if (!materials::write(problem)) notify("A material could not be saved: " + problem, true);
+}
+
+// Whether the object shares its material with others.
+void Editor::drawMaterialFile(entt::entity e, Surface& s) {
+    if (s.imported) return;
+    ui::propertyLabel("File");
+    const float  height = ImGui::GetFrameHeight(), inset = ui::px(3);
+    const bool   used = !s.file.empty(), missing = used && !materials::find(s.file);
+    const ImVec2 p = ImGui::GetCursorScreenPos(), size(ImGui::GetContentRegionAvail().x, height);
+    if (ImGui::Button("##materialFile", size)) ImGui::OpenPopup("materials");
+    const AssetInfo* info = used ? assets_->find(s.file) : nullptr;
+    if (info) drawAssetThumbnail(*info, ImVec2(p.x + inset, p.y + inset), height - 2 * inset);
+    const std::string text  = used ? files::fileName(s.file) : "Only this object";
+    const float       right = p.x + size.x - ui::px(6);
+    ImGui::PushStyleColor(ImGuiCol_Text, missing ? ui::color::kDanger : used ? ui::color::kText : ui::color::kTextDim);
+    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(p.x + (info ? height + inset : ui::px(8)), p.y + ImGui::GetStyle().FramePadding.y), ImVec2(right, p.y + height), right, right, text.c_str(), nullptr, nullptr);
+    ImGui::PopStyleColor();
+    if (used) ImGui::SetItemTooltip("%s%s\nChanges reach everything that uses this material, in all scenes, and are saved in its file at once", missing ? "Missing: " : "", s.file.c_str());
+    else ImGui::SetItemTooltip("Click to share a material with other objects, or drop one here");
+    std::string chosen;
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kPayload)) {
+            chosen = static_cast<const char*>(payload->Data);
+            if (!materials::isMaterialFile(chosen)) {
+                notify("This is not a material", true);
+                chosen.clear();
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    bool make = false;
+    if (ImGui::BeginPopup("materials")) {
+        if (ImGui::Selectable("Only this object", !used)) s.file.clear();
+        if (ImGui::Selectable("Save as a new material")) make = true;
+        ImGui::Separator();
+        if (ImGui::BeginChild("##list", ImVec2(ui::px(280), ui::px(240)))) {
+            bool any = false;
+            for (const AssetInfo& a : assets_->assets()) {
+                if (a.type != AssetType::Material) continue;
+                any = true;
+                ImGui::PushID(a.path.c_str());
+                const ImVec2 at  = ImGui::GetCursorScreenPos();
+                const float  row = ui::px(28);
+                if (ImGui::Selectable("##material", a.path == s.file, 0, ImVec2(0, row))) {
+                    chosen = a.path;
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::IsItemVisible()) {
+                    drawAssetThumbnail(a, ImVec2(at.x + inset, at.y + inset), row - 2 * inset);
+                    ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + row + inset, std::round(at.y + (row - ImGui::GetFontSize()) * 0.5f)), ui::color::kText, a.name.c_str());
+                }
+                ImGui::PopID();
+            }
+            if (!any) ImGui::TextDisabled("No materials yet");
+        }
+        ImGui::EndChild();
+        ImGui::EndPopup();
+    }
+    if (used) {
+        const int others = materials::users(scene_, s.file) - 1;
+        ui::propertyLabel("");
+        if (missing) ImGui::TextDisabled("The file is missing");
+        else ImGui::TextDisabled(others == 0 ? "No other object in this scene" : others == 1 ? "Shared with 1 other object" : "Shared with %d other objects", others);
+    }
+    if (make) makeMaterial(e);
+    if (!chosen.empty()) applyMaterial(e, chosen);
+}
+
 void Editor::importModel() {
     const std::string path = FileDialog::open(window_.handle(), FileDialog::Type::Model);
     if (!path.empty()) addModelFile(path, nullptr);
@@ -311,6 +421,11 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
     } else if (prefabs::isPrefabFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
         placePrefab(path, &p);
+    } else if (materials::isMaterialFile(path)) {
+        const entt::entity entity = pickMesh(mouse, nullptr);
+        if (entity == entt::null) return notify("Drop materials onto an object", true);
+        scene_.selected = entity;
+        applyMaterial(entity, path);
     } else if (isSoundFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
         addSoundFile(path, &p);
@@ -384,7 +499,7 @@ void Editor::drawAssets() {
 
     ImGui::SetNextItemWidth(std::min(ui::px(200), ImGui::GetContentRegionAvail().x * 0.4f));
     ImGui::InputTextWithHint("##search", "Search", &assetSearch_);
-    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds", "Scripts", "Prefabs"};
+    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds", "Scripts", "Prefabs", "Materials"};
     for (int i = 0; i < IM_ARRAYSIZE(kFilters); ++i) {
         ImGui::SameLine(0.0f, i ? ui::px(4) : ui::px(10));
         const bool active = assetFilter_ == i;
@@ -415,6 +530,7 @@ void Editor::drawAssets() {
         if (assetFilter_ == 3 && a.type != AssetType::Sound) continue;
         if (assetFilter_ == 4 && a.type != AssetType::Script) continue;
         if (assetFilter_ == 5 && a.type != AssetType::Prefab) continue;
+        if (assetFilter_ == 6 && a.type != AssetType::Material) continue;
         if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
         shown.push_back(&a);
     }
@@ -492,7 +608,10 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
     else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !playing()) {
         if (a.type == AssetType::Model) addModelFile(a.path, nullptr);
         else if (a.type == AssetType::Prefab) placePrefab(a.path, nullptr);
-        else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyTexture(scene_.selected, guessTextureSlot(a.path), a.path);
+        else if (a.type == AssetType::Material) {
+            if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyMaterial(scene_.selected, a.path);
+            else notify("Select an object first, or drag the material onto one", true);
+        } else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyTexture(scene_.selected, guessTextureSlot(a.path), a.path);
         else notify("Select an object first, or drag the texture onto one", true);
     }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ui::px(8), ui::px(7)));
@@ -523,6 +642,8 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
             if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) addScript(scene_.selected, a.path);
         } else if (a.type == AssetType::Prefab) {
             if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) placePrefab(a.path, nullptr);
+        } else if (a.type == AssetType::Material) {
+            if (ImGui::MenuItem("Use for the selected object", nullptr, false, canApply)) applyMaterial(scene_.selected, a.path);
         } else if (a.type == AssetType::Model) {
             if (!a.preview.onlyClips() && ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
             if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) addClipFile(scene_.selected, a.path);

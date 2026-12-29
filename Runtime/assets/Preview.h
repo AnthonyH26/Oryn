@@ -31,7 +31,7 @@ struct AssetPreview {
 
 // These throw std::exception, use no shared state and can run on any thread.
 AssetPreview makePreview(const std::string& path);  // by importing the file
-Image        renderThumbnail(const ImportedModel& model);
+Image        renderThumbnail(const ImportedModel& model, bool shiny = false);  // shiny: with highlights, for materials
 
 // Previews kept on disk. An entry is valid only as long as none of the files it was made from has changed.
 class PreviewCache {

@@ -8,6 +8,7 @@
 #include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
 #include "scene/Camera.h"
+#include "scene/Materials.h"
 #include "scene/Prefabs.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <span>
 #include <stdexcept>
 
 using SceneJson::json;
@@ -69,7 +71,9 @@ const char* toneMappingName(int i) {
     return kNames[i];
 }
 
-constexpr MapKey kMaps[] = {{"colorMap", TextureSlot::Color}, {"normalMap", TextureSlot::Normal}, {"metallicRoughnessMap", TextureSlot::MetallicRoughness}};
+constexpr MapKey kMaps[] = {{"colorMap", TextureSlot::Color}, {"normalMap", TextureSlot::Normal}, {"metallicRoughnessMap", TextureSlot::MetallicRoughness},
+                            {"occlusionMap", TextureSlot::Occlusion}, {"emissiveMap", TextureSlot::Emissive}};
+const std::span<const MapKey> kLayerMaps = std::span<const MapKey>(kMaps).first(3);  // of terrains
 
 const char* bodyName(int i) { return kBodies[i]; }
 const char* lightName(int i) { return kLights[i]; }
@@ -236,7 +240,7 @@ void read(const json& j, MeshRenderer& c, Context& ctx) {
     if (!error.empty()) ctx.warning = "Model \"" + model + "\" is missing or unreadable: " + error;
 }
 
-json toJson(const Surface& c, const std::filesystem::path& dir) {
+json valuesOf(const Surface& c, const std::filesystem::path& dir) {
     json j = {{"color", SceneJson::toJson(c.color)}, {"gradient", c.gradient}, {"roughness", c.roughness}, {"metallic", c.metallic}, {"emissive", c.emissive}};
     if (c.imported) j["imported"] = true;
     for (const MapKey& m : kMaps) {
@@ -247,7 +251,24 @@ json toJson(const Surface& c, const std::filesystem::path& dir) {
     return j;
 }
 
+// Of a file that it shares, only its name, unless a script has changed something about this one.
+json toJson(const Surface& c, const std::filesystem::path& dir) {
+    if (c.file.empty()) return valuesOf(c, dir);
+    json       j    = {{"file", relativePath(c.file, dir)}};
+    const auto base = materials::find(c.file);
+    if (!base || materials::same(c, *base)) return j;
+    j.update(valuesOf(c, dir));
+    for (const MapKey& m : kMaps) if (textureRef(c, m.slot).path.empty() && !textureRef(*base, m.slot).path.empty()) j[m.key] = "";
+    if (c.tiling == 1.0f && base->tiling != 1.0f) j["tiling"] = 1.0f;
+    return j;
+}
+
 void read(const json& j, Surface& c, Context& ctx) {
+    if (const auto it = j.find("file"); it != j.end()) {
+        const std::string file = it->is_null() ? std::string() : it->get<std::string>();
+        if (file.empty()) c.file.clear();  // keeps the values
+        else if (const std::string path = absolutePath(file, ctx.dir); !materials::use(c, path, ctx.warning)) c.file = path;
+    }
     read(j, "imported", c.imported);
     // Before the values they are multiplied with, which assigning a texture resets.
     for (const MapKey& m : kMaps) {
@@ -269,6 +290,7 @@ void read(const json& j, Surface& c, Context& ctx) {
     SceneJson::read(j, "metallic", c.metallic, 0.0f, 1.0f);
     SceneJson::read(j, "emissive", c.emissive, 0.0f, 100.0f);
     SceneJson::read(j, "tiling", c.tiling, 0.01f, 1000.0f);
+    if (c.imported) c.file.clear();
 }
 
 // The ground itself is in a file of its own: see saveScene().
@@ -276,7 +298,7 @@ json toJson(const Terrain& c, const std::filesystem::path& dir) {
     json j = {{"tiles", c.ground->tiles}, {"spacing", c.ground->spacing}, {"layers", json::array()}};
     for (const TerrainLayer& l : c.layers) {
         json out = {{"name", l.name}, {"color", SceneJson::toJson(l.color)}};
-        for (const MapKey& m : kMaps) if (const auto& ref = textureRef(l, m.slot); !ref.path.empty()) out[m.key] = relativePath(ref.path, dir);
+        for (const MapKey& m : kLayerMaps) if (const auto& ref = textureRef(l, m.slot); !ref.path.empty()) out[m.key] = relativePath(ref.path, dir);
         out["size"] = l.size, out["roughness"] = l.roughness, out["metallic"] = l.metallic, out["variation"] = l.variation;
         j["layers"].push_back(std::move(out));
     }
@@ -358,7 +380,7 @@ void read(const json& j, Terrain& c, Context& ctx) {
         const auto        old  = std::find_if(c.layers.begin(), c.layers.end(), [&](const TerrainLayer& l) { return l.name == name; });
         TerrainLayer      l    = old != c.layers.end() ? *old : TerrainLayer{};
         l.name = name;
-        for (const MapKey& m : kMaps) {
+        for (const MapKey& m : kLayerMaps) {
             const auto it = in.find(m.key);
             if (it == in.end()) continue;
             const std::string path = it->is_null() ? std::string() : it->get<std::string>();
@@ -1034,6 +1056,12 @@ json upgradeV1(const json& old) {
 
 }  // namespace
 
+json SceneJson::materialValues(const Surface& s, const std::filesystem::path& dir) { return valuesOf(s, dir); }
+void SceneJson::readMaterial(const json& j, Surface& s, const std::filesystem::path& dir, std::string& warning) {
+    Context ctx{dir, warning};
+    ::read(j, s, ctx);
+}
+
 json SceneJson::toJson(const EntityData& e, const std::filesystem::path& dir) {
     json j = {{"name", e.name}};
     if (e.parent) j["parent"] = e.parent;
@@ -1045,7 +1073,7 @@ json SceneJson::toJson(const EntityData& e, const std::filesystem::path& dir) {
     });
     // Written even if false, because the materials of a model are the default.
     const auto& mesh = e.get<MeshRenderer>();
-    if (const auto& s = e.get<Surface>(); s && mesh && !mesh->modelPath.empty()) j[kKey<Surface>]["imported"] = s->imported;
+    if (const auto& s = e.get<Surface>(); s && s->file.empty() && mesh && !mesh->modelPath.empty()) j[kKey<Surface>]["imported"] = s->imported;
     return j;
 }
 
@@ -1108,7 +1136,10 @@ json SceneJson::component(const Scene& scene, entt::entity e, const std::string&
     json j;
     Components::forEach([&]<typename C>() {
         if (key != kKey<C>) return;
-        if (const C* c = scene.find<C>(e)) j = ::toJson(*c, dir);
+        const C* c = scene.find<C>(e);
+        if (!c) return;
+        j = ::toJson(*c, dir);
+        if constexpr (std::is_same_v<C, Surface>) if (!c->file.empty()) j.update(valuesOf(*c, dir));
     });
     return j;
 }
@@ -1380,13 +1411,14 @@ void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&
         // Version 1 has these properties directly in the entity.
         const auto mesh = item.find("mesh"), material = item.find("material"), sound = item.find("sound");
         visit(FileUse::Model, mesh != item.end() ? *mesh : item, "model");
-        for (const MapKey& k : kMaps) visit(k.slot == TextureSlot::Color ? FileUse::ColorMap : FileUse::DataMap, material != item.end() ? *material : item, k.key);
+        for (const MapKey& k : kMaps) visit(isColor(k.slot) ? FileUse::ColorMap : FileUse::DataMap, material != item.end() ? *material : item, k.key);
+        if (material != item.end()) visit(FileUse::Material, *material, "file");
         if (sound != item.end()) visit(FileUse::Sound, *sound, "file");
         if (const auto terrain = item.find("terrain"); terrain != item.end()) {
             visit(FileUse::Terrain, *terrain, "data");
             if (json* plants = list(item, "terrain", "plants")) for (json& plant : *plants) visit(FileUse::Model, plant, "model");
             if (json* layers = list(item, "terrain", "layers")) {
-                for (json& layer : *layers) for (const MapKey& k : kMaps) visit(k.slot == TextureSlot::Color ? FileUse::ColorMap : FileUse::DataMap, layer, k.key);
+                for (json& layer : *layers) for (const MapKey& k : kLayerMaps) visit(k.slot == TextureSlot::Color ? FileUse::ColorMap : FileUse::DataMap, layer, k.key);
             }
         }
         if (const auto ui = item.find("ui"); ui != item.end()) visit(FileUse::ColorMap, *ui, "image");
@@ -1441,6 +1473,10 @@ void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& di
             else if (use == FileUse::Clips) clips.insert(asset);
             else if (use == FileUse::Sound) sounds.insert(asset);
             else if (use == FileUse::ColorMap || use == FileUse::DataMap) textures.insert({asset, use == FileUse::ColorMap});
+            else if (use == FileUse::Material) {
+                std::string problem;
+                if (const auto m = materials::load(asset, problem)) for (const MapKey& k : kMaps) if (const auto& ref = textureRef(*m, k.slot); !ref.path.empty()) textures.insert({ref.path, isColor(k.slot)});
+            }
         });
         const std::vector<std::string>       paths(models.begin(), models.end());
         std::vector<TextureLibrary::Request> requests;

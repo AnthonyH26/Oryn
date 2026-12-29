@@ -7,6 +7,7 @@
 #include "navigation/NavMesh.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/Placement.h"
+#include "scene/Materials.h"
 #include "scene/SceneJson.h"
 #include "ui/GameUi.h"
 
@@ -41,7 +42,10 @@ public:
         };
         for (const entt::entity e : scene_.entities()) {
             if (const auto* m = scene_.find<MeshRenderer>(e); m && !m->modelPath.empty() && m->modelId < 0) missing(e, m->modelPath, "model");
-            if (const auto* s = scene_.find<Surface>(e)) for (const auto* t : {&s->colorMap, &s->normalMap, &s->metallicRoughnessMap}) if (!t->path.empty() && t->id < 0) missing(e, t->path, "texture");
+            if (const auto* s = scene_.find<Surface>(e)) {
+                for (const auto* t : s->maps()) if (!t->path.empty() && t->id < 0) missing(e, t->path, "texture");
+                if (!s->file.empty() && !materials::find(s->file)) missing(e, s->file, "material");
+            }
             if (const auto* s = scene_.find<AudioSource>(e)) {
                 if (!s->path.empty() && s->soundId < 0) missing(e, s->path, "sound");
                 if (s->path.empty()) add(Level::Warning, "nothing to play", e, name(e) + " has a sound without a file");

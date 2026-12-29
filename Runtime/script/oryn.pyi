@@ -173,7 +173,10 @@ class Material(Component):
     color_map: str | None
     normal_map: str | None
     metallic_roughness_map: str | None
+    occlusion_map: str | None
+    emissive_map: str | None  # the colours in which it glows, times emissive
     tiling: float | None
+    file: str | None  # a .material file, whose values it takes. Changes of other values are only about this entity
 
 class Light(Component):
     type: Literal["point", "spot", "directional"]

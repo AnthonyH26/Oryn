@@ -5,6 +5,7 @@
 #include "assets/Sound.h"
 #include "build/PrepareAssets.h"
 #include "core/Jobs.h"
+#include "scene/Materials.h"
 #include "scene/Prefabs.h"
 #include "scene/SceneJson.h"
 
@@ -153,6 +154,11 @@ private:
                     return;
                 }
                 const std::string asset = files::normalized(utf8(folder / files::toPath(value.get<std::string>())));
+                if (use == F::Material) {
+                    if (!material(asset)) note(s + " refers to a file that is missing: " + shown(asset));
+                    value = slashes(utf8(files::toPath(place(asset)).lexically_relative(target)));
+                    return;
+                }
                 if (!need(asset, use == F::Model ? Use{.model = true} : use == F::Clips ? Use{.clips = true} : use == F::ColorMap ? Use{.color = true} : use == F::DataMap ? Use{.data = true} : use == F::Sky ? Use{.copy = true, .sky = true} : Use{.copy = true})) {
                     note(s + " refers to a file that is missing: " + shown(asset));
                 }
@@ -178,6 +184,23 @@ private:
             scenes_[s] = file.dump();
         } catch (const std::exception& e) {
             throw std::runtime_error("the prefab " + shown(path) + " cannot be read: " + e.what());
+        }
+        return true;
+    }
+
+    // Its textures are files of the game, too.
+    bool material(const std::string& path) {
+        std::error_code ec;
+        if (!fs::is_regular_file(files::toPath(path), ec)) return false;
+        const std::string s = place(path);
+        if (scenes_.count(s)) return true;
+        try {
+            std::ifstream in(files::toPath(path), std::ios::binary);
+            json          file = {{"entities", json::array({{{"material", json::parse(in)}}})}};
+            useFiles(file, path, s);
+            scenes_[s] = file["entities"][0]["material"].dump();
+        } catch (const std::exception& e) {
+            throw std::runtime_error("the material " + shown(path) + " cannot be read: " + e.what());
         }
         return true;
     }
@@ -210,6 +233,7 @@ private:
     // By its name, when it is not known what it is for.
     bool needAny(const std::string& path, bool guessed) {
         if (prefabs::isPrefabFile(path)) return prefab(path);
+        if (materials::isMaterialFile(path)) return material(path);
         if (isModelFile(path)) return need(path, {.model = true, .clips = files::extension(path) != ".obj", .guessed = guessed});
         if (files::extension(path) == ".hdr") return need(path, {.copy = true, .sky = true, .guessed = guessed});
         if (isTextureFile(path)) return need(path, {.color = true, .guessed = guessed});
@@ -217,7 +241,7 @@ private:
     }
 
     void guess(const std::string& text, const fs::path& folder) {
-        if (text.empty() || text.size() > 500 || !(isModelFile(text) || isTextureFile(text) || isSoundFile(text) || prefabs::isPrefabFile(text))) return;
+        if (text.empty() || text.size() > 500 || !(isModelFile(text) || isTextureFile(text) || isSoundFile(text) || prefabs::isPrefabFile(text) || materials::isMaterialFile(text))) return;
         needAny(files::normalized(utf8(folder / files::toPath(text))), true);
     }
 
@@ -427,7 +451,7 @@ private:
     GameBuildProgress&                 progress_;
     GameBuildResult                    result_;
     std::map<std::string, Use>         uses_;     // by absolute path
-    std::map<std::string, std::string> scenes_;   // text, by path in the project
+    std::map<std::string, std::string> scenes_;   // and prefabs and materials: text, by path in the project
     std::vector<Item>                  items_;
     std::set<std::string>              before_, written_;  // files of the previous build and of this one, relative to the output
     bool                               usesPython_ = false;

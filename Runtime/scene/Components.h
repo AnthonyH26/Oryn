@@ -14,6 +14,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -96,11 +97,16 @@ struct Surface {
     TextureRef colorMap;
     TextureRef normalMap;
     TextureRef metallicRoughnessMap;  // green = roughness, blue = metallic, as in glTF
+    TextureRef occlusionMap;          // red; darkens the light of the sky in cracks
+    TextureRef emissiveMap;           // the colours in which it glows, instead of its own
     float      tiling = 1.0f;         // texture repetitions
+
+    std::string file;  // of a material that others share, see Materials.h: absolute, UTF-8; "" = its own values
 
     // Use the materials of the model file; of the values above, only colour (as a tint) and glow then apply.
     bool imported = false;
 
+    std::array<const TextureRef*, 5> maps() const { return {&colorMap, &normalMap, &metallicRoughnessMap, &occlusionMap, &emissiveMap}; }
     bool operator==(const Surface&) const = default;
 };
 
@@ -635,7 +641,9 @@ void forEachReference(EntityData& e, F&& f) {
     if (auto& animator = e.get<Animator>()) for (AnimationIk& ik : animator->ik) if (ik.target) f(ik.target);
 }
 
-enum class TextureSlot : int { Color, Normal, MetallicRoughness, Count };
+enum class TextureSlot : int { Color, Normal, MetallicRoughness, Occlusion, Emissive, Count };  // a TerrainLayer has the first three
+
+inline bool                isColor(TextureSlot slot) { return slot == TextureSlot::Color || slot == TextureSlot::Emissive; }  // sRGB
 
 const char*                textureSlotName(TextureSlot slot);
 Surface::TextureRef&       textureRef(Surface& s, TextureSlot slot);

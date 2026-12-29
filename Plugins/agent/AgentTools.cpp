@@ -9,6 +9,7 @@
 #include "physics/Placement.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
+#include "scene/Materials.h"
 #include "scene/Prefabs.h"
 #include "runtime/Runtime.h"
 #include "runtime/SavedGames.h"
@@ -261,7 +262,10 @@ json makeEntityProperties() {
                  {"colorMap", text("Image file, multiplied with `color`, which becomes white unless given. \"\" removes it. Paths work as for `model`")},
                  {"normalMap", text("Tangent-space normal map, +Y up as in glTF. \"\" removes it")},
                  {"metallicRoughnessMap", text("glTF layout: green = roughness, blue = metallic; multiplied with those values, which become 1 unless given. \"\" removes it")},
-                 {"tiling", number("Texture repetitions, default 1", 0.01, 1000)}})},
+                 {"occlusionMap", text("Red = how much light of the sky reaches cracks. \"\" removes it")},
+                 {"emissiveMap", text("The colours in which it glows, times `emissive`, which becomes 1 if it was 0. \"\" removes it")},
+                 {"tiling", number("Texture repetitions, default 1", 0.01, 1000)},
+                 {"file", text("Shares the material of this .material file; give no other values with it. Changing values of an entity that has one changes the file and everything that uses it. \"\" gives the entity its own copy. See the tool material")}})},
             {"light", component("Light at the entity",
                 {{"type", choice("Default point. spot (a cone) and directional (evenly; the oldest one is the sun) shine along the entity's -Z: rotation [-90,0,0] is straight down, [0,0,0] towards -Z", {"point", "spot", "directional"})},
                  {"color", vector3("sRGB, 0 to 1")},
@@ -499,8 +503,8 @@ json makeDefinitions() {
                            {"description", "Draw into it: names with ids, the boxes of entities, what bodies collide as, the ground that characters can walk on, how far lights reach"}}}, {"collision_shapes", flag("Also draw what bodies collide as: green = static, orange = dynamic, yellow = trigger, blue = players; faint behind other things")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
              none, true),
         tool("list_assets", "List assets",
-             "Returns the models, textures, sounds and scripts in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
-             {{"search", text("Only names that contain this")}, {"type", choice("Default all", {"model", "texture", "sound", "script"})},
+             "Returns the models, textures, sounds, scripts, prefabs and materials in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
+             {{"search", text("Only names that contain this")}, {"type", choice("Default all", {"model", "texture", "sound", "script", "prefab", "material"})},
               {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 200"}}}}, none, true),
         tool("preview_asset", "Preview asset", "Returns the thumbnail of an asset; for a sound, its loudness from start to end.", {{"asset", text("Name or path from list_assets")}}, {"asset"}, true),
         tool("get_script_api", "Get script API", "Returns everything that scripts in Python can use, as a stub file with explanations and an example. Read this before writing scripts.", {}, none, true),
@@ -584,6 +588,10 @@ json makeDefinitions() {
               {"positions", {{"type", "array"}, {"items", vector3("Position in the world")}, {"minItems", 1}, {"maxItems", placement::kMostCopies}, {"description", "For place: one copy at each. Default: one at a free spot"}}},
               {"position", vector3("For place: instead of positions, for a single copy")},
               {"rest", flag("For place: lets each copy down onto what is below it")}}, {"action"}),
+        tool("material", "Materials", "Materials as files, which many entities share: change it once, and all of them change, in all scenes. make: writes a new file from the material of an entity, which then uses it, or from values. change: changes values in a file, also if nothing in the scene uses it. show: its values and who uses it. "
+             "To use one, set material: {\"file\": …} with create_entities or update_entities. Undo brings back a change if something in the scene uses the material.",
+             {{"action", choice("", {"make", "change", "show"})}, {"file", text("A .material in the asset folder, such as \"materials/brick.material\"")}, {"entity", {{"type", {"string", "integer"}}, {"description", "For make: name or id of the entity whose material it is"}}},
+              {"values", {{"type", "object"}, {"description", "For make and change: color, roughness, metallic, emissive, gradient, tiling, colorMap, normalMap, metallicRoughnessMap, occlusionMap, emissiveMap, as in create_entities"}}}}, {"action", "file"}),
         tool("check_scene", "Check scene",
              "Looks for mistakes: missing files, references to entities that are gone, scripts with errors or values that don't fit, bodies inside of each other, things that float a little or lie below the floor, cameras inside of something, no light, areas and goals that nobody can walk to, parts of menus that cannot be clicked or reach out of the screen. Call it after building a level. A hint may be intended.",
              nullptr, none, true),
@@ -874,6 +882,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "duplicate_entities") return duplicateEntities(args, summary);
     if (name == "split_into_areas") return splitIntoAreas(args, summary);
     if (name == "prefab") return prefab(args, summary);
+    if (name == "material") return material(args, summary);
     if (name == "check_scene") return checkScene(args, summary);
     if (name == "delete_entities") return deleteEntities(args, summary);
     if (name == "set_camera") return setCamera(args, summary);
@@ -1230,16 +1239,24 @@ void transaction(EngineHost& host, Edit edit) {
     const Locks      locks(scene);
     try {
         edit(scene);
+        materials::follow(scene);
         if (const std::string problem = locks.problem(scene); !problem.empty()) throw std::runtime_error(problem);
     } catch (...) {
         scene.setState(before, selected);
+        materials::follow(scene);  // those that were changed already are as before, too
         throw;
     }
+    std::string problem;
+    const bool  written = materials::write(problem);
     host.commitEdit();
+    if (!written) throw std::runtime_error("the scene has changed, but a material could not be saved: " + problem);
 }
 
 // Changes the entity as described; throws if a file cannot be loaded.
 void change(Scene& scene, entt::entity e, const json& item, const std::filesystem::path& dir) {
+    if (const auto m = item.find("material"); m != item.end() && m->is_object() && m->size() > 1 && m->contains("file") && (*m)["file"].is_string() && !(*m)["file"].get_ref<const std::string&>().empty()) {
+        throw std::runtime_error("a material file has its own values: give only \"file\", and change the values with the tool material");
+    }
     EntityData  data = scene.data(e);
     std::string warning;
     SceneJson::read(item, data, dir, warning);
@@ -1396,6 +1413,7 @@ json AgentTools::updateEntities(const json& args, std::string& summary) {
                 place(e, item, false);
                 apply(scene, e, item, dir);
                 settle(e, spot);
+                materials::follow(scene, scene.id(e));
                 if (item.contains("name")) checkName(scene, e);
                 if (std::find(changed.begin(), changed.end(), e) == changed.end()) changed.push_back(e);
             } catch (const std::exception& e) {
@@ -1456,6 +1474,83 @@ json AgentTools::splitIntoAreas(const json& args, std::string& summary) {
                                                                 std::clamp(args.value("large", 5.0f), 0.0f, 10000.0f), std::clamp(args.value("far_distance", 600.0f), 1.0f, 100000.0f)); });
     summary = "split the scene into " + std::to_string(s.areas) + " areas";
     return {{"areas", s.areas}, {"entities", s.objects}};
+}
+
+json AgentTools::material(const json& args, std::string& summary) {
+    requireEditable();
+    const std::string action = args.at("action").get<std::string>(), file = args.at("file").get<std::string>();
+    std::string       problem;
+    const AssetInfo*  asset  = host_.assets().find(file);
+    const auto        folder = files::toPath(files::normalized(host_.assets().folder()));
+    const std::string path   = asset ? asset->path : files::normalized(files::toUtf8(folder / files::toPath(file)));
+    const auto        inside = files::toPath(path).lexically_relative(folder);
+    if (!materials::isMaterialFile(path) || inside.empty() || *inside.begin() == "..") throw std::runtime_error("a material is a .material file in the asset folder");
+    const auto dir = baseDir(host_.sceneFile());
+    // As for a scene: paths are relative to the scene file.
+    const auto read = [&](Surface& s) {
+        if (!args.contains("values")) return;
+        static const json schema = [] {
+            json s = {{"properties", entityProperties()["material"]["properties"]}};
+            for (const char* key : {"file", "imported"}) s["properties"].erase(key);
+            return s;
+        }();
+        checkKeys(args["values"], schema);
+        std::string warning;
+        SceneJson::readMaterial(args["values"], s, dir, warning);
+        if (!warning.empty()) throw std::runtime_error(warning);
+    };
+    const auto result = [&](const Surface& s) {
+        json users = json::array();
+        for (const entt::entity e : host_.scene().entities()) if (const Surface* own = host_.scene().find<Surface>(e); own && own->file == path && users.size() < 100) users.push_back(host_.scene().name(e));
+        return json{{"file", path}, {"values", SceneJson::materialValues(s, dir)}, {"usersInScene", materials::users(host_.scene(), path)}, {"users", std::move(users)}};
+    };
+    std::error_code ec;
+    if (action == "make") {
+        if (std::filesystem::exists(files::toPath(path), ec)) throw std::runtime_error("there is a file with this name already; use change");
+        const entt::entity e = args.contains("entity") ? findEntity(args["entity"]) : entt::entity{entt::null};
+        if (e == entt::null && !args.contains("values")) throw std::runtime_error("make needs \"entity\" or \"values\"");
+        Surface s;
+        if (e != entt::null) {
+            const Surface* own = host_.scene().find<Surface>(e);
+            if (!own) throw std::runtime_error("\"" + host_.scene().name(e) + "\" has no material");
+            if (own->imported) throw std::runtime_error("\"" + host_.scene().name(e) + "\" has the materials of its model file; give values instead, or set imported to false first");
+            s = *own;
+        }
+        s.file.clear();
+        read(s);
+        transaction(host_, [&](Scene& scene) {
+            if (e != entt::null && scene.locked(e)) throw std::runtime_error("\"" + scene.name(e) + "\" is locked by the user");
+            if (!materials::save(scene, path, s, problem)) throw std::runtime_error(problem);
+            if (e != entt::null && !materials::use(*scene.find<Surface>(e), path, problem)) throw std::runtime_error(problem);
+        });
+        summary = "made the material " + files::fileName(path);
+        return result(s);
+    }
+    const materials::ContentPtr content = materials::load(path, problem);
+    if (!content) throw std::runtime_error(problem);
+    if (action == "show") {
+        summary = "looked at the material " + files::fileName(path);
+        return result(*content);
+    }
+    if (action != "change") throw std::runtime_error("\"action\" must be make, change or show");
+    if (!args.contains("values")) throw std::runtime_error("\"values\" is missing");
+    Surface s = *content;
+    read(s);
+    bool used = false;
+    transaction(host_, [&](Scene& scene) {
+        // Through one of those who use it, so that it can be undone and the locks are looked at.
+        for (auto [e, own] : scene.registry().view<Surface>().each()) {
+            if (own.file != path) continue;
+            own = s, own.file = path;
+            materials::loadTextures(own, problem);
+            used = true;
+            materials::follow(scene, scene.id(e));
+            break;
+        }
+    });
+    if (!used && !materials::save(host_.scene(), path, s, problem)) throw std::runtime_error(problem);
+    summary = "changed the material " + files::fileName(path);
+    return result(s);
 }
 
 json AgentTools::prefab(const json& args, std::string& summary) {
@@ -2337,12 +2432,12 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
     const std::string    type   = args.value("type", "");
     const int            limit  = std::clamp(args.value("limit", 200), 1, 1000);
     const std::string    search = lowerCase(args.value("search", ""));
-    if (!type.empty() && type != "model" && type != "texture" && type != "sound" && type != "script" && type != "prefab") throw std::runtime_error("\"type\" must be model, texture, sound, script or prefab");
+    if (!type.empty() && type != "model" && type != "texture" && type != "sound" && type != "script" && type != "prefab" && type != "material") throw std::runtime_error("\"type\" must be model, texture, sound, script, prefab or material");
 
     json list  = json::array();
     int  total = 0;
     for (const AssetInfo& a : db.assets()) {
-        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : a.type == AssetType::Script ? "script" : a.type == AssetType::Prefab ? "prefab" : "texture";
+        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : a.type == AssetType::Script ? "script" : a.type == AssetType::Prefab ? "prefab" : a.type == AssetType::Material ? "material" : "texture";
         if (!type.empty() && type != kind) continue;
         if (!search.empty() && lowerCase(a.name).find(search) == std::string::npos) continue;
         if (++total > limit) continue;
@@ -2359,7 +2454,7 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
             if (!info.error.empty()) j["error"] = info.error;
             else j["class"] = info.className;
             if (!info.description.empty()) j["description"] = info.description;
-        } else if (a.type == AssetType::Prefab) {
+        } else if (a.type == AssetType::Prefab || a.type == AssetType::Material) {
         } else if (a.type == AssetType::Texture) j["pixels"] = {a.preview.width, a.preview.height};
         else {
             j["size"]      = SceneJson::toJson(a.preview.size);
