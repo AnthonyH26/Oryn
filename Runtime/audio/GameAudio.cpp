@@ -201,7 +201,7 @@ void GameAudio::update(Scene& scene, const Camera& camera, float deltaSeconds, c
     if (sounds_.empty()) return;
 
     entt::entity ear = entt::null;
-    for (const entt::entity e : registry.view<const AudioListener>()) if (ear == entt::null || scene.id(e) < scene.id(ear)) ear = e;
+    for (const entt::entity e : registry.view<const AudioListener>()) if (!scene.foreign(e) && (ear == entt::null || scene.id(e) < scene.id(ear))) ear = e;
     listener_ = ear == entt::null ? 0 : scene.id(ear);
     if (listener_) {
         ear_ = scene.world(ear);

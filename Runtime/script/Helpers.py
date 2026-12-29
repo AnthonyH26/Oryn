@@ -114,6 +114,49 @@ def _shares(script):
     return [n for n in names if isinstance(n, str) and n.isidentifier() and not n.startswith("__") and n not in ("entity", "shared", "everywhere")]
 
 
+# ---- Functions that run on another computer ----
+
+def _elsewhere(where, anybody=False):
+    def mark(f):
+        if not callable(f):
+            raise TypeError(f"@on_{where} is for functions of a script")
+
+        @_functools.wraps(f)
+        def call(self, *args, **named):
+            if _route(self, f.__name__, where, anybody, (args, named)):
+                return f(self, *args, **named)
+            return None
+        call._elsewhere = (where, anybody, f)
+        return call
+    return mark
+
+
+def on_server(f=None, *, anybody=False):
+    return _elsewhere("server", anybody)(f) if f is not None else _elsewhere("server", anybody)
+
+
+def on_everybody(f):
+    return _elsewhere("everybody")(f)
+
+
+def on_owner(f):
+    return _elsewhere("owner")(f)
+
+
+def _callable(script, name, server, owner):
+    """The function that somebody elsewhere wants to call, if they may."""
+    where, anybody, f = getattr(getattr(type(script), name, None), "_elsewhere", (None, False, None))
+    if where is None or (where == "server") != server or (server and not (anybody or owner)):
+        return None
+    return f
+
+
+def _call(f, script, arguments):
+    args, named = arguments if isinstance(arguments, tuple) and len(arguments) == 2 else ((), {})
+    if isinstance(args, tuple) and isinstance(named, dict) and all(isinstance(k, str) for k in named):
+        f(script, *args, **named)
+
+
 def _attach(cls, entity):
     script = cls.__new__(cls)
     script.entity = entity

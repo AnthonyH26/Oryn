@@ -17,6 +17,7 @@ struct Project;
 class AssetDatabase;
 class Runtime;
 class Scene;
+class TestPlayers;
 
 struct PerformanceStats {
     float       fps = 0.0f, frameMs = 0.0f;  // average of the last half second
@@ -59,8 +60,9 @@ struct PictureRequest {
     std::optional<Camera> from;                // another view, which the user doesn't see
     entt::entity          through = entt::null;  // or that of a camera of the scene
     bool                  names = false, boxes = false, walkable = false, lights = false;  // drawn into it
+    std::string           player;  // what this test player sees, instead of the user; see TestPlayers
 
-    bool apart() const { return from || through != entt::null || names || boxes || walkable || lights; }  // needs a frame of its own
+    bool apart() const { return !player.empty() || from || through != entt::null || names || boxes || walkable || lights; }  // needs a frame of its own
 };
 
 // What plugins can do with the engine, implemented by the editor. Everything here must be called on the
@@ -113,6 +115,8 @@ public:
     // Plays if needed, advances, stays paused. See Runtime::step().
     virtual void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) = 0;
     virtual Runtime* runtime() = 0;  // the running game, or null while stopped
+    virtual TestPlayers* testPlayers() { return nullptr; }  // likewise
+    virtual void badConnection(int /*delay*/, float /*loss*/) {}  // on purpose: milliseconds for each message, and percent that get lost
     virtual std::string savesFolder() const { return ""; }  // of the saved games of this project or scene
 
     // What the player of this project or scene has set, to be changed and saved while no game is running.

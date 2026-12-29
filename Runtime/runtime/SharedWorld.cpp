@@ -1,6 +1,7 @@
 #include "runtime/SharedWorld.h"
 
 #include "assets/Files.h"
+#include "audio/SoundLibrary.h"
 #include "runtime/Runtime.h"
 #include "scene/SceneJson.h"
 
@@ -22,10 +23,22 @@ constexpr float    kJump      = 5.0f;   // metres from one place to the next: it
 constexpr int      kSettle    = 4;
 constexpr size_t   kFastBytes = 1100;   // fits into one packet, so that not too much is lost at once
 constexpr size_t   kBatch     = 60000;
+constexpr size_t   kReserve   = 2;      // steps of a player that the server keeps waiting, so that they don't run out when some come late
+constexpr size_t   kWaiting   = 60;     // at most
+constexpr size_t   kRepeated  = 5;      // so many steps are sent each time, as some messages get lost
+constexpr int      kAbsent    = 15;     // steps without any, after which a character stops walking
+constexpr size_t   kActions   = 64;
+constexpr size_t   kPast      = 180;
 constexpr uint32_t kOriginal  = 0x80000000u, kLocal = 0x40000000u, kPlace = 0x3FFFFFFFu;  // kinds of references
 
-enum class Kind : uint8_t { Things, Motion };
-enum class Thing : uint8_t { World, Created, Complete, Changed, Removed, Moved, Played, Values };
+enum class Kind : uint8_t { Things, Motion, Answer };
+enum class Thing : uint8_t { World, Created, Complete, Changed, Removed, Moved, Played, Values, Called, Sound, Silent, Burst, File, FileStops };
+enum class Up : uint8_t { Commands, Call };  // from the players
+
+// So exactly it is sent, and used here as well.
+int16_t whole(float v) { return static_cast<int16_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)); }
+float   part(int16_t v) { return static_cast<float>(v) / 32767.0f; }
+float   rounded(float v) { return part(whole(v)); }
 
 bool finite(const glm::vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && glm::length(v) < 1e9f; }
 
@@ -45,6 +58,27 @@ glm::quat readRotation(Reader& r) {
     const glm::quat q(c[0], c[1], c[2], c[3]);
     const float     length = glm::length(q);
     return length > 0.5f ? q / length : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+}
+
+Writer& operator<<(Writer& w, const CharacterState& s) {
+    return w << s.velocity << s.grounded << s.crouching << s.airTime << s.jumpLeft << s.step << s.lowered << s.crouchHeight;
+}
+bool read(Reader& r, CharacterState& s) {
+    s.velocity  = readVector(r);
+    s.grounded  = r.read<bool>();
+    s.crouching = r.read<bool>();
+    for (float* f : {&s.airTime, &s.jumpLeft, &s.step, &s.lowered, &s.crouchHeight}) *f = r.read<float>();
+    const auto within = [](float v, float low, float high) { return v >= low && v <= high; };
+    return r.ok() && finite(s.velocity) && within(s.airTime, 0.0f, 1e10f) && within(s.jumpLeft, 0.0f, 100.0f) && within(s.step, -100.0f, 100.0f) && within(s.lowered, 0.0f, 1e4f) &&
+           within(s.crouchHeight, 0.01f, 1.0f);
+}
+Writer& exact(Writer& w, const glm::quat& q) { return w << q.w << q.x << q.y << q.z; }
+bool    readExact(Reader& r, glm::quat& q) {
+    for (float* f : {&q.w, &q.x, &q.y, &q.z}) *f = r.read<float>();
+    const float length = glm::length(q);
+    if (!r.ok() || !(length > 0.9f && length < 1.1f)) return false;
+    q /= length;
+    return true;
 }
 
 // What a script has shared can contain entities.
@@ -108,7 +142,16 @@ void SharedWorld::sceneStarted(bool fromFile) {
         if (!hash_) hash_ = 1;
     }
     waiting_ = false;
-    if (following()) for (const entt::entity e : scene.registry().view<NetworkObject>()) scene.registry().emplace_or_replace<RemoteEntity>(e);
+    pilots_.clear();
+    told_.clear();
+    sounds_.clear();
+    ownersMarked_ = 0;
+    if (following()) sleepAll();
+}
+
+void SharedWorld::sleepAll() {
+    Scene& scene = runtime_.scene_;
+    for (const entt::entity e : scene.registry().view<NetworkObject>()) for (const entt::entity x : scene.subtree(e)) scene.registry().emplace_or_replace<RemoteEntity>(x);
 }
 
 void SharedWorld::sceneMissing() {
@@ -127,9 +170,16 @@ void SharedWorld::connected() {
     ours_.clear();
     theirs_.clear();
     numbers_.clear();
+    pilots_.clear();
+    told_.clear();
+    sounds_.clear();
+    sent_.clear();
+    unsent_       = 0;
+    me_           = runtime_.session_.me();
+    ownersMarked_ = 0;
     if (!following()) return;
     std::vector<entt::entity> all;
-    for (const entt::entity e : runtime_.scene_.registry().view<NetworkObject>()) all.push_back(e);
+    for (const entt::entity e : runtime_.scene_.entities()) if (shared(e)) all.push_back(e);
     for (const entt::entity e : all) follow(e, true);
 }
 
@@ -143,15 +193,262 @@ void SharedWorld::disconnected() {
     std::vector<entt::entity> all;
     for (const entt::entity e : scene.registry().view<RemoteEntity>()) all.push_back(e);
     for (const entt::entity e : all) follow(e, false);
+    abandon([this](uint32_t player) { return player != me_; });
+    scene.registry().clear<PlayersEntity>();
     ours_.clear();
     numbers_.clear();
     joiners_.clear();
     later_.clear();
+    pilots_.clear();
+    told_.clear();
+    sounds_.clear();
     waiting_ = false;
     fresh_   = true;
+    owns_    = false;
+}
+
+// ---------------------------------------------------------------------------
+// Who owns what
+// ---------------------------------------------------------------------------
+
+const NetworkObject* SharedWorld::rules(entt::entity e) const {
+    const Scene& scene = runtime_.scene_;
+    for (; e != entt::null; e = scene.parent(e)) if (const NetworkObject* n = scene.find<NetworkObject>(e)) return n;
+    return nullptr;
+}
+bool SharedWorld::shared(entt::entity e) const { return rules(e) != nullptr; }
+
+uint32_t SharedWorld::owner(entt::entity e) const {
+    const Scene& scene = runtime_.scene_;
+    for (; e != entt::null; e = scene.parent(e)) if (const NetworkObject* n = scene.find<NetworkObject>(e); n && n->owner) return n->owner;
+    return 0;
+}
+
+bool SharedWorld::mine(entt::entity e) const {
+    using State = network::Session::State;
+    const State state = runtime_.session_.state();
+    if (state != State::Hosting && state != State::Joined) return true;
+    const uint32_t player = owner(e);
+    return player ? player == me_ : state == State::Hosting || !shared(e);
+}
+
+const Input* SharedWorld::input(entt::entity e) const {
+    static const Input none;
+    if (mine(e)) return nullptr;
+    const auto it = pilots_.find(owner(e));
+    return it == pilots_.end() ? &none : &it->second.input;
+}
+
+// Those of players who are not there any more.
+void SharedWorld::abandon(const std::function<bool(uint32_t)>& gone) {
+    Scene&                scene = runtime_.scene_;
+    std::vector<EntityId> all;
+    for (const auto& [e, n] : scene.registry().view<NetworkObject>().each()) if (n.owner && gone(n.owner)) all.push_back(scene.id(e));
+    std::sort(all.begin(), all.end());
+    for (const EntityId id : all) {
+        const entt::entity e = scene.findById(id);
+        if (e == entt::null) continue;
+        if (NetworkObject* n = scene.find<NetworkObject>(e); n->stays) n->owner = 0;
+        else runtime_.destroy(e);
+    }
+}
+
+// Only does something if it has changed.
+void SharedWorld::markOwners() {
+    Scene&   scene = runtime_.scene_;
+    auto&    registry = scene.registry();
+    uint64_t now   = 0;
+    for (const auto& [e, n] : registry.view<NetworkObject>().each()) if (n.owner) now += (uint64_t(scene.id(e)) << 32 | n.owner) * 0x9E3779B97F4A7C15ull;
+    if (now) now = (now ^ scene.structure()) | 1;
+    if (now == ownersMarked_) return;
+    ownersMarked_ = now;
+    owns_         = false;
+    registry.clear<PlayersEntity>();
+    if (!now) return;
+    for (const entt::entity e : scene.entities()) {  // parents first
+        const NetworkObject* n      = scene.find<NetworkObject>(e);
+        const entt::entity   parent = scene.parent(e);
+        const PlayersEntity* above  = parent == entt::null ? nullptr : scene.find<PlayersEntity>(parent);
+        if (n && n->owner) registry.emplace<PlayersEntity>(e, n->owner == me_);
+        else if (above) registry.emplace<PlayersEntity>(e, PlayersEntity(*above));
+        owns_ |= n && n->owner && n->owner == me_;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What players do
+// ---------------------------------------------------------------------------
+
+void SharedWorld::drive(const PlayerInput& player, const Input& input) {
+    if (!following()) return;
+    Command& c = coming_;
+    c.move.move   = {rounded(player.move.x), 0.0f, rounded(player.move.z)};
+    c.move.sprint = player.sprint;
+    c.move.crouch = player.crouch;
+    c.move.walk   = player.walk;
+    c.move.jump |= player.jump;
+    c.aim              = glm::vec3(rounded(input.aim().x), rounded(input.aim().y), rounded(input.aim().z));
+    const auto& all    = runtime_.scene_.environment.input.actions;
+    const size_t count = std::min(all.size(), kActions);
+    c.actions.resize(count);
+    heldNow_.resize(count);
+    // A key that is pressed and let go between two steps still counts.
+    for (size_t i = 0; i < count; ++i) {
+        Action&         a = c.actions[i];
+        const glm::vec2 v = input.value(all[i].name);
+        heldNow_[i]       = input.held(all[i].name);
+        a.held            = (a.held && !stepped_) || heldNow_[i];
+        a.value           = {rounded(v.x), rounded(v.y)};
+        a.motion += input.motion(all[i].name);
+    }
+    stepped_ = false;
+}
+
+void SharedWorld::beginStep() {
+    if (following()) {
+        command_        = coming_;
+        command_.number = ++number_;
+        sent_.push_back(command_);
+        ++unsent_;
+        while (sent_.size() > kRepeated + 3) sent_.pop_front();
+        coming_.move.jump = false;
+        for (size_t i = 0; i < coming_.actions.size(); ++i) coming_.actions[i].motion = glm::vec2(0.0f), coming_.actions[i].held = heldNow_[i];
+        stepped_ = true;
+        return;
+    }
+    for (auto& [player, p] : pilots_) {
+        p.now.clear();
+        p.allowed    = std::min(p.allowed + 1.02f, 30.0f);  // clocks are not equally fast
+        const auto use = [&](const Command& c) {
+            p.allowed -= 1.0f;
+            p.now.push_back(c.move);
+            if (std::exchange(p.fresh, false)) for (Action& a : p.sum.actions) a.motion = glm::vec2(0.0f), a.held = false;
+            p.sum.actions.resize(c.actions.size());
+            for (size_t i = 0; i < c.actions.size(); ++i) {
+                p.sum.actions[i].value = c.actions[i].value;
+                p.sum.actions[i].motion += c.actions[i].motion;
+                p.sum.actions[i].held |= c.actions[i].held;
+            }
+            p.sum.aim = c.aim;
+        };
+        if (p.waiting.empty()) p.filling = true;
+        else if (p.waiting.size() >= kReserve) p.filling = false;
+        if (!p.filling) {
+            p.missing = 0;
+            for (size_t n = p.waiting.size() > kReserve + 4 ? 2 : 1; n > 0 && !p.waiting.empty() && p.allowed >= 1.0f; --n) {
+                p.done = p.waiting.front().number;
+                use(p.waiting.front());
+                p.waiting.pop_front();
+            }
+        } else if (++p.missing > kAbsent && p.allowed >= 1.0f) {  // it still falls, and is carried along
+            Command nothing;
+            nothing.aim = p.sum.aim;
+            nothing.actions.resize(p.sum.actions.size());
+            use(nothing);
+        }
+    }
+}
+
+void SharedWorld::commit() {
+    const auto& all = runtime_.scene_.environment.input.actions;
+    for (auto& [player, p] : pilots_) {
+        const bool none = std::exchange(p.fresh, true);  // no step since the last time
+        for (size_t i = 0; i < std::min(all.size(), p.sum.actions.size()); ++i) {
+            const Action& a = p.sum.actions[i];
+            p.input.set(all[i].name, a.value, none ? glm::vec2(0.0f) : a.motion, a.held);
+        }
+        p.input.lookAlong(p.sum.aim);
+    }
+}
+
+const CharacterDrivers* SharedWorld::drivers() {
+    const auto state = runtime_.session_.state();
+    if (state != network::Session::State::Hosting && state != network::Session::State::Joined) return nullptr;
+    if (!drivers_.begin) {
+        drivers_.begin  = [this] { beginStep(); };
+        drivers_.inputs = [this](entt::entity e, std::vector<PlayerInput>& inputs) {
+            if (following()) {
+                if (!runtime_.scene_.has<RemoteEntity>(e)) return false;
+                inputs.push_back(command_.move);
+                return true;
+            }
+            const uint32_t player = owner(e);
+            if (!player || player == me_) return false;
+            if (const auto it = pilots_.find(player); it != pilots_.end()) inputs = it->second.now;
+            return true;
+        };
+        drivers_.done = [this](entt::entity e, const CharacterStep& step) {
+            if (!following()) return;
+            const auto number = numbers_.find(runtime_.scene_.id(e));
+            const auto it     = number == numbers_.end() ? theirs_.end() : theirs_.find(number->second);
+            if (it == theirs_.end()) return;
+            it->second.past.push_back({command_.number, step, *runtime_.physics_->character(runtime_.scene_, e)});
+            if (it->second.past.size() > kPast) it->second.past.pop_front();
+        };
+    }
+    return &drivers_;
+}
+
+void SharedWorld::driven() {
+    if (!unsent_ || !following()) return;
+    const size_t count = std::min(std::max(unsent_, kRepeated), sent_.size());
+    unsent_            = 0;
+    if (!owns_ || waiting_ || !known_) return;
+    Writer w;
+    w << Up::Commands << epoch_ << sent_[sent_.size() - count].number << static_cast<uint8_t>(count);
+    for (size_t k = sent_.size() - count; k < sent_.size(); ++k) {
+        const Command& c = sent_[k];
+        w << static_cast<uint8_t>(int(c.move.jump) | c.move.sprint << 1 | c.move.crouch << 2 | c.move.walk << 3) << whole(c.move.move.x) << whole(c.move.move.z);
+        w << whole(c.aim.x) << whole(c.aim.y) << whole(c.aim.z) << static_cast<uint8_t>(c.actions.size());
+        for (const Action& a : c.actions) {
+            const bool value = a.value != glm::vec2(0.0f), motion = a.motion != glm::vec2(0.0f);
+            w << static_cast<uint8_t>(int(a.held) | value << 1 | motion << 2);
+            if (value) w << whole(a.value.x) << whole(a.value.y);
+            if (motion) w << a.motion.x << a.motion.y;
+        }
+    }
+    runtime_.session_.sendState(0, true, w.bytes());
+}
+
+void SharedWorld::readCommands(uint32_t player, Reader& r) {
+    const auto epoch = r.read<uint32_t>(), first = r.read<uint32_t>();
+    const auto count = r.read<uint8_t>();
+    std::vector<Command> all;
+    bool                 good = first > 0 && first < 0xFFFFFF00u && count <= kRepeated + 3;
+    for (uint32_t k = 0; good && k < count; ++k) {
+        Command& c = all.emplace_back();
+        c.number   = first + k;
+        const auto flags = r.read<uint8_t>();
+        c.move.jump = flags & 1, c.move.sprint = flags & 2, c.move.crouch = flags & 4, c.move.walk = flags & 8;
+        c.move.move.x = part(r.read<int16_t>());
+        c.move.move.z = part(r.read<int16_t>());
+        for (int i = 0; i < 3; ++i) c.aim[i] = part(r.read<int16_t>());
+        if (glm::length(c.move.move) > 1.0001f) c.move.move = glm::normalize(c.move.move);
+        const auto actions = r.read<uint8_t>();
+        good               = r.ok() && actions <= kActions;
+        for (int i = 0; good && i < actions; ++i) {
+            Action&    a = c.actions.emplace_back();
+            const auto f = r.read<uint8_t>();
+            a.held       = f & 1;
+            if (f & 2) for (int x = 0; x < 2; ++x) a.value[x] = part(r.read<int16_t>());
+            if (f & 4) for (int x = 0; x < 2; ++x) a.motion[x] = r.read<float>();
+            good = r.ok() && std::isfinite(a.motion.x) && std::isfinite(a.motion.y);
+            a.motion = glm::clamp(a.motion, -1e5f, 1e5f);
+        }
+    }
+    if (!good || !r.finished()) return runtime_.session_.remove(player, true);
+    const auto it = pilots_.find(player);
+    if (epoch != epoch_ || it == pilots_.end()) return;  // of another scene
+    Pilot& p = it->second;
+    for (Command& c : all) {
+        if (c.number <= (p.waiting.empty() ? p.done : p.waiting.back().number)) continue;
+        p.waiting.push_back(std::move(c));
+        if (p.waiting.size() > kWaiting) p.waiting.pop_front();
+    }
 }
 
 uint32_t SharedWorld::reference(EntityId id) const {
+    if (!id) return 0;
     if (const auto it = numbers_.find(id); it != numbers_.end()) return it->second;
     if (const auto it = originalOf_.find(id); it != originalOf_.end()) return kOriginal | it->second;
     return 0;
@@ -161,6 +458,10 @@ EntityId SharedWorld::resolve(uint32_t reference) const {
     const uint32_t place = reference & kPlace;
     if (reference & kLocal) return place;
     if (reference & kOriginal) return place >= 1 && place <= originalIds_.size() ? originalIds_[place - 1] : 0;
+    if (!following()) {
+        const auto it = ours_.find(place);
+        return it == ours_.end() ? 0 : it->second.id;
+    }
     const auto it = theirs_.find(place);
     return it == theirs_.end() ? 0 : it->second.id;
 }
@@ -191,7 +492,96 @@ SharedWorld::json SharedWorld::difference(const EntityData& before, const Entity
 // The server
 // ---------------------------------------------------------------------------
 
-void SharedWorld::joined(uint32_t player) { joiners_.push_back(player); }
+void SharedWorld::joined(uint32_t player) {
+    if (!runtime_.session_.server()) return;
+    joiners_.push_back(player);
+    pilots_[player];
+}
+void SharedWorld::left(uint32_t player) { pilots_.erase(player); }
+
+void SharedWorld::sounds(EntityId e, float volume, uint32_t except) {
+    if (guests()) told_.push_back({0, [=, this] { if (const uint32_t n = reference(e)) batch_ << Thing::Sound << n << volume << except; }});
+}
+void SharedWorld::silent(EntityId e, float fade) {
+    if (guests()) told_.push_back({0, [=, this] { if (const uint32_t n = reference(e)) batch_ << Thing::Silent << n << fade; }});
+}
+void SharedWorld::burst(EntityId e, int count) {
+    if (guests()) told_.push_back({0, [=, this] { if (const uint32_t n = reference(e)) batch_ << Thing::Burst << n << static_cast<int32_t>(count); }});
+}
+void SharedWorld::sound(uint32_t id, const AudioSource& s, const std::optional<glm::vec3>& position) {
+    if (!guests()) return;
+    std::string file = files::toUtf8(std::filesystem::absolute(files::toPath(s.path)).lexically_normal().lexically_relative(runtime_.root()));
+    std::replace(file.begin(), file.end(), '\\', '/');
+    if (!safeFile(file)) return trouble("The others cannot hear " + s.path + ", which does not belong to the game");
+    if (id) everywhere_.insert(id);
+    told_.push_back({0, [=, this] {
+        batch_ << Thing::File << id << file << s.group << s.volume << s.pitch << s.loop << s.fullDistance << s.range << position.has_value() << position.value_or(glm::vec3(0.0f));
+    }});
+}
+void SharedWorld::soundStops(uint32_t id, float fade) {
+    if (everywhere_.erase(id) && guests()) told_.push_back({0, [=, this] { batch_ << Thing::FileStops << id << fade; }});
+}
+
+bool SharedWorld::call(uint32_t to, EntityId e, size_t script, const std::string& function, json arguments) {
+    translate(arguments, [this](uint32_t x) { return reference(x); });
+    const std::string text = arguments.dump(-1, ' ', false, json::error_handler_t::replace);
+    if (text.size() > network::kMessageBytes || script > 255) return false;
+    const auto write = [=](Writer& w, uint32_t n) { w << n << static_cast<uint8_t>(script) << function << text; };
+    if (following()) {
+        const uint32_t n = reference(e);
+        if (!n || waiting_ || !known_) return false;
+        Writer w;
+        w << Up::Call << epoch_;
+        write(w, n);
+        return runtime_.session_.sendState(0, false, w.bytes());
+    }
+    if (guests()) told_.push_back({to, [=, this] {
+        if (const uint32_t n = reference(e)) {
+            batch_ << Thing::Called;
+            write(batch_, n);
+        }
+    }});
+    return true;
+}
+
+void SharedWorld::call(EntityId e, Reader& r, uint32_t from) {
+    const auto        script   = r.read<uint8_t>();
+    const std::string function = r.text(200), text = r.text(network::kMessageBytes);
+    if (!r.ok() || !e || !runtime_.scripts_ || !SceneJson::harmless(text)) return;
+    json arguments = json::parse(text);
+    translate(arguments, [this](uint32_t x) { return x & kLocal ? 0 : resolve(x); });
+    runtime_.scripts_->called(e, script, function, arguments, from);
+}
+
+void SharedWorld::writeTold() {
+    for (const Told& t : std::exchange(told_, {})) {
+        if (t.to != to_) flush();
+        to_ = t.to;
+        t.write();
+        if (batch_.bytes().size() > kBatch) flush();
+    }
+    flush();
+    to_ = 0;
+}
+
+// To each owner, where the character was after the last step that has arrived here.
+void SharedWorld::writeAnswers() {
+    const Scene& scene = runtime_.scene_;
+    for (const auto& [number, o] : ours_) {
+        const entt::entity   e = scene.findById(o.id);
+        const NetworkObject* n = e == entt::null ? nullptr : scene.find<NetworkObject>(e);
+        const auto           p = n && n->owner && n->movement ? pilots_.find(n->owner) : pilots_.end();
+        if (p == pilots_.end() || !p->second.done) continue;
+        const auto at = runtime_.physics_->character(scene, e);
+        if (!at) continue;
+        const uint32_t ground = at->ground == entt::null ? 0 : reference(scene.id(at->ground));
+        Writer         w;
+        w << Kind::Answer << epoch_ << clock_ << number << p->second.done << at->position;
+        exact(w, at->rotation) << at->state << ground;
+        if (ground) w << glm::conjugate(at->groundRotation) * (at->position - at->groundPosition);
+        runtime_.session_.sendState(n->owner, true, w.bytes());
+    }
+}
 
 SharedWorld::Motion SharedWorld::motionOf(entt::entity e, const NetworkObject& n) const {
     const Scene&         scene  = runtime_.scene_;
@@ -233,32 +623,22 @@ void SharedWorld::writeCreated(uint32_t number) {
     const Ours&        o     = ours_.at(number);
     const Scene&       scene = runtime_.scene_;
     const entt::entity e     = scene.findById(o.id);
-    if (e == entt::null || !scene.has<NetworkObject>(e)) return;
-    const NetworkObject& n        = *scene.find<NetworkObject>(e);
+    const NetworkObject* found = e == entt::null ? nullptr : rules(e);
+    if (!found) return;
+    const NetworkObject& n        = *found;
     const EntityData     data     = scene.data(e);
     const auto           original = originalOf_.find(o.id);
     const uint32_t       place    = original == originalOf_.end() ? 0 : original->second;
     json                 about;
     if (place) about = difference(originals_[place - 1], data);
     else {
-        // With what is beneath it, unless that is shared itself.
-        about = json::array();
-        std::unordered_map<EntityId, size_t> places;
-        for (const entt::entity x : scene.subtree(e)) {
-            const entt::entity parent = scene.parent(x);
-            if (x != e && (scene.has<NetworkObject>(x) || !places.contains(scene.id(parent)))) continue;
-            const EntityData d    = scene.data(x);
-            json             item = describe(d);
-            if (x == e) item["parent"] = reference(d.parent);
-            else {
-                item["parent"]   = places.at(d.parent);
-                item["position"] = SceneJson::toJson(d.transform.position);
-                item["rotation"] = SceneJson::toJson(d.transform.rotation);
-                item["scale"]    = SceneJson::toJson(d.transform.scale);
-            }
-            about.push_back(std::move(item));
-            places[d.id] = about.size();
-        }
+        const uint32_t  parent = reference(data.parent);
+        const Transform at     = parent ? data.transform : WorldTransform(scene.world(e)).asTransform();
+        about                  = describe(data);
+        about["parent"]        = parent;
+        about["position"]      = SceneJson::toJson(at.position);
+        about["rotation"]      = SceneJson::toJson(at.rotation);
+        about["scale"]         = SceneJson::toJson(at.scale);
     }
     const std::string text = about.dump(-1, ' ', false, json::error_handler_t::replace);
     if (text.size() > network::kStateBytes - 20000) {
@@ -279,7 +659,7 @@ void SharedWorld::writeCreated(uint32_t number) {
 }
 
 void SharedWorld::writePlayed(uint32_t number, size_t layer, const animation::Played& p) {
-    batch_ << Thing::Played << number << static_cast<uint8_t>(std::min<size_t>(layer, 255)) << static_cast<int32_t>(p.state) << p.clip << p.phase << p.fade;
+    batch_ << Thing::Played << number << static_cast<uint8_t>(std::min<size_t>(layer, 255)) << static_cast<int32_t>(p.state) << p.clip << p.phase << p.fade << p.why;
 }
 
 void SharedWorld::writeMotion(Writer& w, uint32_t number, const Motion& m) {
@@ -292,7 +672,7 @@ void SharedWorld::writeMotion(Writer& w, uint32_t number, const Motion& m) {
 
 void SharedWorld::remember(Ours& o, entt::entity e) {
     const Scene&         scene = runtime_.scene_;
-    const NetworkObject& n     = *scene.find<NetworkObject>(e);
+    const NetworkObject& n     = *rules(e);
     o.data   = scene.data(e);
     o.motion = motionOf(e, n);
     o.values = valuesOf(o.id);
@@ -326,8 +706,10 @@ void SharedWorld::welcome() {
         numbers_.clear();
         next_ = 1;
         ++epoch_;
+        for (auto& [player, p] : pilots_) p = {};
+        told_.clear();
         const Scene& scene = runtime_.scene_;
-        for (const entt::entity e : scene.entities()) if (scene.has<NetworkObject>(e)) add(e);
+        for (const entt::entity e : scene.entities()) if (shared(e)) add(e);
         for (auto& [number, o] : ours_) remember(o, scene.findById(o.id));
         joiners_.push_back(0);  // everybody
     }
@@ -343,7 +725,10 @@ void SharedWorld::welcome() {
 }
 
 void SharedWorld::send(float deltaSeconds) {
-    if (!runtime_.session_.server() || fresh_) return;
+    if (!runtime_.session_.server()) return;
+    const auto& players = runtime_.session_.players();
+    abandon([&](uint32_t player) { return std::none_of(players.begin(), players.end(), [&](const network::Player& p) { return p.id == player; }); });
+    if (fresh_) return;
     clock_ += deltaSeconds;
     if ((until_ -= deltaSeconds) > 1e-4f) return;
     until_ = std::max(until_ + kTick, 0.0f);
@@ -351,10 +736,12 @@ void SharedWorld::send(float deltaSeconds) {
     const Scene& scene = runtime_.scene_;
     for (auto& [number, o] : ours_) o.there = false;
     std::unordered_set<entt::entity> added;
-    for (const entt::entity e : scene.registry().view<NetworkObject>()) {
-        const auto it = numbers_.find(scene.id(e));
-        if (it == numbers_.end()) added.insert(e);
-        else ours_.at(it->second).there = true;
+    for (const entt::entity top : scene.registry().view<NetworkObject>()) {
+        for (const entt::entity e : scene.subtree(top)) {
+            const auto it = numbers_.find(scene.id(e));
+            if (it == numbers_.end()) added.insert(e);
+            else ours_.at(it->second).there = true;
+        }
     }
     for (auto it = ours_.begin(); it != ours_.end();) {
         if (it->second.there) {
@@ -386,13 +773,14 @@ void SharedWorld::send(float deltaSeconds) {
     };
     for (auto& [number, o] : ours_) {
         const entt::entity   e = scene.findById(o.id);
-        const NetworkObject& n = *scene.find<NetworkObject>(e);
+        const NetworkObject& n = *rules(e);
         // The transform goes its own way.
         o.data.transform = scene.transform(e);
         if (!scene.matches(e, o.data)) {
             EntityData now = scene.data(e);
             const json j   = difference(o.data, now);
             o.data         = std::move(now);
+            if (j.contains("network")) o.settle = kSettle;  // whoever has moved it until now may have it somewhere else
             if (!j.empty()) batch_ << Thing::Changed << number << j.dump(-1, ' ', false, json::error_handler_t::replace);
         }
         if (n.movement || n.animation) {
@@ -433,13 +821,24 @@ void SharedWorld::send(float deltaSeconds) {
     }
     sendFast();
     flush();
+    writeTold();
+    writeAnswers();
 }
 
 // ---------------------------------------------------------------------------
 // The others
 // ---------------------------------------------------------------------------
 
-void SharedWorld::received(std::string state) {
+void SharedWorld::received(uint32_t from, std::string state) {
+    if (from && runtime_.session_.server()) {
+        Reader     r(state.data(), state.size());
+        const auto up = r.read<uint8_t>();
+        if (r.ok() && up == static_cast<uint8_t>(Up::Commands)) return readCommands(from, r);
+        if (!r.ok() || up != static_cast<uint8_t>(Up::Call)) return runtime_.session_.remove(from, true);
+        const auto epoch = r.read<uint32_t>(), what = r.read<uint32_t>();
+        if (r.ok() && epoch == epoch_) call(resolve(what & ~kLocal), r, from);
+        return;
+    }
     if (!following()) return;
     if (waiting_) {
         if (!state.empty() && state[0] == static_cast<char>(Kind::Things)) later_.push_back(std::move(state));
@@ -453,8 +852,9 @@ void SharedWorld::handle(const std::string& state) {
     const auto kind  = r.read<uint8_t>();
     const auto epoch = r.read<uint32_t>();
     const auto time  = r.read<double>();
-    if (!r.ok() || !std::isfinite(time) || kind > static_cast<uint8_t>(Kind::Motion)) return giveUp("The connection was ended, because of a message that makes no sense");
-    if (kind == static_cast<uint8_t>(Kind::Motion) && (epoch != epoch_ || !known_)) return;  // of another scene
+    if (!r.ok() || !std::isfinite(time) || kind > static_cast<uint8_t>(Kind::Answer)) return giveUp("The connection was ended, because of a message that makes no sense");
+    if (kind != static_cast<uint8_t>(Kind::Things) && (epoch != epoch_ || !known_)) return;  // of another scene
+    if (kind == static_cast<uint8_t>(Kind::Answer)) return readAnswer(r);
     // The clock of the server, without the jitter of the network.
     const double error = time - clock_;
     if (!synced_ || std::abs(error) > 0.5) clock_ = time, synced_ = true;
@@ -500,6 +900,32 @@ void SharedWorld::handle(const std::string& state) {
                 if (r.ok() && e != entt::null && SceneJson::harmless(text)) change(e, json::parse(text));
                 break;
             }
+            case Thing::Called: {
+                const auto what = r.read<uint32_t>();
+                call(resolve(what & ~kLocal), r, 0);
+                break;
+            }
+            case Thing::Sound: case Thing::Silent: case Thing::Burst: {
+                const auto         number = r.read<uint32_t>();
+                const entt::entity e      = runtime_.scene_.findById(resolve(number & ~kLocal));
+                const float        amount = static_cast<Thing>(thing) == Thing::Burst ? static_cast<float>(r.read<int32_t>()) : r.read<float>();
+                const uint32_t     except = static_cast<Thing>(thing) == Thing::Sound ? r.read<uint32_t>() : 0;
+                if (!r.ok() || e == entt::null || !std::isfinite(amount) || (except && except == me_)) break;
+                if (static_cast<Thing>(thing) == Thing::Burst) runtime_.particles_.burst(runtime_.scene_, e, static_cast<int>(std::clamp(amount, 0.0f, 10000.0f)));
+                else if (static_cast<Thing>(thing) == Thing::Silent) runtime_.audio_->stop(runtime_.scene_.id(e), std::clamp(amount, 0.0f, 60.0f));
+                else runtime_.audio_->play(runtime_.scene_, e, std::clamp(amount, 0.0f, 10.0f));
+                break;
+            }
+            case Thing::File: readSound(r); break;
+            case Thing::FileStops: {
+                const auto  id   = r.read<uint32_t>();
+                const float fade = r.read<float>();
+                const auto  it   = sounds_.find(id);
+                if (!r.ok() || it == sounds_.end() || !std::isfinite(fade)) break;
+                runtime_.audio_->stopSound(it->second, std::clamp(fade, 0.0f, 60.0f));
+                sounds_.erase(it);
+                break;
+            }
             case Thing::Played: {
                 const auto        number = r.read<uint32_t>();
                 const auto        layer  = r.read<uint8_t>();
@@ -508,6 +934,7 @@ void SharedWorld::handle(const std::string& state) {
                 p.clip  = r.text(1000);
                 p.phase = r.read<float>();
                 p.fade  = r.read<float>();
+                p.why   = static_cast<animation::Played::Why>(std::min<uint8_t>(r.read<uint8_t>(), 2));
                 const entt::entity e = runtime_.scene_.findById(resolve(number & kPlace));
                 if (r.ok() && e != entt::null && std::isfinite(p.phase) && std::isfinite(p.fade)) animation::follow(runtime_.scene_, e, layer, p);
                 break;
@@ -550,68 +977,92 @@ void SharedWorld::readWorld(Reader& r) {
     waiting_            = true;
 }
 
+bool SharedWorld::safeFile(const std::string& relative) const {
+    const std::filesystem::path root = runtime_.root(), p = files::toPath(relative);
+    const auto                  inside = files::toPath(files::normalized(files::toUtf8(root / p))).lexically_relative(root);
+    return !relative.empty() && !p.is_absolute() && !p.has_root_path() && !inside.empty() && *inside.begin() != "..";
+}
+
+void SharedWorld::readSound(Reader& r) {
+    const auto  id = r.read<uint32_t>();
+    AudioSource s;
+    const std::string file = r.text(2000);
+    s.group        = r.text(200);
+    s.volume       = r.read<float>();
+    s.pitch        = r.read<float>();
+    s.loop         = r.read<bool>();
+    s.fullDistance = r.read<float>();
+    s.range        = r.read<float>();
+    const bool      placed   = r.read<bool>();
+    const glm::vec3 position = readVector(r);
+    for (const float f : {s.volume, s.pitch, s.fullDistance, s.range}) if (!std::isfinite(f)) return;
+    if (!r.ok() || !finite(position) || !safeFile(file)) return;
+    s.volume       = std::clamp(s.volume, 0.0f, 10.0f);
+    s.pitch        = std::clamp(s.pitch, 0.05f, 20.0f);
+    s.fullDistance = std::clamp(s.fullDistance, 0.0f, 1e6f);
+    s.range        = std::clamp(s.range, 0.0f, 1e6f);
+    s.path         = files::normalized(files::toUtf8(runtime_.root() / files::toPath(file)));
+    std::error_code ec;
+    if (!std::filesystem::exists(files::toPath(s.path), ec)) return;
+    if (sounds_.size() > 1000) sounds_.clear();
+    if (const uint32_t here = runtime_.audio_->play(s, placed ? std::optional(position) : std::nullopt); here && id) sounds_[id] = here;
+}
+
 void SharedWorld::checkFiles(json entity) const {
     json scene = {{"entities", json::array({std::move(entity)})}};
-    const std::filesystem::path root = runtime_.root();
     SceneJson::forEachFile(scene, [&](SceneJson::FileUse, json& path, json&) {
-        const std::filesystem::path p = files::toPath(path.get<std::string>());
-        const auto inside = files::toPath(files::normalized(files::toUtf8(root / p))).lexically_relative(root);
-        if (p.is_absolute() || p.has_root_path() || inside.empty() || *inside.begin() == "..") throw std::runtime_error("it wants a file that does not belong to the game");
+        if (!safeFile(path.get<std::string>())) throw std::runtime_error("it wants a file that does not belong to the game");
     });
 }
 
 void SharedWorld::follow(entt::entity e, bool remote) {
-    auto& registry = runtime_.scene_.registry();
-    if (registry.all_of<RemoteEntity>(e) == remote) return;
-    if (remote) registry.emplace<RemoteEntity>(e);
+    Scene&               scene    = runtime_.scene_;
+    auto&                registry = scene.registry();
+    const NetworkObject* n        = scene.find<NetworkObject>(e);
+    const entt::entity   parent   = scene.parent(e);
+    // The character of this player; not if something else moves it.
+    const bool mine = remote && n && n->owner && n->owner == me_ && n->movement && scene.has<PlayerController>(e) && !scene.has<Navigator>(e) && (parent == entt::null || moverOf(scene, parent) == entt::null);
+    const RemoteEntity* before = scene.find<RemoteEntity>(e);
+    if (bool(before) == remote && (!before || before->mine == mine)) return;
+    const bool same = bool(before) == remote;
+    if (remote) registry.emplace_or_replace<RemoteEntity>(e, mine);
     else registry.remove<RemoteEntity>(e);
-    runtime_.physics_->refresh(runtime_.scene_, e);
-    if (runtime_.scripts_) runtime_.scripts_->remoteChanged(runtime_.scene_.id(e));
+    if (const auto it = numbers_.find(scene.id(e)); it != numbers_.end()) if (const auto t = theirs_.find(it->second); t != theirs_.end()) {
+        t->second.samples.clear();
+        t->second.past.clear();
+        t->second.moving = false;
+    }
+    runtime_.physics_->refresh(scene, e);
+    if (!same && runtime_.scripts_) runtime_.scripts_->remoteChanged(scene.id(e));
 }
 
-entt::entity SharedWorld::make(std::vector<EntityData> branch, EntityId parent) {
-    Scene&                 scene     = runtime_.scene_;
-    const EntityId         selection = scene.selectedId();
-    std::vector<EntityId>  ids;
-    for (EntityData& d : branch) {
-        const EntityId above = ids.empty() ? parent : d.parent >= 1 && d.parent <= ids.size() ? ids[d.parent - 1] : ids[0];
-        d.id     = 0;
-        d.parent = 0;
-        const entt::entity e = scene.add(std::move(d));
-        ids.push_back(scene.id(e));
-        if (const entt::entity p = above ? scene.findById(above) : entt::entity{entt::null}; p != entt::null) {
-            const BoneAttachment* bone = scene.find<BoneAttachment>(e);
-            const auto            kept = bone ? std::optional(*bone) : std::nullopt;
-            scene.setParent(e, p, entt::null, false);
-            if (kept) scene.registry().emplace_or_replace<BoneAttachment>(e, *kept);
-        }
+entt::entity SharedWorld::make(EntityData d, EntityId parent) {
+    Scene&         scene     = runtime_.scene_;
+    const EntityId selection = scene.selectedId();
+    d.id     = 0;
+    d.parent = 0;
+    const entt::entity e = scene.add(std::move(d));
+    if (const entt::entity p = parent ? scene.findById(parent) : entt::entity{entt::null}; p != entt::null) {
+        const BoneAttachment* bone = scene.find<BoneAttachment>(e);
+        const auto            kept = bone ? std::optional(*bone) : std::nullopt;
+        scene.setParent(e, p, entt::null, false);
+        if (kept) scene.registry().emplace_or_replace<BoneAttachment>(e, *kept);
     }
     scene.selected = selection ? scene.findById(selection) : entt::entity{entt::null};
-    return scene.findById(ids.front());
+    return e;
 }
 
 // One of the scene's own that has been removed here before the connection.
 entt::entity SharedWorld::makeAgain(size_t original) {
-    std::vector<EntityData>              branch;
-    std::vector<size_t>                  from;
-    std::unordered_map<uint32_t, size_t> places;
-    for (size_t i = original; i < originals_.size(); ++i) {
-        const EntityData& d      = originals_[i];
-        const uint32_t    parent = d.parent ? originalOf_.at(d.parent) : 0;
-        if (i > original && (!places.contains(parent) || d.get<NetworkObject>())) continue;
-        branch.push_back(d);
-        forEachReference(branch.back(), [&](EntityId& id) {
-            const auto it = originalOf_.find(id);
-            id            = it == originalOf_.end() ? 0 : originalIds_[it->second - 1];
-        });
-        branch.back().parent                 = i > original ? static_cast<EntityId>(places.at(parent)) : 0;
-        places[static_cast<uint32_t>(i + 1)] = branch.size();
-        from.push_back(i);
-    }
-    const EntityData&  d = originals_[original];
-    const entt::entity e = make(std::move(branch), d.parent ? originalIds_[originalOf_.at(d.parent) - 1] : 0);
-    const auto         made = runtime_.scene_.subtree(e);
-    for (size_t i = 0; i < from.size() && i < made.size(); ++i) originalIds_[from[i]] = runtime_.scene_.id(made[i]);
+    // What is beneath it comes on its own.
+    EntityData     d      = originals_[original];
+    const EntityId parent = d.parent ? originalIds_[originalOf_.at(d.parent) - 1] : 0;
+    forEachReference(d, [&](EntityId& id) {
+        const auto it = originalOf_.find(id);
+        id            = it == originalOf_.end() ? 0 : originalIds_[it->second - 1];
+    });
+    const entt::entity e    = make(std::move(d), parent);
+    originalIds_[original]  = runtime_.scene_.id(e);
     return e;
 }
 
@@ -632,33 +1083,27 @@ void SharedWorld::readCreated(Reader& r) {
             runtime_.added(e);
         } else follow(e, true);
         const EntityId id = scene.id(e);
-        theirs_[number]   = {id, false, {}, false};
+        theirs_[number]   = {id};
         numbers_[id]      = number;
         if (about.is_object() && !about.empty()) change(e, about);
+        else follow(e, true);
         return;
     }
-    if (!about.is_array() || about.empty()) return;
+    if (!about.is_object()) return;
     std::string warning;
     try {
-        std::vector<EntityData> branch;
-        EntityId                parent = 0;
-        for (json& item : about) {
-            checkFiles(item);
-            EntityData d;
-            const auto above = item.value("parent", 0u);
-            item.erase("parent");
-            if (branch.empty()) parent = above & kLocal ? 0 : resolve(above);
-            SceneJson::read(item, d, runtime_.root(), warning);
-            forEachReference(d, [&](EntityId& x) { x = x & kLocal ? 0 : resolve(x); });
-            d.parent = branch.empty() ? 0 : above;
-            branch.push_back(std::move(d));
-        }
-        branch.front().get<NetworkObject>().emplace(branch.front().get<NetworkObject>().value_or(NetworkObject{}));
-        const entt::entity e  = make(std::move(branch), parent);
+        checkFiles(about);
+        EntityData d;
+        const auto above = about.value("parent", 0u);
+        about.erase("parent");
+        SceneJson::read(about, d, runtime_.root(), warning);
+        forEachReference(d, [&](EntityId& x) { x = x & kLocal ? 0 : resolve(x); });
+        const entt::entity e  = make(std::move(d), above & kLocal ? 0 : resolve(above));
         const EntityId     id = scene.id(e);
         scene.registry().emplace<RemoteEntity>(e);
-        theirs_[number] = {id, true, {}, false};
+        theirs_[number] = {id, true};
         numbers_[id]    = number;
+        follow(e, true);
         runtime_.added(e);
     } catch (const std::exception& error) {
         trouble(std::string("Something that the server shares cannot be shown: ") + error.what());
@@ -696,8 +1141,8 @@ void SharedWorld::change(entt::entity e, const json& j) {
         SceneJson::read(fresh, d, runtime_.root(), warning);
         forEachReference(d, [&](EntityId& x) { x = resolve(x); });
         d.parent = parent;
-        if (!d.get<NetworkObject>()) d.get<NetworkObject>().emplace();
         scene.setData(e, d);
+        follow(e, true);
         const auto any = [&](std::initializer_list<const char*> keys) { return std::any_of(keys.begin(), keys.end(), [&](const char* k) { return j.contains(k); }); };
         if (any({"mesh", "rigidBody", "player", "navigator"})) {
             runtime_.physics_->refresh(scene, e);
@@ -727,12 +1172,14 @@ void SharedWorld::readMotion(Reader& r, double time) {
     const entt::entity e     = scene.findById(t.id);
     if (e == entt::null) return;
     if (!t.samples.empty() && time <= t.samples.back().time) return;  // overtaken by a later one
-    if (!parameters.empty()) animation::setParameters(scene, e, parameters);
+    const bool mine = !scene.remote(e);
+    if (!parameters.empty()) animation::setParameters(scene, e, parameters, !mine);
     if (const glm::vec3 size = glm::max(scale, glm::vec3(kMinChildScale)); scene.transform(e).scale != size) {
         scene.transform(e).scale = size;
         runtime_.physics_->refresh(scene, e);
         runtime_.navigators_->sceneChanged();
     }
+    if (mine) return;
     const Sample now{time, position, rotation};
     if (t.samples.empty()) place(e, now, false);
     else if (time - t.samples.back().time > kGap) {
@@ -749,13 +1196,54 @@ void SharedWorld::place(entt::entity e, const Sample& at, bool smooth) {
     Scene&          scene = runtime_.scene_;
     Transform&      now   = scene.transform(e);
     const glm::vec3 scale = now.scale;
+    if (!smooth && glm::distance(now.position, at.position) < 1e-4f && std::abs(glm::dot(WorldTransform(now).rotation, at.rotation)) > 0.9999995f) return;
     now                   = WorldTransform(at.position, at.rotation, scale).asTransform();
     now.scale             = scale;  // no drift
     runtime_.physics_->moved(scene, e, smooth);
     if (moverOf(scene, e) == entt::null) runtime_.navigators_->sceneChanged();
 }
 
+void SharedWorld::readAnswer(Reader& r) {
+    const auto     number = r.read<uint32_t>(), done = r.read<uint32_t>();
+    CharacterPlace at;
+    at.position       = readVector(r);
+    const bool  good  = readExact(r, at.rotation) && read(r, at.state);
+    const auto  below = r.read<uint32_t>();
+    const glm::vec3 on = below ? readVector(r) : glm::vec3(0.0f);
+    const auto  it    = theirs_.find(number);
+    if (!good || !r.finished() || !finite(at.position) || !finite(on) || it == theirs_.end()) return;
+    Scene&             scene = runtime_.scene_;
+    const entt::entity e     = scene.findById(it->second.id);
+    auto&              past  = it->second.past;
+    if (e == entt::null || scene.remote(e)) return;
+    while (!past.empty() && past.front().number < done) past.pop_front();
+    if (past.empty() || past.front().number != done) return;
+    CharacterPlace& then = past.front().after;
+    // What moves is somewhere else here, as it is shown late. The character has to be in the same place on it.
+    if (const entt::entity ground = below ? scene.findById(resolve(below & ~kLocal)) : entt::entity{entt::null}; ground != entt::null && ground == then.ground) {
+        at.position       = then.groundPosition + then.groundRotation * on;
+        at.ground         = ground;
+        at.groundPosition = then.groundPosition;
+        at.groundRotation = then.groundRotation;
+    }
+    if (glm::distance(at.position, then.position) < 0.01f && glm::distance(at.state.velocity, then.state.velocity) < 0.1f && at.state.crouching == then.state.crouching &&
+        std::abs(glm::dot(at.rotation, then.rotation)) > 0.9999f) return;
+    std::vector<CharacterStep> again;
+    for (size_t i = 1; i < past.size(); ++i) again.push_back(past[i].step);
+    const auto places = runtime_.physics_->correct(scene, e, at, again);
+    then              = at;
+    for (size_t i = 0; i < places.size(); ++i) {
+        CharacterPlace& after = past[i + 1].after;
+        const CharacterPlace was = std::exchange(after, places[i]);
+        // What it stands on was not where it is now.
+        if (was.ground == after.ground) after.groundPosition = was.groundPosition, after.groundRotation = was.groundRotation;
+    }
+    ++corrections_;
+}
+
 void SharedWorld::receive(float deltaSeconds) {
+    if (runtime_.session_.server()) commit();
+    if (runtime_.session_.server() || following()) markOwners();
     if (!following()) return;
     while (!waiting_ && !later_.empty() && following()) {
         const std::string state = std::move(later_.front());

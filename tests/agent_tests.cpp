@@ -10,6 +10,7 @@
 #include "agent/McpServer.h"
 #include "scene/Camera.h"
 #include "runtime/Runtime.h"
+#include "runtime/TestPlayers.h"
 #include "scene/History.h"
 #include "scene/SceneIO.h"
 #include "script/Scripting.h"
@@ -35,6 +36,7 @@ public:
     SceneState                    saved, backup;
     std::string                   path;
     std::unique_ptr<Runtime>      game;
+    std::unique_ptr<TestPlayers>  others;  // go before it
     bool                          paused = false;
 
     FakeHost() { history.reset(theScene); }
@@ -116,13 +118,16 @@ public:
     bool isPlaying() const override { return game != nullptr; }
     bool isPaused() const override { return paused; }
     void play() override {
-        if (!game) { backup = theScene.state(); looked = entt::null; before = theCamera; game = std::make_unique<Runtime>(theScene, theCamera, nullptr, path); }
+        if (!game) { backup = theScene.state(); looked = entt::null; before = theCamera; game = std::make_unique<Runtime>(theScene, theCamera, nullptr, path);
+            others = std::make_unique<TestPlayers>(*game, [this](Scene& s, Camera& c, std::string&) { s.setState(backup, 0); c = before; return true; }, path); }
         paused = false;
     }
     std::string saves;
     std::string savesFolder() const override { return saves; }
     void pause() override { paused = true; }
-    void stop() override { if (game) { theScene.setState(backup, 0); theCamera = before; } game.reset(); }
+    TestPlayers* testPlayers() override { return others.get(); }
+    void badConnection(int delay, float loss) override { network::Session::pretend(delay, loss); }
+    void stop() override { others.reset(); if (game) { theScene.setState(backup, 0); theCamera = before; } game.reset(); }
     Camera         before;
     entt::entity   looked = entt::null;
     entt::entity   viewedCamera() const override { return !game ? looked : game->cameras().active() ? theScene.findById(game->cameras().active()) : entt::entity{entt::null}; }
@@ -130,7 +135,7 @@ public:
     void step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) override {
         play();
         paused = true;
-        game->step(seconds, actions, worldMove);
+        game->step(seconds, actions, worldMove, [this] { return others->update(1.0f / 60.0f), false; });
     }
     Runtime* runtime() override { return game.get(); }
     std::string character;
@@ -1155,6 +1160,54 @@ void testTools() {
     CHECK(call.failed && nth.size() == 2);
     call("get_scene");
     CHECK(!call.failed);
+}
+
+// An agent plays with itself. `scene` is that of players_tests.cpp.
+void testMultiplayerTools(const std::string& scene) {
+    FakeHost    host;
+    AgentTools  tools(host);
+    Caller      call{tools};
+    std::string message;
+    CHECK(host.openSceneFile(scene, message));
+    call("multiplayer", {{"action", "add_player"}});
+    CHECK(call.failed && call.text.find("not running") != std::string::npos);
+    host.play();
+    json r = call("multiplayer", {{"action", "add_player"}, {"name", "Ben"}});
+    CHECK(!call.failed && r["state"] == "hosting" && r["testPlayers"].size() == 1 && r["testPlayers"][0]["name"] == "Ben");
+    call("multiplayer", {{"action", "add_player"}, {"name", "Ben"}});
+    CHECK(call.failed);
+    call("multiplayer", {{"action", "connection"}, {"delay", 30}, {"loss", 1}});
+    call("step_simulation", {{"seconds", 1.5}});
+    r = call("multiplayer", {{"action", "look"}, {"name", "Ben"}});
+    CHECK(r["state"] == "joined" && r["id"] == 2 && r["camera"] == "Eye 2");
+    const auto hero = [](const json& look) {
+        for (const json& e : look["shared"]) if (e["name"] == "Hero 2") return e;
+        return json();
+    };
+    CHECK(hero(r)["mine"] == true && hero(r)["owner"] == 2 && std::abs(hero(r)["position"][2].get<float>()) < 0.01f);
+    r = call("multiplayer", {{"action", "control"}, {"name", "Ben"}, {"actions", {{"Move", {0, 1}}, {"Fire", true}}}});
+    CHECK(r["testPlayers"][0]["holds"]["Move"][1] == 1.0f);
+    call("step_simulation", {{"seconds", 1}});
+    call("multiplayer", {{"action", "control"}, {"name", "Ben"}, {"actions", json::object()}});
+    call("step_simulation", {{"seconds", 0.5}});
+    r = call("multiplayer", {{"action", "look"}, {"name", "Ben"}});
+    CHECK(hero(r)["position"][2].get<float>() < -4.0f && r["log"].dump().find("party 1 True") != std::string::npos);
+    CHECK(host.theScene.world(host.theScene.findById(host.game->game().find("Hero 2").id())).position.z < -4.0f);
+    call("multiplayer", {{"action", "control"}, {"name", "Ben"}, {"click", "Vote"}});
+    CHECK(!call.failed);
+    r = call("step_simulation", {{"seconds", 0.4}});
+    CHECK(r["events"].dump().find("vote yes of 2") != std::string::npos);
+    for (const json& bad : {json{{"action", "control"}, {"name", "Cleo"}}, json{{"action", "control"}, {"name", "Ben"}, {"actions", {{"Fly", true}}}}, json{{"action", "control"}, {"name", "Ben"}, {"click", "Nothing"}}, json{{"action", "dance"}}}) {
+        call("multiplayer", bad);
+        CHECK(call.failed);
+    }
+    call("screenshot", {{"player", "Ben"}});
+    CHECK(host.asked.player == "Ben" && host.asked.apart());
+    call("multiplayer", {{"action", "remove_player"}, {"name", "Ben"}});
+    r = call("step_simulation", {{"seconds", 0.5}});
+    CHECK(r["events"].dump().find("playerLeave") != std::string::npos && !host.game->game().find("Hero 2").exists());
+    call("multiplayer", {{"action", "connection"}});
+    host.stop();
 }
 
 void testMcp() {

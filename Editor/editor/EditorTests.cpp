@@ -158,6 +158,20 @@ bool numberField(json& j, const char* key, float least, float most, const char* 
     return changed;
 }
 
+// From a list with commas. Names stay as they are typed, with an empty one at the end while the next is about to come.
+void setPlayers(json& test, const std::string& names) {
+    json list = json::array();
+    for (size_t at = 0; at <= names.size() && list.size() < TestPlayers::kMost;) {
+        const size_t end  = std::min(names.find(',', at), names.size());
+        std::string  name = names.substr(at, end - at);
+        name.erase(0, name.find_first_not_of(' ') == std::string::npos ? name.size() : name.find_first_not_of(' '));
+        list.push_back(name);
+        at = end + 1;
+    }
+    if (names.empty()) test.erase("players"), test.erase("delay"), test.erase("loss");
+    else test["players"] = std::move(list);
+}
+
 void drawExpectation(json& e) {
     if (!e.is_object()) e = newExpectation(Exists, "");
     const float gap = ui::px(6), half = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
@@ -273,6 +287,15 @@ void Editor::drawStep(nlohmann::ordered_json& s) {
     if (kind == 4) textField(s, "type", "What the player types");
     if (kind == 5) drawExpectation(s["expect"]);
     if (kind > 2) return;
+    if (s.contains("player")) {
+        bool keeps = !s.contains("seconds");
+        if (ImGui::Checkbox("during the next steps, too", &keeps)) {
+            if (keeps) s.erase("seconds"), s.erase("until");
+            else s["seconds"] = 1.0;
+        }
+        ImGui::SetItemTooltip("Goes on until the next step of this player, while others do something");
+        if (keeps) return;
+    }
     bool until = s.contains("until");
     numberField(s, "seconds", 0.02f, gametest::kMaxSeconds, until ? "at most %.2f s" : "%.2f s", (left - gap) * 0.5f);
     ImGui::SameLine(0.0f, gap);
@@ -424,6 +447,23 @@ void Editor::drawTest() {
         for (const std::string& s : project_.scenes()) if (ImGui::Selectable(s.c_str())) test_["scene"] = s;
         ImGui::EndCombo();
     }
+    if (project_.multiplayer.kind != Project::Multiplayer::Kind::Off || test_.contains("players")) {
+        std::string names;
+        if (test_.contains("players") && test_["players"].is_array()) for (const json& p : test_["players"]) if (p.is_string()) names += (names.empty() ? "" : ", ") + p.get<std::string>();
+        ui::propertyLabel("Who joins");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputTextWithHint("##players", "Nobody. Names, such as Ben, Cleo", &names)) setPlayers(test_, names);
+        ImGui::SetItemTooltip("Other players, who are there before the first step");
+        if (test_.contains("players")) {
+            float delay = test_.value("delay", 0.0f), loss = test_.value("loss", 0.0f);
+            ui::propertyLabel("Connection");
+            ImGui::SetNextItemWidth((ImGui::GetContentRegionAvail().x - gap) * 0.5f);
+            if (ImGui::DragFloat("##delay", &delay, 1.0f, 0.0f, 1000.0f, "%.0f ms slower", ImGuiSliderFlags_AlwaysClamp)) test_["delay"] = std::round(delay);
+            ImGui::SameLine(0.0f, gap);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::DragFloat("##loss", &loss, 0.1f, 0.0f, 50.0f, "%.0f %% lost", ImGuiSliderFlags_AlwaysClamp)) test_["loss"] = std::round(loss);
+        }
+    }
     json& steps = test_["steps"];
     if (!steps.is_array()) steps = json::array();
     int remove = -1, up = -1;
@@ -436,12 +476,30 @@ void Editor::drawTest() {
         ImGui::SameLine(ui::px(30));
         int kind = stepKind(steps[i]);
         ImGui::SetNextItemWidth(ui::px(100));
-        if (ImGui::Combo("##kind", &kind, kSteps, IM_ARRAYSIZE(kSteps))) steps[i] = newStep(kind);
+        if (ImGui::Combo("##kind", &kind, kSteps, IM_ARRAYSIZE(kSteps))) {
+            json s = newStep(kind);
+            if (steps[i].contains("player")) s["player"] = steps[i]["player"];
+            steps[i] = std::move(s);
+        }
         ImGui::SetItemTooltip("Hold: actions of the input mapping. Walk: the player, in the world. Wait: nothing.\nClick: a button or toggle. Type: into the text field that is chosen. Expect: has to be so now");
         ImGui::SameLine(0.0f, gap);
         ImGui::BeginGroup();
         const float width = ImGui::GetContentRegionAvail().x - (square + gap) * 2.0f;
-        if (ImGui::BeginChild("##step", ImVec2(width, 0), ImGuiChildFlags_AutoResizeY)) drawStep(steps[i]);
+        if (ImGui::BeginChild("##step", ImVec2(width, 0), ImGuiChildFlags_AutoResizeY)) {
+            if (test_.contains("players") && test_["players"].is_array()) {
+                const std::string who = steps[i].contains("player") && steps[i]["player"].is_string() ? steps[i]["player"].get<std::string>() : "";
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##player", who.empty() ? "The first player, or the server" : who.c_str())) {
+                    if (ImGui::Selectable("The first player, or the server", who.empty())) {
+                        steps[i].erase("player");
+                        if (stepKind(steps[i]) <= 2 && !steps[i].contains("seconds")) steps[i]["seconds"] = 1.0;
+                    }
+                    for (const json& p : test_["players"]) if (p.is_string() && ImGui::Selectable(p.get<std::string>().c_str(), p == who)) steps[i]["player"] = p;
+                    ImGui::EndCombo();
+                }
+            }
+            drawStep(steps[i]);
+        }
         ImGui::EndChild();
         ImGui::EndGroup();
         ImGui::SameLine(0.0f, gap);

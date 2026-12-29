@@ -107,7 +107,13 @@ struct BoneSocket {
 };
 
 // Set by SharedWorld for entities that the server of a multiplayer game decides about: they only go where they are told to. Not saved.
-struct RemoteEntity {};
+struct RemoteEntity {
+    bool mine = false;  // the character of this player, which moves here at once and is only corrected by the server
+};
+// Likewise, for entities that belong to a player, on all computers, and for those beneath them.
+struct PlayersEntity {
+    bool here = false;  // to the one who plays here
+};
 
 // The live scene: an EnTT registry with the components of Components.h, plus the order of the entities in the
 // hierarchy and in files: each entity is directly followed by its children and theirs. Systems use registry() views. Create and destroy entities only through this class.
@@ -138,6 +144,14 @@ public:
     WorldTransform world(entt::entity e) const;
     WorldTransform frame(entt::entity e) const;  // what the transform is relative to: the parent, or a bone of it
     void           setWorld(entt::entity e, const WorldTransform& world);
+    bool           remote(entt::entity e) const {  // goes only where the server says
+        const RemoteEntity* r = find<RemoteEntity>(e);
+        return r && !r->mine;
+    }
+    bool           foreign(entt::entity e) const {  // belongs to another player
+        const PlayersEntity* p = find<PlayersEntity>(e);
+        return p && !p->here;
+    }
     bool           isWithin(entt::entity e, entt::entity ancestor) const;  // also true for the entity itself
     bool           hasChildren(entt::entity e) const { return subtree(e).size() > 1; }
     // The entity, its children, their children and so on. Valid until the next change of the hierarchy.

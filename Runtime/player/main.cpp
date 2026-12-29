@@ -2,6 +2,7 @@
 //     OrynPlayer.exe my.scene
 //     OrynPlayer.exe MyGame.oryn
 // With --server, also in finished games, it is a dedicated server for a multiplayer game, without a window. --port 7777 is optional.
+// With --join 192.168.1.20 --name Ada, it joins such a game at once. --delay 50 and --loss 2 make the connection worse, to try that out.
 #include "assets/Files.h"
 #include "audio/AudioOutput.h"
 #include "core/Display.h"
@@ -81,20 +82,34 @@ private:
 
 struct Arguments {
     std::string file;
-    bool        server = false, local = false;
+    bool        server = false, local = false, temporary = false;
     int         port   = 0;
+    std::string join, name;  // the address of a game, and that of the player
+    int         delay = 0;   // to see how it is with a slow connection: milliseconds for each message
+    float       loss  = 0.0f;  // and percent that get lost
 };
+const char* const kUsage = "Usage: OrynPlayer <file.oryn or file.scene> [--server [--port 7777] [--local]] [--join address [--name player]] [--delay ms] [--loss percent] [--temporary]";
 Arguments readArguments(const std::vector<std::string>& given) {
-    Arguments a;
+    Arguments  a;
+    const auto number = [](const std::string& what, const std::string& text, int most) {
+        const int n = text.size() <= 5 && !text.empty() && text.find_first_not_of("0123456789") == std::string::npos ? std::stoi(text) : -1;
+        if (n < 0 || n > most) throw std::runtime_error(what + " must be from 0 to " + std::to_string(most) + ", not " + text);
+        return n;
+    };
     for (size_t i = 0; i < given.size(); ++i) {
         if (given[i] == "--server") a.server = true;
+        else if (given[i] == "--join" && i + 1 < given.size()) a.join = given[++i];
+        else if (given[i] == "--name" && i + 1 < given.size()) a.name = given[++i];
+        else if (given[i] == "--delay" && i + 1 < given.size()) a.delay = number("The delay", given[++i], 2000);
+        else if (given[i] == "--loss" && i + 1 < given.size()) a.loss = static_cast<float>(number("The loss", given[++i], 90));
+        else if (given[i] == "--temporary") a.temporary = true;  // no saved games, and settings are not written
         else if (given[i] == "--local") a.local = true;  // nobody else can join, and the firewall has nothing to ask
         else if (given[i] == "--port" && i + 1 < given.size()) {
             const std::string& n = given[++i];
             a.port               = n.size() <= 5 && !n.empty() && n.find_first_not_of("0123456789") == std::string::npos ? std::stoi(n) : 0;
             if (a.port < 1 || a.port > 65535) throw std::runtime_error("The port must be from 1 to 65535, not " + n);
         } else if (a.file.empty() && !given[i].starts_with("--")) a.file = given[i];
-        else throw std::runtime_error("Usage: OrynPlayer <file.oryn or file.scene> [--server [--port 7777] [--local]]");
+        else throw std::runtime_error(kUsage);
     }
     return a;
 }
@@ -169,7 +184,8 @@ int main(int argc, char** argv) {
         const bool server         = arguments.server || (finished && std::filesystem::exists(files::toPath(own).parent_path() / Project::kServer, ec));
         quiet                     = server && console;  // nobody may be there to close a dialog
         if ((arguments.port || arguments.local) && !server) throw std::runtime_error("--port and --local are for --server");
-        if (arguments.file.empty() && !finished) throw std::runtime_error("Usage: OrynPlayer <file.oryn or file.scene> [--server [--port 7777] [--local]]");
+        if (server && !arguments.join.empty()) throw std::runtime_error("A server cannot join another one");
+        if (arguments.file.empty() && !finished) throw std::runtime_error(kUsage);
         const std::string argument = finished ? own : arguments.file;
         scripting::install();  // whoever starts a game with this wants its scripts to run
         Project     project;
@@ -188,6 +204,7 @@ int main(int argc, char** argv) {
         Runtime::keepSaves(savedGamesFolder(project, path, finished), project.folder);
         Runtime::keepSettings(project.allSettings(), playerSettingsFile(project, path, finished));
         Runtime::keepMultiplayer(project.multiplayer, project.name);
+        if (arguments.delay || arguments.loss > 0.0f) network::Session::pretend(arguments.delay, arguments.loss);
         if (server) {
             serve(path, arguments.port, arguments.local, console, log);
             return 0;
@@ -214,6 +231,8 @@ int main(int argc, char** argv) {
         Runtime      runtime(scene, camera, &output, path);
         Display      display(window, renderer, project.window.width, project.window.height);
         runtime.freeUnused         = true;
+        runtime.keepsNothing       = arguments.temporary;
+        if (std::string problem; !arguments.join.empty() && !runtime.join(arguments.join, arguments.name, problem)) throw std::runtime_error(problem);
         renderer.settings.gameView = true;
 
         bool     escape = false, clicked = true, free = false;  // free: the user wants the pointer

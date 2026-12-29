@@ -5,56 +5,17 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Multiplayer](#1-multiplayer) | **Next.** For the projects that switch it on |
-| 2 | [Larger worlds and terrain](#2-larger-worlds-and-terrain) | Landscapes, and speed in large scenes |
-| 3 | [More for the picture](#3-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
-| 4 | [Editor](#4-editor) | Working faster, and visual tools |
-| 5 | [Automatic builds and tests](#5-automatic-builds-and-tests) | Comes last |
+| **1** | [Larger worlds and terrain](#1-larger-worlds-and-terrain) | **Next.** Landscapes, and speed in large scenes |
+| 2 | [More for the picture](#2-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
+| 3 | [Editor](#3-editor) | Working faster, and visual tools |
+| 4 | [Automatic builds and tests](#4-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work. Refinements are listed there |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
 
-## 1. Multiplayer
-
-A switch in the project. Without it, a game opens no connection and has none of this running.
-
-### The plan
-
-- **Each project decides** between *peer-to-peer* (players connect directly, and one of them hosts), *dedicated servers* (the game started with `--server`, without a window; nobody plays there)
-  or both. Either way, one computer decides: what counts happens there; the others send what their player wants to do and show what they are told.
-- **Library**: GameNetworkingSockets of Valve (BSD licence), with protobuf. It encrypts, sends both reliably and as fast as possible, and can pretend delay and lost messages. Encryption
-  alone doesn't prove who the server is.
-- **What is shared**: only entities with a *Network* component. Its owner is a player or the server. Ids of entities differ on each computer, so the server gives those that are shared a
-  number of their own. Everything else (menus, cameras, particles, most sounds) stays with each player.
-- **Physics** of shared bodies runs on the server. The others see them a moment (about 0.1 s) late, but smooth, as kinematic bodies that their own player still bumps into.
-- **Own player**: moves at once, with the same steps of 1/60 s as on the server. Inputs are numbered; when the server's answer differs, the character goes back there and repeats what came
-  after. `Character` can do that, because a step depends only on its state, the input and what is around it.
-- **Scripts** of shared entities run on the server; a script can say that it runs everywhere. Each player's input reaches the scripts of the entities they own. Marked functions can be
-  called on the server or on all players. Only numbers, texts, places, entities and lists of these are sent, never code.
-- **Scenes** are changed by the server; everybody loads them from their own copy of the game. Who has another version of the game cannot join.
-- **Saved games**: only the server saves and loads. **Pausing** and slow motion are up to the server, too.
-- **Limits at first**: up to 16 players, and one who joins later gets the state of all shared entities at once. Joining over the internet needs an open port on the router of the server.
-
-### In this order
-
-- [x] **Connections**: the switch in the project, hosting and joining by address, leaving, losing the connection, different versions; events for all of it. In the editor, scripts, C++ and for agents.
-- [x] **Dedicated servers**: `--server`, without a window or graphics card, and *Build server* to give one to others.
-- [x] **Text fields in menus**, so that players can type an address and their name.
-- [x] **Messages between scripts**, reliable or fast, with limits; closing the server to newcomers.
-- [x] **Shared entities**: the *Network* component, creating and removing them, movement, animations, changes of components, and values of scripts. Scripts run on the server or, if they
-      say so, everywhere; the scene is that of the server.
-- [ ] **Refinements of shared entities**: sounds and bursts of particles that a script on the server starts are only heard and seen there, and what is beneath a shared entity only moves along with it.
-- [ ] **Scripts and C++**: who owns what, the input of each player, and calling functions elsewhere.
-- [ ] **Players' own movement** without delay, corrected by the server.
-- [ ] **Trying it out**: several players from the editor at once, with delay and lost messages on purpose. Agents can control them, too.
-- [ ] **Safety**: whatever comes over the network has limits and is checked; tests send damaged and made-up messages.
-- [ ] **Documentation**: a guide, and a part of the tutorial in which the gem hunt is played by two.
-- [ ] **Finding each other** over the internet needs a service that runs somewhere. Which one is a choice of the project.
-- [ ] **Several players at one computer**: all gamepads act as one, and there is one input mapping, one view and no split screen.
-
-## 2. Larger worlds and terrain
+## 1. Larger worlds and terrain
 
 - [ ] **Terrain**: hills from a height map with several materials, and tools to shape and paint them.
 - [ ] **Grass and trees** in large numbers, which move in the wind.
@@ -67,7 +28,7 @@ A switch in the project. Without it, a game opens no connection and has none of 
       The cause has not been measured. The shadow maps were not it: they are only as large as needed now.
 - [ ] **Slow motion when physics cannot keep up**: about 10,000 bodies in one pile take around 15 ms per step.
 
-## 3. More for the picture
+## 2. More for the picture
 
 What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 
@@ -82,10 +43,10 @@ What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 - [ ] **Volumetric light**: beams of the sun and of lamps in fog and dust, and fog that lies low or only in some places. Fog only depends on the distance today.
 - [ ] **Shadows that get softer with distance** from what casts them, by the size of the light. Their edges are equally soft everywhere today.
 - [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
-- [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. The same noise is for terrain (step 2) and for scripts.
+- [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. The same noise is for terrain (step 1) and for scripts.
 - [ ] **A sky without a picture**: sun, blue sky and clouds by the time of day.
 
-## 4. Editor
+## 3. Editor
 
 - [ ] **Selecting several entities**, to move, change and delete them together.
 - [ ] **Copy and paste**, also between scenes, and searching the hierarchy.
@@ -110,7 +71,7 @@ Later:
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
 
-## 5. Automatic builds and tests
+## 4. Automatic builds and tests
 
 The last thing to do, once everything else is in place.
 
@@ -129,6 +90,36 @@ and go during a game.
 - [ ] **Tags** for entities, to find "all enemies". Game code can only look for a name or go through all of them.
 - [ ] **More ways to look around**: spheres and boxes that are swept through the world, and everything within a radius. There are only ray casts.
 - [ ] **Vibration** of gamepads. GLFW cannot do it, so it needs another library or the functions of Windows.
+
+### Multiplayer
+
+Done: connections, dedicated servers, shared objects with their sounds, effects and children, characters of players that move at once and are corrected by the server, keys of each player for
+scripts on the server, functions that run elsewhere, messages, players in windows and test players for agents and game tests, bad connections on purpose, and a guide with a tutorial for two.
+
+- [ ] **Finding each other** over the internet needs a service that runs somewhere. Which one is a choice of the project. Until then, the router of the host has to pass on a port.
+- [ ] **Several players at one computer**: all gamepads act as one, and there is one input mapping, one view and no split screen.
+- [ ] **Vehicles and other bodies of a player** follow the server with the delay of the connection. Only characters move at once.
+- [ ] **Hits where the player saw them**: the server compares with where everybody is now, not with what a player with a slow connection had on the screen.
+- [ ] **Sounds for those who join later**: they don't hear music that a script has started before.
+- [ ] **Particles in pictures of test players**: only the game of the user has them on the graphics card.
+- [ ] **Try it between two homes**: so far only tested on one computer, with delay and loss on purpose.
+
+How it works:
+
+- **Each project decides** between *peer-to-peer* (players connect directly, and one of them hosts), *dedicated servers* (the game started with `--server`, without a window; nobody plays there)
+  or both. Either way, one computer decides: what counts happens there; the others send what their player wants to do and show what they are told.
+- **Library**: GameNetworkingSockets of Valve (BSD licence), with protobuf. It encrypts, sends both reliably and as fast as possible, and can pretend delay and lost messages. Encryption
+  alone doesn't prove who the server is.
+- **What is shared**: only entities with a *Network* component. Its owner is a player or the server. Ids of entities differ on each computer, so the server gives those that are shared a
+  number of their own. Everything else (menus, cameras, particles, most sounds) stays with each player.
+- **Physics** of shared bodies runs on the server. The others see them a moment (about 0.1 s) late, but smooth, as kinematic bodies that their own player still bumps into.
+- **Own player**: moves at once, with the same steps of 1/60 s as on the server. Inputs are numbered; when the server's answer differs, the character goes back there and repeats what came
+  after. `Character` can do that, because a step depends only on its state, the input and what is around it.
+- **Scripts** of shared entities run on the server; a script can say that it runs everywhere. Each player's input reaches the scripts of the entities they own. Marked functions can be
+  called on the server or on all players. Only numbers, texts, places, entities and lists of these are sent, never code.
+- **Scenes** are changed by the server; everybody loads them from their own copy of the game. Who has another version of the game cannot join.
+- **Saved games**: only the server saves and loads. **Pausing** and slow motion are up to the server, too.
+- **Limits at first**: up to 16 players, and one who joins later gets the state of all shared entities at once. Joining over the internet needs an open port on the router of the server.
 
 ### Animation
 

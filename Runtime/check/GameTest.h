@@ -21,6 +21,10 @@ struct Project;
 // A step: "hold" actions of the input mapping, or "move" [x, z] in the world for the player, for so many "seconds"; "click" a button or toggle;
 // "type" a text; "until" something is as expected, for at most so many "seconds"; "expect" that it is so now. See problemOf() in the .cpp for
 // what can be expected. A script that stops with an error fails the test, unless "allowErrors" is true.
+//
+// With "players": ["Ben", "Cleo"], the game is hosted, or is a server if the project has only those, and they join before the first step. "player":
+// "Ben" in a step makes it one of Ben, who sees another copy of the game; without "seconds", Ben holds the actions until the next step of theirs.
+// "delay" in milliseconds for each message and "loss" in percent make the connection worse. Such tests take as long as they play.
 namespace gametest {
 
 using json = nlohmann::ordered_json;

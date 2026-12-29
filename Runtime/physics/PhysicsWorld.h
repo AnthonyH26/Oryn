@@ -1,5 +1,6 @@
 #pragma once
 
+#include "physics/PlayerMotion.h"
 #include "scene/Components.h"
 
 #include <entt/entity/entity.hpp>
@@ -15,12 +16,6 @@
 
 class Scene;
 namespace JPH { class Shape; }
-
-struct PlayerInput {
-    glm::vec3 move{0.0f};    // desired horizontal direction, length <= 1
-    bool      jump = false;  // pressed this frame
-    bool      sprint = false, crouch = false, walk = false;  // held
-};
 
 // What a character with a Navigator does, instead of what the player wants.
 struct CharacterMove {
@@ -60,7 +55,12 @@ public:
     nlohmann::ordered_json save(const Scene& scene) const;
 
     // Advances in fixed steps and writes interpolated transforms back to the scene.
-    void update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves = {});
+    void update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves = {}, const CharacterDrivers* drivers = nullptr);
+    // Of the character that the entity is, if it is one.
+    std::optional<CharacterPlace> character(const Scene& scene, entt::entity e) const;
+    // It was somewhere else some steps ago: does these again from there, and returns where each one led. What is shown glides there,
+    // unless that is too far. Everything else stays where it is.
+    std::vector<CharacterPlace> correct(const Scene& scene, entt::entity e, const CharacterPlace& at, std::span<const CharacterStep> again);
     // What happened in the last update, in an order that does not depend on threads.
     const std::vector<Contact>& contacts() const;
 

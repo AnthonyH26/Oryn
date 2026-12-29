@@ -190,6 +190,15 @@ void Editor::drawNetworkObject(entt::entity e) {
         checkbox("##netAnimation", &n.animation);
         ImGui::SetItemTooltip("Everybody sees the same states and parameters");
     }
+    ui::propertyLabel("Stays");
+    checkbox("##netStays", &n.stays);
+    ImGui::SetItemTooltip("When the player leaves to whom a script has given it. Otherwise it is removed then");
+    if (!playing()) return;
+    ui::propertyLabel("Belongs to");
+    std::string owner = n.owner ? "player " + std::to_string(n.owner) : "the server";
+    for (const network::Player& p : runtime_->session().players()) if (p.id == n.owner) owner = p.name;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", owner.c_str());
 }
 
 // ---- Particles ----
@@ -723,7 +732,7 @@ void Editor::chooseLayer(std::string& layer) {
 void Editor::drawMultiplayer() {
     if (!showMultiplayer_ || !project_) return;
     ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(80), viewportPos_.y + ui::px(110)), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(ui::px(420), ui::px(320)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(420), ui::px(350)), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Multiplayer", &showMultiplayer_, ImGuiWindowFlags_NoDocking)) return ImGui::End();
     using State = network::Session::State;
     ImGui::PushTextWrapPos(0.0f);
@@ -769,6 +778,32 @@ void Editor::drawMultiplayer() {
         if (s.players().empty() && state == State::Hosting) ImGui::TextDisabled("Nobody is here yet.");
         if (ImGui::Button("Leave", ImVec2(-FLT_MIN, 0))) runtime_->leave();
     }
+    if (runtime_ && (state == State::Off || state == State::Hosting)) {
+        ImGui::SeparatorText("Try it out");
+        if (ImGui::Button("Add a player in a window", ImVec2(-FLT_MIN, 0)) && !addPlayerWindow(problem)) notify("There is no other player: " + problem, true);
+        ImGui::SetItemTooltip("Opens the game once more, which joins this one. Click into a window to play as its player.\nThe windows close when you stop the game");
+        std::string gone;
+        for (const auto& p : testPlayers_->all()) {
+            ImGui::PushID(p.get());
+            ImGui::BulletText("%s", p->name.c_str());
+            ImGui::SetItemTooltip("Controlled by an agent, in this program");
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x - ui::px(20));
+            if (ui::iconButton("##removePlayer", ui::Icon::Trash, "Leaves the game", ImVec2(ImGui::GetFrameHeight(), 0), false, ui::color::kTextDim)) gone = p->name;
+            ImGui::PopID();
+        }
+        if (!gone.empty()) testPlayers_->remove(gone);
+    }
+    // Whoever tries out a bad connection wants to change it in the middle of the game.
+    int   delay = netDelay_;
+    float loss  = netLoss_;
+    ui::propertyLabel("Slower by");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    bool worse = ImGui::SliderInt("##delay", &delay, 0, 500, delay ? "%d ms each way" : "nothing", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Messages take longer on purpose, as over the internet: there and back, 60 to 100 ms are usual.\nWindows of other players take it over when they open");
+    ui::propertyLabel("Lost");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    worse |= ImGui::SliderFloat("##loss", &loss, 0.0f, 30.0f, "%.0f %% of messages", ImGuiSliderFlags_AlwaysClamp);
+    if (worse) badConnection(delay, loss);
     if (runtime_ && state == State::Off) {  // why it ended
         const auto& events = runtime_->events();
         const auto  last   = std::find_if(events.rbegin(), events.rend(), [](const oryn::Event& e) { return e.type == oryn::Event::Type::Disconnected || e.type == oryn::Event::Type::Connected; });

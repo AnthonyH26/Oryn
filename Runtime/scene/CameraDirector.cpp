@@ -30,11 +30,12 @@ void lookFrom(const WorldTransform& t, float& yaw, float& pitch) {
 }
 
 entt::entity firstPlayer(const Scene& scene) {
-    // The lowest id is the oldest one.
+    // The one that belongs to whoever plays here, or else the oldest one, which has the lowest id.
     entt::entity first = entt::null;
     for (const entt::entity e : scene.registry().view<const PlayerController>()) {
-        if (scene.has<Navigator>(e)) continue;  // moves by itself
-        if (first == entt::null || scene.id(e) < scene.id(first)) first = e;
+        if (scene.has<Navigator>(e) || scene.foreign(e)) continue;  // moves by itself, or with another player
+        const bool own = scene.has<PlayersEntity>(e), before = first != entt::null && scene.has<PlayersEntity>(first);
+        if (first == entt::null || (own != before ? own : scene.id(e) < scene.id(first))) first = e;
     }
     return first;
 }
@@ -158,7 +159,7 @@ EntityId CameraDirector::scheduled(const Scene& scene) const {
     const GameCamera* best       = nullptr;
     EntityId          bestId     = 0;
     std::vector<entt::entity> cameras;  // in the order they were made
-    for (const entt::entity e : scene.registry().view<const GameCamera>()) cameras.push_back(e);
+    for (const entt::entity e : scene.registry().view<const GameCamera>()) if (!scene.foreign(e)) cameras.push_back(e);
     std::sort(cameras.begin(), cameras.end(), [&](entt::entity a, entt::entity b) { return scene.id(a) < scene.id(b); });
     for (const entt::entity e : cameras) {
         const GameCamera* c = scene.find<GameCamera>(e);

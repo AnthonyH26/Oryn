@@ -97,6 +97,11 @@ bool Input::released(const std::string& action) const {
     return s && !s->held && s->before;
 }
 
+void Input::set(const std::string& action, const glm::vec2& value, const glm::vec2& motion, bool held) {
+    State& s = states_[action];
+    s        = {value, motion, held, s.held};
+}
+
 void Input::update(const InputMap& map, const RawInput& raw, const std::map<std::string, glm::vec2>& overrides) {
     std::map<std::string, State> now;
     for (const InputAction& a : map.actions) {

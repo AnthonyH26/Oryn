@@ -1,12 +1,14 @@
 // The EngineHost side of the editor: what plugins and AI agents can do. See EngineHost.h.
 #include "editor/Editor.h"
 
+#include "CommandLine.h"
 #include "core/Window.h"
 #include "plugins/PluginManager.h"
 #include "editor/Explain.h"
 #include "render/Renderer.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <unordered_map>
 
 void        Editor::enableMcp(int port) { plugins_->enableMcp(port); }
@@ -16,8 +18,8 @@ std::string Editor::mcpAddress() const { return plugins_->mcpAddress(); }
 bool Editor::connected() const { return runtime_ && runtime_->session().state() != network::Session::State::Off; }
 
 void Editor::updateInBackground(float deltaSeconds) {
-    if (connected() && !paused_) runtime_->update(deltaSeconds, {});
-    else if (connected()) runtime_->updateNetwork();
+    if (connected() && !paused_) runtime_->update(deltaSeconds, {}), testPlayers_->update(deltaSeconds);
+    else if (connected()) runtime_->updateNetwork(), testPlayers_->updateNetwork();
     updateAssets();
     updateBuild();
     updateTests();
@@ -134,7 +136,31 @@ void Editor::step(float seconds, const std::map<std::string, glm::vec2>& actions
     startPlaying();
     paused_ = true;
     runtime_->audio().setRunning(false);
-    runtime_->step(seconds, actions, worldMove);
+    runtime_->step(seconds, actions, worldMove, [this] { return testPlayers_->update(1.0f / 60.0f), false; });
+}
+
+void Editor::badConnection(int delay, float loss) {
+    network::Session::pretend(netDelay_ = delay, netLoss_ = loss);
+}
+
+bool Editor::addPlayerWindow(std::string& message) {
+    if (!runtime_) return message = "the game is not running", false;
+    if (scenePath_.empty()) return message = "save the scene first: the other player opens it from its file", false;
+    if (!untrustedFolders().empty()) return message = "the other player would run scripts that you have not allowed", false;
+    const std::string program = commandLine::playerFolder() + "/OrynPlayer.exe";
+    std::error_code   ec;
+    if (!std::filesystem::exists(files::toPath(program), ec)) return message = "OrynPlayer.exe is missing beside the editor", false;
+    if (!TestPlayers::host(*runtime_, playerName_.empty() ? "Player 1" : playerName_, message)) return false;
+    std::vector<std::string> arguments = {scenePath_, "--join", "127.0.0.1:" + std::to_string(runtime_->session().port()), "--name", "Player " + std::to_string(playerWindows_.size() + 2), "--temporary"};
+    if (netDelay_) arguments.insert(arguments.end(), {"--delay", std::to_string(netDelay_)});
+    if (netLoss_ >= 1.0f) arguments.insert(arguments.end(), {"--loss", std::to_string(static_cast<int>(netLoss_))});
+    try {
+        playerWindows_.push_back(std::make_unique<Process>(program, arguments));
+    } catch (const std::exception& e) {
+        return message = e.what(), false;
+    }
+    if (isDirty()) notify("The other player has the scene as it was last saved");
+    return true;
 }
 
 entt::entity Editor::viewedCamera() const {
@@ -153,6 +179,12 @@ void Editor::viewCamera(entt::entity camera, float blendSeconds) {
 void Editor::capture(const PictureRequest& picture, CaptureCallback done) {
     const bool minimized = window_.isMinimized();
     if (picture.fullWindow && minimized) return done({}, "the editor window is minimized; ask the user to restore it, or leave out full_window");
+    if (!picture.player.empty()) {
+        TestPlayers::Player* const p = testPlayers_ ? testPlayers_->find(picture.player) : nullptr;
+        if (!p) return done({}, "there is no test player " + picture.player);
+        Particles none;  // the graphics card only has those of the user's game
+        return explain::draw(renderer_, p->scene, p->game.get(), none, ground_, picture, p->camera, std::move(done));
+    }
     if (minimized || picture.apart()) return explain::draw(renderer_, scene_, runtime_.get(), particles(), ground_, picture, camera_, std::move(done));
     collisionOnce_ |= picture.collisionShapes;
     const bool fullWindow = picture.fullWindow;

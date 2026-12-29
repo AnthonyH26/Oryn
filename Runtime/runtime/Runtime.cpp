@@ -15,6 +15,7 @@
 #include <cmath>
 #include <filesystem>
 #include <set>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 
@@ -185,6 +186,8 @@ void Runtime::keepSettings(std::vector<GameSetting> settings, const std::string&
 GameSettings Runtime::savedSettings() { return GameSettings(settingsPlace().all, settingsPlace().file); }
 
 void Runtime::keepMultiplayer(const Project::Multiplayer& multiplayer, const std::string& game) { together().settings = multiplayer, together().game = game; }
+const Project::Multiplayer& Runtime::multiplayer() { return together().settings; }
+std::string Runtime::savesFolder() const { return keepsNothing ? "" : saves().folder; }
 void Runtime::startServer(int port, bool local) {
     together().server = port;
     together().local  = local;
@@ -226,7 +229,7 @@ void Runtime::updateNetwork() {
         using T = oryn::Event::Type;
         oryn::Event e;
         if (h.kind == K::State) {
-            shared_->received(std::move(h.text));
+            if (shared_) shared_->received(h.player, std::move(h.text));
             continue;
         }
         if (h.kind == K::Message) {
@@ -245,6 +248,7 @@ void Runtime::updateNetwork() {
         if (shared_ && h.kind == K::Connected) shared_->connected();
         if (shared_ && h.kind == K::Disconnected) shared_->disconnected();
         if (shared_ && h.kind == K::PlayerJoined) shared_->joined(h.player);
+        if (shared_ && h.kind == K::PlayerLeft) shared_->left(h.player);
         emit(std::move(e));
     }
     if (shared_) shared_->welcome();
@@ -389,7 +393,7 @@ bool Runtime::saveGame(const std::string& name, std::string& problem) {
                         {"nextEntity", scene_.nextId()}, {"physics", physics_->save(scene_)}, {"navigators", navigators_->save()}, {"audio", audio_->save(scene_, base)},
                         {"particles", particles_.save()}, {"animations", animation::save(scene_)}, {"cameras", director_.save(camera_)}, {"scripts", scripts_ ? scripts_->save(problems) : json()}};
         const double now = static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) / 1000.0;
-        SavedGames(saves().folder).write({name, game_.scene(), now, static_cast<float>(time_)}, file);
+        SavedGames(savesFolder()).write({name, game_.scene(), now, static_cast<float>(time_)}, file);
         problem.clear();
         for (const std::string& p : problems) problem += (problem.empty() ? "" : "\n") + p;
         return true;
@@ -407,7 +411,7 @@ bool Runtime::loadGame(const std::string& name, std::string& problem) {
     std::string sceneFile;
     try {
         oryn::SavedGame about;
-        file             = SavedGames(saves().folder).read(name, about);
+        file             = SavedGames(savesFolder()).read(name, about);
         const json& game = file.at("game");
         const std::filesystem::path base = root();
         if (const std::string scene = game.at("scene"); !scene.empty()) sceneFile = files::normalized(files::toUtf8(base / files::toPath(scene)));
@@ -484,7 +488,7 @@ void Runtime::useScripts(std::function<std::unique_ptr<ScriptRunner>(Runtime&)> 
 Runtime::~Runtime() {
     camera_.arm = Camera{}.arm;
     std::string problem;
-    settings_.save(problem);
+    if (!keepsNothing) settings_.save(problem);
 }
 
 void Runtime::updateView(float deltaSeconds) {
@@ -507,7 +511,7 @@ void Runtime::update(float deltaSeconds, const RawInput& input, const std::optio
     else input_.update(scene_.environment.input, raw);
     advance(deltaSeconds, {});
     // Not while a slider is being moved.
-    if (settings_.unsaved() && (settingsAge_ += deltaSeconds) > 0.5f) {
+    if (!keepsNothing && settings_.unsaved() && (settingsAge_ += deltaSeconds) > 0.5f) {
         std::string problem;
         if (!settings_.save(problem)) game_.log(problem);
     }
@@ -550,14 +554,22 @@ void Runtime::report(const std::vector<GameUi::Action>& actions) {
     }
 }
 
+void Runtime::play(float deltaSeconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
+    input_.update(scene_.environment.input, {}, actions);
+    advance(deltaSeconds, worldMove);
+}
+
 void Runtime::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove, const std::function<bool()>& done) {
     constexpr float kStep = 1.0f / 60.0f;
     const int       steps = std::max(1, static_cast<int>(seconds / kStep + 0.5f));
     audio_->setSimulated(simulated_ = true);
+    auto next = std::chrono::steady_clock::now();
     for (int i = 0; i < steps; ++i) {
-        input_.update(scene_.environment.input, {}, actions);
-        advance(kStep, worldMove);
+        play(kStep, actions, worldMove);
         if (done && done()) break;
+        if (session_.state() == network::Session::State::Off) continue;
+        next = std::max(next + std::chrono::microseconds(16667), std::chrono::steady_clock::now() - std::chrono::milliseconds(50));
+        std::this_thread::sleep_until(next);
     }
     audio_->setSimulated(simulated_ = false);
     input_.update(scene_.environment.input, {});  // let go
@@ -569,6 +581,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     time_ += deltaSeconds;
     updateNetwork();
     if (shared_) shared_->receive(realSeconds);
+    input_.lookAlong(camera_.rotation ? *camera_.rotation * glm::vec3(0.0f, 0.0f, -1.0f) : glm::normalize(camera_.target - camera_.position()));
 
     // Cameras that the user turns, and the view that circles the player without a camera.
     if (mouseLook() || director_.active() == 0) {
@@ -599,7 +612,9 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     player.walk   = input_.held("Walk");
     if (deltaSeconds > 0.0f) {
         navigate(deltaSeconds);
-        physics_->update(scene_, deltaSeconds, player, moves_);
+        if (shared_) shared_->drive(player, input_);
+        physics_->update(scene_, deltaSeconds, player, moves_, shared_ ? shared_->drivers() : nullptr);
+        if (shared_) shared_->driven();
         reportPhysics();
     }
     animate(deltaSeconds);
@@ -679,7 +694,10 @@ void Runtime::updateAudio(float deltaSeconds) {
 void Runtime::animate(float deltaSeconds) {
     animation::Context context;
     context.velocity = [this](entt::entity e) { return physics_->velocity(scene_, e); };
-    context.input    = [this](const std::string& action) { return input_.value(action); };
+    context.input    = [this](entt::entity e, const std::string& action) {
+        const Input* other = shared_ ? shared_->input(e) : nullptr;
+        return (other ? *other : input_).value(action);
+    };
     context.ground   = [this](const glm::vec3& from, float distance, entt::entity ignored) -> std::optional<float> {
         const auto hit = physics_->raycast(scene_, from, {0.0f, -1.0f, 0.0f}, distance, ignored);
         return hit ? std::optional<float>(hit->point.y) : std::nullopt;
@@ -740,13 +758,7 @@ void Runtime::deliver() {
         now.swap(pending_);
         for (const oryn::Event& e : now) {
             using T = oryn::Event::Type;
-            if (e.type == T::CollisionBegin && e.speed > 0.4f) {  // not what only trembles; harder hits are louder
-                const float volume = std::clamp(e.speed / 6.0f, 0.1f, 1.0f);
-                audio_->happened(scene_, e.entity, AudioSource::Start::Collision, "", volume);
-                audio_->happened(scene_, e.other, AudioSource::Start::Collision, "", volume);
-            }
-            if (e.type == T::TriggerEnter) audio_->happened(scene_, e.entity, AudioSource::Start::Enter, "", 1.0f);
-            if (e.type == T::Animation) audio_->happened(scene_, e.entity, AudioSource::Start::Animation, e.text, 1.0f);
+            soundsOf(e);
             if (scripts_) scripts_->event(e);
             for (size_t i = 0; i < listeners_.size(); ++i) {
                 const Listener& l = listeners_[i];
@@ -760,6 +772,32 @@ void Runtime::deliver() {
         while (events_.size() > kMaxEvents) events_.pop_front();
     }
     removeListeners();
+}
+
+void Runtime::soundsOf(const oryn::Event& e) {
+    using T = oryn::Event::Type;
+    if (e.type == T::Animation) return audio_->happened(scene_, e.entity, AudioSource::Start::Animation, e.text, 1.0f);  // plays everywhere by itself
+    const bool hit = e.type == T::CollisionBegin && e.speed > 0.4f;  // not what only trembles; harder hits are louder
+    if (!hit && e.type != T::TriggerEnter) return;
+    const float volume = hit ? std::clamp(e.speed / 6.0f, 0.1f, 1.0f) : 1.0f;
+    const auto  at     = [&](EntityId id) { return id ? scene_.findById(id) : entt::entity{entt::null}; };
+    const entt::entity a = at(e.entity), b = at(e.other);
+    // Elsewhere, bodies only move as they are told, so they don't notice that they touch each other. Whoever moves by themselves there does.
+    uint32_t   except = 0;
+    const bool told   = shared_ && session_.server();
+    if (told) for (const entt::entity x : {a, b}) if (x != entt::null && scene_.foreign(x) && physics_->character(scene_, x)) except = shared_->owner(x);
+    const auto play = [&](entt::entity x) {
+        if (x == entt::null || (shared_ && shared_->following() && scene_.remote(x) && (a == entt::null || scene_.remote(a)) && (b == entt::null || scene_.remote(b)))) return;
+        const auto start = hit ? AudioSource::Start::Collision : AudioSource::Start::Enter;
+        audio_->happened(scene_, scene_.id(x), start, "", volume);
+        if (!told) return;
+        for (const entt::entity y : scene_.subtree(x)) {
+            const AudioSource* s = y == x || scene_.parent(y) == x ? scene_.find<AudioSource>(y) : nullptr;
+            if (s && s->start == start) shared_->sounds(scene_.id(y), volume, except);
+        }
+    };
+    play(a);
+    if (hit) play(b);
 }
 
 void Runtime::removeListeners() {
@@ -1032,9 +1070,24 @@ void Entity::stop() {
     runtime_->navigators_->stop(id_);
     if (Navigator* n = scene.find<Navigator>(e)) n->target = 0;
 }
-void Entity::burst(int count) {
+void Entity::burst(int count, bool everybody) {
     ORYN_ENTITY();
     runtime_->particles_.burst(scene, e, count);
+    if (everybody && runtime_->shared_) runtime_->shared_->burst(id_, count);
+}
+uint32_t Entity::owner() const {
+    ORYN_ENTITY(0);
+    return runtime_->shared_ ? runtime_->shared_->owner(e) : 0;
+}
+bool Entity::mine() const {
+    ORYN_ENTITY(false);
+    return !runtime_->shared_ || runtime_->shared_->mine(e);
+}
+const Input& Entity::input() const {
+    static const Input none;
+    ORYN_ENTITY(none);
+    const Input* other = runtime_->shared_ ? runtime_->shared_->input(e) : nullptr;
+    return other ? *other : runtime_->input_;
 }
 
 bool Entity::navigating() const { return runtime_ && runtime_->navigators_->goal(id_); }
@@ -1062,12 +1115,14 @@ bool Entity::crouching() const {
     ORYN_ENTITY(false);
     return runtime_->physics_->crouching(scene, e);
 }
-bool Entity::playSound() {
+bool Entity::playSound(bool everybody) {
     ORYN_ENTITY(false);
+    if (everybody && runtime_->shared_) runtime_->shared_->sounds(id_, 1.0f);
     return runtime_->audio_->play(scene, e);
 }
-void Entity::stopSound(float fadeSeconds) {
+void Entity::stopSound(float fadeSeconds, bool everybody) {
     if (runtime_) runtime_->audio_->stop(id_, fadeSeconds);
+    if (everybody && runtime_ && runtime_->shared_) runtime_->shared_->silent(id_, fadeSeconds);
 }
 bool Entity::soundPlaying() const { return runtime_ && runtime_->audio_->playing(id_); }
 glm::vec3 Entity::bonePosition(const std::string& bone) const {
@@ -1192,9 +1247,13 @@ SoundId Game::playSound(const std::string& file, const SoundOptions& options) {
     s.range          = options.range;
     const SoundId id = runtime_.audio_->play(s, options.position);
     if (!id) log("Sound " + file + " cannot be played");
+    if (options.everybody && runtime_.shared_) runtime_.shared_->sound(id, s, options.position);
     return id;
 }
-void Game::stopSound(SoundId sound, float fadeSeconds) { runtime_.audio_->stopSound(sound, fadeSeconds); }
+void Game::stopSound(SoundId sound, float fadeSeconds) {
+    runtime_.audio_->stopSound(sound, fadeSeconds);
+    if (runtime_.shared_) runtime_.shared_->soundStops(sound, fadeSeconds);
+}
 bool Game::setVolume(const std::string& group, float volume, float fadeSeconds) { return runtime_.audio_->setVolume(runtime_.scene_, group, volume, fadeSeconds); }
 float Game::volume(const std::string& group) const {
     const AudioSettings& audio = runtime_.scene_.environment.audio;
@@ -1237,20 +1296,20 @@ std::string Game::scene() const { return files::toUtf8(files::toPath(runtime_.sc
 void        Game::quit() { runtime_.quit_ = true; }
 
 bool Game::saveGame(const std::string& name) {
-    if (saves().folder.empty() || !SavedGames::nameProblem(name).empty()) return false;
+    if (runtime_.savesFolder().empty() || !SavedGames::nameProblem(name).empty()) return false;
     if (runtime_.shared_ && runtime_.shared_->following()) runtime_.serversTurn("save the game");
     else runtime_.nextSave_ = name;
     return true;
 }
 bool Game::loadGame(const std::string& name) {
     // One that is saved in this frame exists soon.
-    if (!SavedGames(saves().folder).exists(name) && (name.empty() || runtime_.nextSave_ != name)) return false;
+    if (!SavedGames(runtime_.savesFolder()).exists(name) && (name.empty() || runtime_.nextSave_ != name)) return false;
     if (runtime_.shared_ && runtime_.shared_->following()) runtime_.serversTurn("load a game");
     else runtime_.nextGame_ = name;
     return true;
 }
-std::vector<SavedGame> Game::savedGames() const { return SavedGames(saves().folder).list(); }
-bool                   Game::deleteSavedGame(const std::string& name) { return SavedGames(saves().folder).remove(name); }
+std::vector<SavedGame> Game::savedGames() const { return SavedGames(runtime_.savesFolder()).list(); }
+bool                   Game::deleteSavedGame(const std::string& name) { return SavedGames(runtime_.savesFolder()).remove(name); }
 bool                   Game::restored() const { return runtime_.restored_; }
 void                   Game::setValue(const std::string& name, const ScriptValue& value) { runtime_.values_[name] = value; }
 std::optional<ScriptValue> Game::value(const std::string& name) const {

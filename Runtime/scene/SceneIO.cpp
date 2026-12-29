@@ -659,10 +659,17 @@ void read(const json& j, Scripts& c, Context& ctx) {
     }
 }
 
-json toJson(const NetworkObject& c, const std::filesystem::path&) { return {{"movement", c.movement}, {"animation", c.animation}}; }
+json toJson(const NetworkObject& c, const std::filesystem::path&) {
+    json j = {{"movement", c.movement}, {"animation", c.animation}};
+    if (c.owner) j["owner"] = c.owner;
+    if (c.stays) j["stays"] = true;
+    return j;
+}
 void read(const json& j, NetworkObject& c, Context&) {
     read(j, "movement", c.movement);
     read(j, "animation", c.animation);
+    read(j, "stays", c.stays);
+    if (const auto it = j.find("owner"); it != j.end()) c.owner = it->is_null() ? 0 : it->get<uint32_t>();
 }
 
 json toJson(const BoneAttachment& c, const std::filesystem::path&) { return {{"bone", c.bone}}; }

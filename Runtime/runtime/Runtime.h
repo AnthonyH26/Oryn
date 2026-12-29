@@ -45,6 +45,8 @@ public:
     virtual void remoteChanged(EntityId entity)             = 0;
     virtual json shared(EntityId entity)                    = 0;
     virtual void share(EntityId entity, const json& values) = 0;
+    // A player, or the server (0), wants a function of the entity's scripts to be called. It may be anything that somebody has made up.
+    virtual void called(EntityId entity, size_t script, const std::string& function, const json& arguments, uint32_t from) = 0;
     // self.name of the entity's scripts, or game.data[name] for entity 0; null if there is none. For tests and the like.
     virtual json value(EntityId entity, const std::string& name) = 0;
     virtual void reload()                     = 0;  // after files have changed; running scripts keep their values
@@ -72,7 +74,10 @@ public:
     // The pointer is in pixels from the upper left corner of the game's picture; none while it is hidden or somewhere else.
     void update(float deltaSeconds, const RawInput& input, const std::optional<glm::vec2>& pointer = {});
     void setScreen(const glm::vec2& pixels) { screen_ = glm::max(pixels, glm::vec2(1.0f)); }  // the size of the game's picture
+    // One frame in which these actions are held, without a user. `worldMove` is x and z in the world instead of the action Move.
+    void play(float deltaSeconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove);
     // Advances by an exact time in steps of 1/60 s, as if these actions were held all the time. `done` is asked after each one whether that is enough.
+    // With a connection, this takes as long as it says, because messages do, too.
     void step(float seconds, const std::map<std::string, glm::vec2>& actions = {}, const std::optional<glm::vec2>& worldMove = {}, const std::function<bool()>& done = {});
 
     // How scripts are run from now on, in every game. Without this, they are ignored.
@@ -95,6 +100,7 @@ public:
 
     // Whether and how games are played together from now on. `game` is the name of the project.
     static void             keepMultiplayer(const Project::Multiplayer& multiplayer, const std::string& game);
+    static const Project::Multiplayer& multiplayer();
     // The next game starts as a server on which nobody plays; its constructor throws if that is impossible. Port 0 = that of the project.
     void                    type(const std::string& text);  // what the user has typed; see GameUi::type()
     static void             startServer(int port = 0, bool local = false);
@@ -102,8 +108,11 @@ public:
     bool                    host(const std::string& player, bool dedicated, int port, bool local, std::string& problem);
     bool                    join(const std::string& address, const std::string& player, std::string& problem);
     void                    leave();
+    void                    removePlayer(uint32_t player) { if (player != session_.me()) session_.remove(player); }  // on the server
     const network::Session& session() const { return session_; }
     void                    updateNetwork();  // part of update(); for a game that is paused
+    SharedWorld*            sharedWorld() { return shared_.get(); }  // null if the project has no multiplayer
+    void                    serversTurn(const std::string& what);  // tells that a player has tried what only the server can do
 
     // For the ScriptRunner, whose timers go on in a saved game.
     struct TimerState {
@@ -124,6 +133,7 @@ public:
     int                sceneChanges() const { return sceneChanges_; }  // how often the game has loaded another one
     // Whether to free the models, textures and sounds that a new scene does not use. Not if the old one is to come back.
     bool               freeUnused = false;
+    bool               keepsNothing = false;  // for players that are only there to try something out: no saved games, and settings are not written
     bool               quitRequested() const { return quit_; }  // game code wants to end the program
     oryn::Game&           game() { return game_; }
     GameAudio&            audio() { return *audio_; }
@@ -189,7 +199,8 @@ private:
     void changeGame();  // saves or loads one, if game code asked for it
     void tell(const std::vector<std::string>& problems);
     std::filesystem::path root() const;
-    void serversTurn(const std::string& what);  // tells that a player has tried what only the server can do
+    std::string           savesFolder() const;  // "" = none
+    void soundsOf(const oryn::Event& e);  // that start by themselves when this happens
 
     Scene&                             scene_;
     Camera&                            camera_;

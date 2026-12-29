@@ -86,7 +86,8 @@ public:
     bool navigating() const;  // whether it is on its way
 
     // So many particles at once from its ParticleEmitter, even if that is not active. They live on if the entity is destroyed.
-    void burst(int count);
+    // `everybody`: on the server of a multiplayer game, the others see it as well. The same for sounds.
+    void burst(int count, bool everybody = false);
 
     // Of a model with an Animator. A state, or a clip that belongs to no state; false if there is neither.
     bool        play(const std::string& state, float fadeSeconds = 0.2f, int layer = 0);
@@ -96,9 +97,16 @@ public:
     glm::vec3   bonePosition(const std::string& bone) const;  // in the world; that of the entity if there is no such bone
 
     // Of its AudioSource: from the beginning, instead of what it is playing.
-    bool playSound();
-    void stopSound(float fadeSeconds = 0.05f);
+    bool playSound(bool everybody = false);
+    void stopSound(float fadeSeconds = 0.05f, bool everybody = false);
     bool soundPlaying() const;
+
+    // In multiplayer games: the number of the player that it or what is above it belongs to, 0 = the server; see NetworkObject. Whether that is
+    // the one at this computer, as it is without a connection. And what its owner does with keys, mouse and gamepad: on the server that of
+    // every player, elsewhere only that of the own one.
+    uint32_t     owner() const;
+    bool         mine() const;
+    const Input& input() const;
 
     void destroy();  // with everything beneath it
 
@@ -142,6 +150,7 @@ struct SoundOptions {
     std::string              group = "Effects";
     std::optional<glm::vec3> position;  // in the world; without one, it is heard everywhere
     float                    fullDistance = 2.0f, range = 30.0f;  // see AudioSource
+    bool                     everybody = false;  // on the server of a multiplayer game: the others hear it, too
 };
 
 struct SavedGame {

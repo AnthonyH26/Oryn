@@ -1,6 +1,7 @@
 #include "script/ScriptHost.h"
 
 #include "assets/Files.h"
+#include "runtime/SharedWorld.h"
 #include "scene/Scene.h"
 #include "script/Scripting.h"
 
@@ -21,9 +22,9 @@ namespace {
 uint32_t nextSerial = 1;
 
 struct Running {
-    std::shared_ptr<bool>& now;
-    std::shared_ptr<bool>  before;
-    Running(std::shared_ptr<bool>& n, std::shared_ptr<bool> asleep) : now(n), before(std::exchange(n, std::move(asleep))) {}
+    std::shared_ptr<Sleep>& now;
+    std::shared_ptr<Sleep>  before;
+    Running(std::shared_ptr<Sleep>& n, std::shared_ptr<Sleep> asleep) : now(n), before(std::exchange(n, std::move(asleep))) {}
     ~Running() { now = std::move(before); }
 };
 struct Depth {
@@ -111,14 +112,82 @@ void ScriptHost::bind(Instance& i) {
 }
 
 void ScriptHost::begin(Instance& i) {
-    if (i.started || i.gone || *i.asleep) return;
+    if (i.started || i.gone || i.asleep->now) return;
     i.started = true;
     call(i, Start);
 }
 
 void ScriptHost::sleep(Instance& i) {
     const entt::entity e = runtime_.scene().findById(i.entity);
-    *i.asleep            = e != entt::null && runtime_.scene().has<RemoteEntity>(e) && i.self.is_valid() && !nb::cast<bool>(helper("_everywhere")(i.self));
+    i.asleep->entity     = i.entity;
+    i.asleep->everywhere = i.self.is_valid() && nb::cast<bool>(helper("_everywhere")(i.self));
+    i.asleep->now        = e != entt::null && runtime_.scene().has<RemoteEntity>(e) && i.self.is_valid() && !i.asleep->everywhere;
+}
+
+// ---- Calls from one computer to another ----
+
+bool ScriptHost::forEverybody() const {
+    if (!running_ || running_->everywhere || !runtime_.sharedWorld()) return false;
+    const entt::entity e = runtime_.scene().findById(running_->entity);
+    return e != entt::null && runtime_.sharedWorld()->shared(e);
+}
+
+bool ScriptHost::route(nb::handle self, const std::string& function, const std::string& where, bool anybody, nb::handle arguments) {
+    using State       = network::Session::State;
+    const State state = runtime_.session().state();
+    if (state != State::Hosting && state != State::Joined) return true;
+    const auto found = std::find_if(instances_.begin(), instances_.end(), [&](const auto& i) { return i->self.ptr() == self.ptr() && !i->gone; });
+    if (found == instances_.end()) return true;
+    const EntityId     id   = (*found)->entity;
+    const auto&        list = byEntity_.at(id);
+    const auto         at   = static_cast<size_t>(std::find(list.begin(), list.end(), found->get()) - list.begin());
+    const entt::entity e    = runtime_.scene().findById(id);
+    if (e == entt::null) return false;
+    SharedWorld&   world = *runtime_.sharedWorld();
+    const auto     call  = [&](uint32_t to) {
+        if (!world.call(to, id, at, function, toShared(arguments))) throw std::runtime_error(function + "() cannot be called there: the entity is not known there, or there is too much in the arguments");
+    };
+    if (state == State::Hosting) {
+        if (where == "server") return true;
+        const uint32_t owner = world.owner(e);
+        if (where == "owner") {
+            if (world.mine(e)) return !runtime_.session().dedicated();
+            return call(owner), false;
+        }
+        call(0);
+        return true;
+    }
+    if (where == "owner" && world.mine(e)) return true;
+    if (where == "server" && (anybody || (world.owner(e) && world.mine(e)))) return call(0), false;
+    runtime_.serversTurn("call " + function + "() of \"" + runtime_.scene().name(e) + "\"" + (where == "server" ? ", as it belongs to somebody else" : ""));
+    return false;
+}
+
+void ScriptHost::called(EntityId entity, size_t script, const std::string& function, const json& arguments, uint32_t from) {
+    if (!byEntity_.count(entity)) changed(entity);  // created just now
+    const auto it = byEntity_.find(entity);
+    if (it == byEntity_.end() || script >= it->second.size()) return;
+    Instance&          i = *it->second[script];
+    const entt::entity e = runtime_.scene().findById(entity);
+    if (!i.self.is_valid() || i.gone || !i.problem.summary.empty() || e == entt::null) return;
+    const bool server = runtime_.game().server();
+    {
+        const Running running(running_, nullptr);  // timers that it starts go on, even if the rest of the script sleeps
+        const Depth   depth(depth_);
+        const Call    call(this, i.module->folder);
+        const auto    before = std::exchange(caller_, from);
+        try {
+            const nb::object f = helper("_callable")(i.self, function, server, server && runtime_.sharedWorld()->owner(e) == from);
+            if (!f.is_none()) helper("_call")(f, i.self, fromShared(arguments));
+        } catch (nb::python_error& error) {  // the script goes on: anybody could stop it otherwise
+            error.restore();
+            report(entity, takeProblem());
+        } catch (const std::exception&) {
+            PyErr_Clear();
+        }
+        caller_ = before;
+    }
+    sweep();
 }
 
 void ScriptHost::create(Instance& i) {
@@ -137,7 +206,7 @@ void ScriptHost::create(Instance& i) {
 
 void ScriptHost::call(Instance& i, Callback callback, nb::handle argument) {
     PyObject* const f = i.callbacks[callback].ptr();
-    if (!f || !i.problem.summary.empty() || *i.asleep) return;
+    if (!f || !i.problem.summary.empty() || i.asleep->now) return;
     const Running running(running_, i.asleep);
     const Depth depth(depth_);
     const Call  call(this, i.module->folder);
@@ -157,7 +226,7 @@ Later::Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* h)
 }
 
 bool Later::operator()(nb::handle argument) const {
-    if (asleep && *asleep) return true;
+    if (asleep && asleep->now) return true;
     const Running running(host->running_, asleep);
     PyObject* result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
     if (result) {

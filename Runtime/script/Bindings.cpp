@@ -118,7 +118,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "size",
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
     {"scripts", {"files"}},
-    {"network", {"movement", "animation"}}};
+    {"network", {"movement", "animation", "owner", "stays"}}};
 
 const std::vector<const char*>& propertiesOf(const std::string& component) {
     for (const auto& [name, list] : kProperties) if (name == component) return list;
@@ -185,7 +185,12 @@ oryn::Event::Type eventType(const std::string& name) {
 }
 
 struct PyGame {};
-struct PyInput {};
+struct PyInput {
+    EntityId entity = 0;  // 0: of whoever plays here
+    uint32_t game   = 0;
+    const Input& get() const;
+};
+const Input& PyInput::get() const { return entity ? PyEntity{entity, game}.get().input() : host().runtime().game().input(); }
 struct PySettings {};
 struct PyNetwork {};
 
@@ -498,9 +503,12 @@ NB_MODULE(oryn, m) {
         .def("go_to", [](const PyEntity& e, const glm::vec3& goal) {
                 if (e.get().exists() && !e.get().get<Navigator>()) throw std::runtime_error("the entity has no navigator component");
                 return e.get().goTo(finite(goal)); }, "goal"_a)
-        .def("burst", [](const PyEntity& e, int count) {
+        .def("burst", [](const PyEntity& e, int count, std::optional<bool> everybody) {
                 if (e.get().exists() && !e.get().get<ParticleEmitter>()) throw std::runtime_error("the entity has no particles component");
-                e.get().burst(count); }, "count"_a)
+                e.get().burst(count, everybody.value_or(host().forEverybody())); }, "count"_a, "everybody"_a = nb::none())
+        .def_prop_ro("owner", [](const PyEntity& e) { return e.get().owner(); })
+        .def_prop_ro("mine", [](const PyEntity& e) { return e.get().mine(); })
+        .def_prop_ro("input", [](const PyEntity& e) { return PyInput{e.id, e.game}; })
         .def("stop", [](const PyEntity& e) { e.get().stop(); })
         .def_prop_ro("navigating", [](const PyEntity& e) { return e.get().navigating(); })
         .def("play", [](const PyEntity& e, const std::string& state, float fade, int layer) { return e.get().play(state, fade, layer); }, "state"_a, "fade"_a = 0.2f, "layer"_a = 0)
@@ -508,8 +516,8 @@ NB_MODULE(oryn, m) {
         .def("set_parameter", [](const PyEntity& e, const std::string& name, float v) { return e.get().setParameter(name, finite(v)); }, "name"_a, "value"_a)
         .def("parameter", [](const PyEntity& e, const std::string& name) { return e.get().parameter(name); }, "name"_a)
         .def("bone_position", [](const PyEntity& e, const std::string& bone) { return e.get().bonePosition(bone); }, "bone"_a)
-        .def("play_sound", [](const PyEntity& e) { return e.get().playSound(); })
-        .def("stop_sound", [](const PyEntity& e, float fade) { e.get().stopSound(fade); }, "fade"_a = 0.05f)
+        .def("play_sound", [](const PyEntity& e, std::optional<bool> everybody) { return e.get().playSound(everybody.value_or(host().forEverybody())); }, "everybody"_a = nb::none())
+        .def("stop_sound", [](const PyEntity& e, float fade, std::optional<bool> everybody) { e.get().stopSound(fade, everybody.value_or(host().forEverybody())); }, "fade"_a = 0.05f, "everybody"_a = nb::none())
         .def_prop_ro("sound_playing", [](const PyEntity& e) { return e.get().soundPlaying(); })
         .def("get_script", [](const PyEntity& e, const std::string& name) { return e.get().exists() ? host().find(e.id, name) : nb::none(); }, "name"_a = "")
         .def("destroy", [](const PyEntity& e) { e.get().destroy(); });
@@ -543,6 +551,7 @@ NB_MODULE(oryn, m) {
     m.def("_component", [](EntityId id, const std::string& key) {
         propertiesOf(key);
         return Component{{id, host().serial()}, key}; });
+    m.def("_route", [](nb::handle self, const std::string& function, const std::string& where, bool anybody, nb::handle arguments) { return host().route(self, function, where, anybody, arguments); });
     m.def("_component_of", [](const Component& c) { return std::pair(c.entity.id, c.key); });
 
     nb::class_<PyGame>(m, "Game")
@@ -583,9 +592,9 @@ NB_MODULE(oryn, m) {
         .def("nearest_walkable", [](const PyGame&, const glm::vec3& point) { return game().nearestWalkable(finite(point)); }, "point"_a)
         .def("random_walkable", [](const PyGame&, const glm::vec3& around, float radius) { return game().randomWalkable(finite(around), finite(radius)); }, "around"_a, "radius"_a)
         .def("play_sound", [](const PyGame&, const std::string& file, float volume, float pitch, bool loop, const std::string& group, std::optional<glm::vec3> position,
-                              float full, float range) {
-                return game().playSound(filePath(file), {volume, pitch, loop, group, position, full, range}); },
-            "file"_a, "volume"_a = 1.0f, "pitch"_a = 1.0f, "loop"_a = false, "group"_a = "Effects", "position"_a = nb::none(), "full_distance"_a = 2.0f, "range"_a = 30.0f)
+                              float full, float range, std::optional<bool> everybody) {
+                return game().playSound(filePath(file), {volume, pitch, loop, group, position, full, range, everybody.value_or(host().forEverybody())}); },
+            "file"_a, "volume"_a = 1.0f, "pitch"_a = 1.0f, "loop"_a = false, "group"_a = "Effects", "position"_a = nb::none(), "full_distance"_a = 2.0f, "range"_a = 30.0f, "everybody"_a = nb::none())
         .def("stop_sound", [](const PyGame&, oryn::SoundId sound, float fade) { game().stopSound(sound, fade); }, "sound"_a, "fade"_a = 0.05f)
         .def("set_volume", [](const PyGame&, const std::string& group, float volume, float fade) { return game().setVolume(group, finite(volume), fade); },
             "group"_a, "volume"_a, "fade"_a = 0.0f)
@@ -651,16 +660,19 @@ NB_MODULE(oryn, m) {
         .def_prop_ro("is_server", [](const PyNetwork&) { return game().server(); })
         .def_prop_ro("is_dedicated", [](const PyNetwork&) { return game().session().dedicated(); })
         .def_prop_rw("open", [](const PyNetwork&) { return game().session().open(); }, [](const PyNetwork&, bool open) { game().setOpen(open); })
+        .def("remove", [](const PyNetwork&, uint32_t player) { host().runtime().removePlayer(player); }, "player"_a)
+        .def_prop_ro("caller", [](const PyNetwork&) { return host().caller(); })
         .def_prop_ro("me", [](const PyNetwork&) { return game().session().me(); })
         .def_prop_ro("players", [](const PyNetwork&) { return game().session().players(); });
 
     const auto pair = [](const glm::vec2& v) { return std::pair(v.x, v.y); };
     nb::class_<PyInput>(m, "Input")
-        .def("held", [](const PyInput&, const std::string& a) { return game().input().held(a); }, "action"_a)
-        .def("pressed", [](const PyInput&, const std::string& a) { return game().input().pressed(a); }, "action"_a)
-        .def("released", [](const PyInput&, const std::string& a) { return game().input().released(a); }, "action"_a)
-        .def("value", [pair](const PyInput&, const std::string& a) { return pair(game().input().value(a)); }, "action"_a)
-        .def("motion", [pair](const PyInput&, const std::string& a) { return pair(game().input().motion(a)); }, "action"_a);
+        .def("held", [](const PyInput& i, const std::string& a) { return i.get().held(a); }, "action"_a)
+        .def("pressed", [](const PyInput& i, const std::string& a) { return i.get().pressed(a); }, "action"_a)
+        .def("released", [](const PyInput& i, const std::string& a) { return i.get().released(a); }, "action"_a)
+        .def("value", [pair](const PyInput& i, const std::string& a) { return pair(i.get().value(a)); }, "action"_a)
+        .def("motion", [pair](const PyInput& i, const std::string& a) { return pair(i.get().motion(a)); }, "action"_a)
+        .def_prop_ro("aim", [](const PyInput& i) { return i.get().aim(); });
 
     m.attr("game")  = nb::cast(PyGame{});
     m.attr("input") = nb::cast(PyInput{});

@@ -89,7 +89,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Tests of games**: *View > Game Tests* plays scenes by itself and says whether everything happened as it should; see [below](#levels-prefabs-and-tests).
 - **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
 - **Game settings**: what players can change, such as volumes, full screen and keys, with a menu to start from; see [below](#game-settings).
-- **Playing together**: peer-to-peer or with dedicated servers, as each project decides; objects are shared with a component, and scripts send each other messages. See [below](#playing-together).
+- **Playing together**: peer-to-peer or with dedicated servers, as each project decides; everybody's character moves at once, objects are shared with a component, and scripts call functions on other computers. To try it out, more players join in windows, or are played by an agent. See [below](#playing-together).
 - **Sound**: effects and music that come from objects in the world or are heard everywhere, with volumes for groups; see [below](#sound).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
@@ -265,19 +265,25 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 ## Playing together
 
 *View > Project > Multiplayer* turns it on for a project and decides how: **peer-to-peer** (players connect directly, and one of them hosts), **dedicated servers** (nobody plays there), or both.
-Off, which is how projects start, the game opens no connection. Each player's own character is still up to scripts; that [comes next](TODO.md#1-multiplayer).
+Off, which is how projects start, the game opens no connection. The documentation has a [guide](https://oryn-docs.github.io/guides/multiplayer/) and a [tutorial for two players](https://oryn-docs.github.io/tutorial/7-two-players/).
 
 - **In scripts**, `game.network.host("Ada")` and `game.network.join("192.168.1.20", "Ben")` connect; `on_connected`, `on_disconnected`, `on_player_join` and `on_player_leave` tell what happens,
   and `game.network.players` who is there. The connection stays when the scene changes.
 - **Shared objects** have a *Network* component (*Add component > Network*, `network={}` in scripts). The server decides about them, and everybody sees the same: where they move, their animations, changes of
-  their components, and that scripts on the server create or destroy them. Whoever joins later gets everything as it is now. Players see it 0.1 s late but smooth, and bump into it with what is only theirs.
+  their components, sounds and bursts of particles that scripts on the server start, and that these create or destroy them, all with what is beneath them. Whoever joins later gets everything as it is now. Players see it 0.1 s late but smooth, and bump into it with what is only theirs.
+- **Characters of players**: a script on the server gives a shared object to a player with `hero.network.owner = event.player`. Its *Player* component then follows the keys of that player at once, in the same steps
+  of 1/60 s as on the server, whose answer corrects it if something was different there. The camera beneath it is theirs. When they leave, it is removed, or stays if the component says so.
+  Vehicles and other bodies of a player are not predicted; they follow the server.
+- **Keys of each player** are in `self.entity.input`, for scripts that run on the server.
+- **Functions elsewhere**: `@on_server`, `@on_everybody` and `@on_owner` above a function of a script say where it runs. The server only does what the owner may call, or everybody with `@on_server(anybody=True)`.
 - **Scripts of shared objects** only run on the server, or everywhere with `everywhere = True` in the class. `shared = ("health",)` makes attributes the same for everybody.
 - **The scene** is that of the server: `game.load_scene()` there takes everybody along.
 - **Messages**: `game.network.send("take", 5)` calls `on_message` elsewhere. Players tell the server, and the server tells everybody or one of them. With `fast=True` they may get lost, which suits positions.
   What arrives is checked for its form and size, but whether it is allowed is up to the script on the server. `game.network.open = False` lets nobody else in, such as during a round.
 - **A dedicated server** is made with *Build server* below *Build* in *View > Project*, if the project uses dedicated servers: `build/<name> Server`, whose program needs no window, sound or graphics card,
   and leaves out the textures and skies of scenes. `--port 7778` chooses another port, and `--local` only lets this computer join. While you work, `OrynPlayer "My Game.oryn" --server` does the same without a build.
-- **To try it**, *View > Multiplayer* hosts the running game or joins another one, such as that of `OrynPlayer` on the same computer (`127.0.0.1`).
+- **To try it**, *View > Multiplayer* adds players in windows of their own, and makes the connection slower or lossy on purpose. Agents add players that they control and see through; game tests do, too.
+  `OrynPlayer "My Game.oryn" --join 127.0.0.1 --name Ben` joins from a terminal, with `--delay 50 --loss 2` over a worse connection.
 - Up to 16 players with the same *Version* of the game. Connections are encrypted, but nothing proves who the server is. To be reached over the internet, the router of the server has to let the port (UDP) through.
 
 ## Building blocks for games
@@ -444,7 +450,7 @@ a project run before anything is played. What you lock, agents cannot change.
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
 | `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
 | `set_quality` | How finely the editor draws, to compare the levels |
-| `multiplayer` | Host the running game, join another one, and see who is there |
+| `multiplayer` | Host the running game, join another one, and see who is there; add players, control them and look at their copy of the game, also with a bad connection |
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
 | `add_settings_menu`, `player_settings` | A menu for what players can change (which `set_project` decides), and what the player has set |

@@ -74,6 +74,9 @@ void draw(Renderer& renderer, const Scene& scene, Runtime* game, Particles& part
     } else if (picture.from) {
         settings.gameView = game != nullptr;
         settings.hidden   = entt::null;
+    } else if (!picture.player.empty()) {
+        settings.gameView = true;
+        settings.hidden   = game->cameras().hiddenNow(scene);
     }
     camera.frame = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
     const glm::mat4 toClip = camera.projection(size.x / size.y) * camera.view();
@@ -114,6 +117,10 @@ void draw(Renderer& renderer, const Scene& scene, Runtime* game, Particles& part
         if (const auto p = place(at)) names.push_back({e, *p, glm::distance(eye, at)});
     }
     std::vector<UiQuad> quads;
+    if (!picture.player.empty() && !picture.from) {
+        game->setScreen(size);
+        quads = game->layoutUi().draw(scene, {0.0f, 0.0f});
+    }
     if (picture.names) {
         // The nearest first; others go a little higher where there is no room, or are left out.
         std::ranges::sort(names, {}, &Name::distance);

@@ -12,6 +12,8 @@
 #include "scene/Prefabs.h"
 #include "runtime/Runtime.h"
 #include "runtime/SavedGames.h"
+#include "runtime/SharedWorld.h"
+#include "runtime/TestPlayers.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
 #include "scene/Scene.h"
@@ -293,8 +295,10 @@ json makeEntityProperties() {
                  {"spatial", flag("Default true: comes from the entity and fades with the distance. false: heard everywhere, such as music")},
                  {"fullDistance", number("Metres up to which it has its full volume, default 2", 0.01, 10000)},
                  {"range", number("Metres from which on it cannot be heard, default 30", 0.1, 100000)}})},
-            {"network", component("For projects with multiplayer (see set_project): the entity is the same for everybody. The server decides about it and runs its scripts; the others see it move, with its animations and all changes of its components, also when a script on the server creates or destroys it. Attributes that a script lists in `shared` reach everybody. What is beneath it only moves along. Not for players yet: each one's own character is only at their computer",
-                {{"movement", flag("Default true: its place, rotation and scale")}, {"animation", flag("Default true: states and parameters of its animation")}})},
+            {"network", component("For projects with multiplayer (see set_project): the entity is the same for everybody. The server decides about it and runs its scripts; the others see it move, with its animations and all changes of its components, also when a script on the server creates or destroys it. Attributes that a script lists in `shared` reach everybody. The same goes for everything beneath it. It can belong to a player, who then moves its player component without delay, and whose keys its scripts get from self.entity.input: a script on the server sets the owner when somebody joins",
+                {{"movement", flag("Default true: its place, rotation and scale")}, {"animation", flag("Default true: states and parameters of its animation")},
+                 {"owner", {{"type", "integer"}, {"minimum", 0}, {"description", "While playing: the number of the player it belongs to, see multiplayer; 0 = the server"}}},
+                 {"stays", flag("Default false: it is removed when its owner leaves; true: it belongs to the server again")}})},
             {"scripts", component("Game code in Python that the entity runs while playing; see get_script_api",
                 {{"files", {{"type", "array"}, {"maxItems", 100}, {"description", "Replaces the whole list"},
                             {"items", {{"type", "object"}, {"required", {"file"}}, {"additionalProperties", false},
@@ -466,7 +470,7 @@ json makeDefinitions() {
              {{"quality", choice("Automatic suits the graphics card", {"Automatic", "Low", "Medium", "High", "Very high"})}}, {"quality"}),
         tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it, or of the scene from anywhere else, without moving the view of the user. Also while the window is minimized. Look at your work from several sides.",
              {{"full_window", flag("Include the editor's panels; not together with another view")},
-              {"camera", {{"type", {"string", "integer"}}, {"description", "Another view: what this camera of the scene sees"}}},
+              {"camera", {{"type", {"string", "integer"}}, {"description", "Another view: what this camera of the scene sees"}}}, {"player", text("What this test player sees in their copy of the game, without particles; see multiplayer")},
               {"focus", {{"type", {"string", "integer"}}, {"description", "Another view: this entity with everything beneath it, as large as it fits, from yaw and pitch"}}},
               {"target", vector3("Another view: towards this place, from position, or from yaw, pitch and distance")}, {"position", vector3("Where to look from")},
               {"yaw", number("Compass direction in degrees; 0 looks along -Z. Default that of the user", -36000, 36000)}, {"pitch", number("Degrees downwards; 89 is a map from above", -89, 89)},
@@ -532,7 +536,8 @@ json makeDefinitions() {
              "is so and fails if it takes longer, {\"click\": \"Play button\"}, {\"type\": \"text\"}, {\"expect\": expectation}. Expectations: {\"entity\": name, \"exists\": false}, {\"entity\", \"near\": name or [x, y, z], \"within\": 1}, "
              "{\"entity\", \"property\": \"position\" (rotation, velocity, speed, animation, or of a component like ui.text), COMPARE}, {\"entity\", \"script\": \"gems\" (self.gems of its scripts), COMPARE}, "
              "{\"value\": \"level\" (game.data), COMPARE}, {\"event\": \"triggerEnter\", \"entity\", \"text\", \"count\": 1} (since the start; count 0: never), {\"scene\": \"Level 2\"}, {\"quit\": true}. COMPARE: is, isNot, atLeast, atMost, contains. "
-             "Errors in scripts fail a test, unless it has \"allowErrors\": true.",
+             "Errors in scripts fail a test, unless it has \"allowErrors\": true. In a multiplayer project, \"players\": [\"Ben\"] beside \"steps\" lets others join before the first step, and \"player\": \"Ben\" in a step plays or expects something in Ben's copy of the game; without \"seconds\", "
+             "Ben goes on holding the actions during the following steps. \"delay\" (ms) and \"loss\" (%) make the connection worse. Such a test takes as long as it plays.",
              {{"action", choice("", {"list", "read", "write", "run"})}, {"file", text("For read and write, such as tests/Door.test")}, {"test", {{"type", "object"}, {"description", "For write; replaces the file"}}},
               {"files", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "For run; default all"}}}, {"wait", {{"type", "integer"}, {"minimum", 1}, {"maximum", 600}, {"description", "Seconds after which it answers even if it isn't done, default 40"}}}}, {"action"}),
         tool("create_entities", "Create entities",
@@ -620,9 +625,14 @@ json makeDefinitions() {
              "Loading starts the game if it is not running, and leaves it paused. Returns the list of saved games, and in `warning` what scripts have that cannot be saved.",
              {{"action", choice("", {"list", "save", "load", "delete"})}, {"name", text("Such as Slot 1; a game that is there already gets replaced")}}, {"action"}),
         tool("multiplayer", "Multiplayer",
-             "Lets others join the running game, or joins another one, if the project allows it (set_project). Returns the state and all players. Joining takes a moment: ask for the status again, or look for the events connected and disconnected. Scripts do the same with game.network.",
-             {{"action", choice("Default status", {"status", "host", "join", "leave"})}, {"name", text("Of the player here")}, {"address", text("join: such as 192.168.1.20 or example.com:7777; 127.0.0.1 is this computer")},
-              {"dedicated", flag("host: nobody plays here, as with --server")}, {"everybody", flag("host: true lets other computers join, about which the firewall may ask the user. Default false: only this computer")}}, none),
+             "Lets others join the running game, or joins another one, if the project allows it (set_project). Returns the state and all players. Joining takes a moment: ask for the status again, or look for the events connected and disconnected. Scripts do the same with game.network. "
+             "To try out a game that is played together, add_player gives it another player in this program, with a copy of the game and a connection of their own; the running game is hosted for them if it isn't yet. control makes them hold actions, click and type, look tells what there is in "
+             "their copy, and screenshot with `player` shows it. They go on together with the game, also in step_simulation, which then takes as long as it simulates. connection makes all messages slower, or loses some.",
+             {{"action", choice("Default status", {"status", "host", "join", "leave", "add_player", "remove_player", "control", "look", "connection"})}, {"name", text("host and join: of the player here. Otherwise: of the test player")}, {"address", text("join: such as 192.168.1.20 or example.com:7777; 127.0.0.1 is this computer")},
+              {"dedicated", flag("host: nobody plays here, as with --server")}, {"everybody", flag("host: true lets other computers join, about which the firewall may ask the user. Default false: only this computer")},
+              {"actions", {{"type", "object"}, {"description", "control: what they hold from now on, as in step_simulation; {} lets go"}}}, {"move", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2}, {"description", "control: instead of the action Move, the direction in the world [x, z]"}}},
+              {"click", {{"type", {"string", "integer"}}, {"description", "control: a button, toggle or field of their user interface"}}}, {"type", text("control: into the field that was clicked")},
+              {"delay", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1000}, {"description", "connection: milliseconds for each message, so twice as much there and back"}}}, {"loss", number("connection: percent of messages that get lost and have to be sent again", 0, 50)}}, none),
         tool("raycast", "Cast ray",
              "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers. To put something on the ground, `rest` of create_entities is easier.",
              {{"rays", {{"type", "array"}, {"maxItems", kMaxBatch}, {"items", {{"type", "object"}, {"additionalProperties", false}, {"properties", {{"from", vector3("")}, {"direction", vector3("")}, {"to", vector3("")}, {"distance", {{"type", "number"}}}}}}}, {"description", "Several at once instead of from, direction and to; the answer has them in the same order"}}},
@@ -1570,17 +1580,15 @@ Camera AgentTools::viewFrom(const json& args, Camera cam) const {
     return cam;
 }
 
-json AgentTools::stepSimulation(const json& args, std::string& summary) {
-    const float seconds = args.at("seconds").get<float>();
-    if (!(seconds >= 0.01f && seconds <= kMaxSeconds)) throw std::runtime_error("\"seconds\" must be between 0.01 and 10");
-    std::optional<glm::vec2>         worldMove;
+std::optional<glm::vec2> AgentTools::heldMove(const json& args) const {
+    if (!args.contains("move")) return std::nullopt;
+    const auto move = args["move"].get<std::vector<float>>();
+    if (move.size() != 2 || !std::isfinite(move[0]) || !std::isfinite(move[1])) throw std::runtime_error("\"move\" must have 2 numbers");
+    return glm::vec2(move[0], move[1]);
+}
+
+std::map<std::string, glm::vec2> AgentTools::heldActions(const json& args) const {
     std::map<std::string, glm::vec2> actions;
-    if (args.contains("move")) {
-        const auto move = args["move"].get<std::vector<float>>();
-        if (move.size() != 2 || !std::isfinite(move[0]) || !std::isfinite(move[1])) throw std::runtime_error("\"move\" must have 2 numbers");
-        worldMove = glm::vec2(move[0], move[1]);
-    }
-    if (args.value("jump", false)) actions["Jump"] = {1.0f, 0.0f};
     if (args.contains("actions")) {
         if (!args["actions"].is_object()) throw std::runtime_error("\"actions\" must be an object");
         for (const auto& [action, value] : args["actions"].items()) {
@@ -1598,7 +1606,15 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
             actions[action] = v;
         }
     }
+    return actions;
+}
 
+json AgentTools::stepSimulation(const json& args, std::string& summary) {
+    const float seconds = args.at("seconds").get<float>();
+    if (!(seconds >= 0.01f && seconds <= kMaxSeconds)) throw std::runtime_error("\"seconds\" must be between 0.01 and 10");
+    std::map<std::string, glm::vec2> actions = heldActions(args);
+    const std::optional<glm::vec2>   worldMove = heldMove(args);
+    if (args.value("jump", false)) actions["Jump"] = {1.0f, 0.0f};
     const bool started = !host_.isPlaying();
     host_.play();  // so that the handles below stay valid
     const uint64_t eventsBefore = started ? 0 : host_.runtime()->eventCount();  // with what scripts said in start()
@@ -1871,8 +1887,36 @@ json AgentTools::multiplayer(const json& args, std::string& summary) {
     } else if (action == "leave") {
         game->leave();
         summary = "left the game with others";
+    } else if (action == "add_player") {
+        const TestPlayers::Player* p = host_.testPlayers()->add(name.empty() ? "Player " + std::to_string(host_.testPlayers()->all().size() + 2) : name, problem);
+        if (!p) throw std::runtime_error(problem);
+        summary = "lets " + p->name + " join";
+    } else if (action == "remove_player") {
+        if (!host_.testPlayers()->remove(name)) throw std::runtime_error("there is no test player \"" + name + "\"");
+        summary = name + " leaves";
+    } else if (action == "control" || action == "look") {
+        TestPlayers::Player* p = host_.testPlayers()->find(name);
+        if (!p) throw std::runtime_error("there is no test player \"" + name + "\"; add_player makes one");
+        if (action == "look") {
+            summary = "looked at the game of " + name;
+            return lookAt(name);
+        }
+        if (args.contains("actions")) p->held = heldActions(args), p->move.reset();
+        if (args.contains("move")) p->move = heldMove(args);
+        if (args.contains("click")) {
+            const oryn::Entity e = args["click"].is_string() ? p->game->game().find(args["click"].get<std::string>()) : p->game->game().entity(args["click"].get<EntityId>());
+            if (!e.exists()) throw std::runtime_error("there is no such element in the game of " + name);
+            if (!p->game->click(e.id(), problem)) throw std::runtime_error("it cannot be clicked: " + problem);
+        }
+        if (args.contains("type")) p->game->type(args["type"].get<std::string>());
+        summary = "controls " + name;
+    } else if (action == "connection") {
+        const int   delay = std::clamp(args.value("delay", 0), 0, 1000);
+        const float loss  = std::clamp(args.value("loss", 0.0f), 0.0f, 50.0f);
+        host_.badConnection(delay, loss);
+        summary = delay || loss > 0.0f ? "makes the connection worse" : "makes the connection normal";
     } else if (action == "status") summary = "looked who plays along";
-    else throw std::runtime_error("\"action\" must be status, host, join or leave");
+    else throw std::runtime_error("\"action\" must be status, host, join, leave, add_player, remove_player, control, look or connection");
     if (!game) return {{"state", "off"}, {"players", json::array()}, {"note", "the game is not running"}};
     const network::Session& s      = game->session();
     json                    result = {{"state", network::stateName(s.state())}, {"server", game->game().server()}, {"dedicated", s.dedicated()}, {"me", s.me()}, {"players", json::array()}};
@@ -1882,6 +1926,51 @@ json AgentTools::multiplayer(const json& args, std::string& summary) {
         if (p.ping >= 0) j["ping"] = p.ping;
         result["players"].push_back(std::move(j));
     }
+    for (const auto& p : host_.testPlayers()->all()) {
+        json j = {{"name", p->name}, {"id", p->game->session().me()}, {"state", network::stateName(p->game->session().state())}, {"holds", json::object()}};
+        for (const auto& [a, v] : p->held) j["holds"][a] = {v.x, v.y};
+        if (p->move) j["move"] = {p->move->x, p->move->y};
+        result["testPlayers"].push_back(std::move(j));
+    }
+    return result;
+}
+
+// The copy of the game that a test player has. Its entities have other ids than here.
+json AgentTools::lookAt(const std::string& testPlayer) const {
+    const TestPlayers::Player& p = *host_.testPlayers()->find(testPlayer);
+    Runtime&     game  = *p.game;
+    const Scene& scene = p.scene;
+    json         shared = json::array(), ui = json::array(), said = json::array();
+    int          more = 0;
+    for (const entt::entity e : scene.entities()) {
+        if (!scene.has<NetworkObject>(e) && !scene.has<PlayerController>(e)) continue;
+        if (shared.size() == 100) {
+            ++more;
+            continue;
+        }
+        const oryn::Entity x = game.game().entity(scene.id(e));
+        json j = {{"id", x.id()}, {"name", scene.name(e)}, {"position", SceneJson::toJson(scene.world(e).position)}, {"owner", x.owner()}};
+        if (x.mine()) j["mine"] = true;
+        if (scene.has<PlayerController>(e)) j["velocity"] = SceneJson::toJson(x.velocity()), j["grounded"] = x.grounded();
+        if (scene.has<Animator>(e)) j["animation"] = x.animation();
+        shared.push_back(std::move(j));
+    }
+    for (const GameUi::Item& i : game.layoutUi().items()) {
+        const UiElement& el = *scene.find<UiElement>(i.entity);
+        json             j  = {{"name", scene.name(i.entity)}, {"text", el.text}};
+        if (GameUi::reacts(el)) j["clickable"] = i.enabled;
+        if (ui.size() < 100 && (!el.text.empty() || GameUi::reacts(el))) ui.push_back(std::move(j));
+    }
+    for (const oryn::Event& e : game.events()) {
+        if (e.type != oryn::Event::Type::Log && e.type != oryn::Event::Type::Error) continue;
+        said.push_back({{"time", e.time}, {"type", oryn::eventTypeName(e.type)}, {"text", e.text}});
+        if (said.size() > 30) said.erase(said.begin());
+    }
+    const entt::entity camera = scene.findById(game.cameras().active());
+    json result = {{"name", p.name}, {"id", game.session().me()}, {"state", network::stateName(game.session().state())}, {"scene", game.game().scene()}, {"camera", camera == entt::null ? json() : json(scene.name(camera))},
+                   {"shared", std::move(shared)}, {"ui", std::move(ui)}, {"log", std::move(said)}};
+    if (more) result["andMore"] = more;
+    if (game.sharedWorld()) result["corrections"] = game.sharedWorld()->corrections();  // how often their own character went elsewhere than on the server
     return result;
 }
 
@@ -2471,6 +2560,8 @@ PictureRequest AgentTools::pictureRequest(const json& args) const {
         p.from     = viewFrom(args, cam);
         p.from->farPlane = std::max(p.from->farPlane, p.from->distance * 2.0f);
     }
+    p.player = args.value("player", "");
+    if (!p.player.empty() && (p.through != entt::null || args.contains("focus"))) throw std::runtime_error("\"player\" can only have \"explain\", or target and position beside it: ids and names of this game are not those of the player");
     if (p.fullWindow && p.apart()) throw std::runtime_error("\"full_window\" only shows what the user sees");
     return p;
 }

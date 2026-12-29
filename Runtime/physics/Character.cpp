@@ -125,6 +125,20 @@ void Character::place(const glm::vec3& shownAt, const glm::quat& rotation) {
     body_->SetRotation(JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w));
 }
 
+void Character::restore(const glm::vec3& position, const glm::quat& rotation, const State& state, JPH::TempAllocator& memory) {
+    const SolidLayers layers(system_, layer_, triggers_);
+    const auto        broad = system_.GetDefaultBroadPhaseLayerFilter(layer_);
+    body_->SetPosition(JPH::RVec3(position.x, position.y, position.z));
+    body_->SetRotation(JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w).Normalized());
+    if (state.crouching != state_.crouching || (state.crouching && state.crouchHeight != state_.crouchHeight)) {
+        if (state.crouching) makeCrouched(state.crouchHeight);
+        body_->SetShape(state.crouching ? crouched_ : JPH::RefConst<JPH::Shape>(shape_.own), FLT_MAX, broad, layers, {}, {}, memory);
+        body_->SetInnerBodyShape(state.crouching ? crouchedAll_ : standingAll_);
+    }
+    state_ = state;
+    body_->RefreshContacts(broad, layers, {}, {}, memory);
+}
+
 void Character::settle(JPH::TempAllocator& memory) {
     if (state_.grounded || state_.velocity.y > 0.0f) return;
     const SolidLayers layers(system_, layer_, triggers_);
@@ -184,7 +198,7 @@ void Character::crouch(const PlayerController& p, bool wanted, JPH::TempAllocato
     woke_            = glm::vec3(1e30f);  // what lies on its head has to notice
 }
 
-void Character::step(const PlayerController& p, const CharacterInput& input, const std::optional<glm::vec3>& by, float turn, float gravity, float dt, JPH::TempAllocator& memory) {
+void Character::step(const PlayerController& p, const PlayerInput& input, const std::optional<glm::vec3>& by, float turn, float gravity, float dt, JPH::TempAllocator& memory) {
     using Ground = JPH::CharacterBase::EGroundState;
     State&            s = state_;
     const SolidLayers layers(system_, layer_, triggers_);

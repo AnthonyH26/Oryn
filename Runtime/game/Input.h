@@ -69,9 +69,13 @@ public:
     bool      held(const std::string& action) const;
     bool      pressed(const std::string& action) const;   // since the last frame
     bool      released(const std::string& action) const;  // since the last frame
+    glm::vec3 aim() const { return aim_; }                // where the player looks: the direction of the view, of length 1
 
     // For whoever runs the game. `overrides` replace what the devices say for these actions.
     void update(const InputMap& map, const RawInput& raw, const std::map<std::string, glm::vec2>& overrides = {});
+    void lookAlong(const glm::vec3& direction) { aim_ = direction; }
+    // For what a player elsewhere does: once per frame, for each action.
+    void set(const std::string& action, const glm::vec2& value, const glm::vec2& motion, bool held);
 
 private:
     struct State {
@@ -81,4 +85,5 @@ private:
     const State* find(const std::string& action) const;
 
     std::map<std::string, State> states_;
+    glm::vec3                    aim_{0.0f, 0.0f, -1.0f};
 };

@@ -767,6 +767,7 @@ void testParticles();
 void benchParticles();
 void testGameUi();  // ui_tests.cpp
 void testNetwork();       // network_tests.cpp
+void testPlayers(const char* suite);  // players_tests.cpp
 void testGameSettings();  // settings_tests.cpp
 void testPicture();       // picture_tests.cpp
 void benchGameUi();
@@ -805,6 +806,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "gameui") testGameUi();
         if (only == "benchGameUi") benchGameUi();
         if (only.empty() || only == "network") testNetwork();
+        for (const char* suite : {"players", "calls", "cheats", "party"}) if (only.empty() || only == suite) testPlayers(suite);
         if (only.empty() || only == "settings") testGameSettings();
         if (only.empty() || only == "picture") testPicture();
         if (only.empty() || only == "saves") testSaves();

@@ -15,7 +15,9 @@
 #include "scene/CameraDirector.h"
 #include "scene/History.h"
 #include "scene/Scene.h"
+#include "core/Process.h"
 #include "runtime/Runtime.h"
+#include "runtime/TestPlayers.h"
 #include "scene/SceneIO.h"
 
 #include <glm/glm.hpp>
@@ -228,6 +230,9 @@ private:
     void        stop() override { stopPlaying(); }
     void        step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) override;
     Runtime*    runtime() override { return runtime_.get(); }
+    TestPlayers* testPlayers() override { return testPlayers_.get(); }
+    void        badConnection(int delay, float loss) override;
+    bool        addPlayerWindow(std::string& message);  // another player for the user, who plays in a window of their own
     glm::vec3   freeSpot(float radius) const override;
     std::string playerModel() const override;
     GameSettings playerSettings() const override { return GameSettings(project_.allSettings(), playerSettingsFile(project_, scenePath_, false)); }
@@ -351,6 +356,9 @@ private:
     bool                          showSaves_ = false;
     bool                          showMultiplayer_ = false, hostLocal_ = true;
     std::string                   playerName_, joinAddress_ = "127.0.0.1";
+    int                           netDelay_ = 0;     // what was chosen to try out bad connections: milliseconds for each message
+    float                         netLoss_  = 0.0f;  // percent
+    std::vector<std::unique_ptr<Process>> playerWindows_;  // more players for the user, while playing
     std::string                   saveName_;
     bool                          showCheck_ = false;
     std::vector<check::Finding>   findings_;
@@ -376,6 +384,7 @@ private:
     std::vector<UiQuad>           uiQuads_;
     Particles                     particles_;  // while not playing
     std::unique_ptr<Runtime>      runtime_;  // exists only while playing
+    std::unique_ptr<TestPlayers>  testPlayers_;  // likewise
     bool                          paused_ = false;
     SceneSnapshot                 playBackup_;
     EntityId                      playSelected_ = 0;

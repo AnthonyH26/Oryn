@@ -372,7 +372,7 @@ class Parity(Script):
             assert members(classes[name]) == real, (name, members(classes[name]) ^ real)
         assert members(classes["Script"]) - {"entity", "shared", "everywhere"} == set(oryn._CALLBACKS)
         public = {n for n in vars(oryn) if not n.startswith("_")}
-        listed = {n for n in classes if hasattr(oryn, n)} | {"game", "input"}
+        listed = {n for n in classes if hasattr(oryn, n)} | {"game", "input"} | {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
         assert public == listed, public ^ listed
         for line in self.known.splitlines():
             key, *names = line.split()

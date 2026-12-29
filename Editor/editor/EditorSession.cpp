@@ -326,6 +326,11 @@ void Editor::startPlaying() {
     Runtime::keepMultiplayer(project_.multiplayer, project_.name);
     particles_.clear();
     runtime_      = std::make_unique<Runtime>(scene_, camera_, &output_, scenePath_);
+    testPlayers_  = std::make_unique<TestPlayers>(*runtime_, [this](Scene& scene, Camera& camera, std::string&) {
+        playBackup_.restore(scene, 0);
+        camera = playCamera_;
+        return true;
+    }, scenePath_);
     listen("");
 }
 
@@ -334,6 +339,8 @@ void Editor::stopPlaying() {
     if (!playing()) return;
     captureMouse(false);
     recapture_ = false;
+    playerWindows_.clear();
+    testPlayers_.reset();
     runtime_.reset();
     paused_ = false;
     playBackup_.restore(scene_, playSelected_);
@@ -352,6 +359,7 @@ void Editor::updatePlay(float deltaSeconds) {
     if (paused_ && connected()) {  // the others don't wait
         runtime_->updateNetwork();
         runtime_->flush();
+        testPlayers_->updateNetwork();
     }
     const std::string typed = window_.takeTyped();
     if (!playing() || paused_) return;
@@ -368,6 +376,7 @@ void Editor::updatePlay(float deltaSeconds) {
     if (!devices_.mouseCaptured() && !io.WantCaptureMouse && devices_.focused()) pointer = devices_.pointer() - viewportPos_ * dots;
     runtime_->setScreen(viewportSize_ * dots);
     runtime_->update(deltaSeconds, input, pointer);
+    testPlayers_->update(deltaSeconds);
     if (runtime_->quitRequested()) {
         stopPlaying();
         notify("The game has ended itself");

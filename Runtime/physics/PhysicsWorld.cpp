@@ -215,6 +215,7 @@ struct PhysicsWorld::Impl {
         Pose         previous, current;
         bool         moved = false;  // since the transform was last written
         glm::vec3    written{0.0f};  // position in the world, then
+        glm::vec3    glide{0.0f};    // by which it is still shown beside where it is, after a correction
 
         std::unique_ptr<Character> character;  // of players; the body only follows it
 
@@ -332,15 +333,31 @@ struct PhysicsWorld::Impl {
     }
 
     // One after the other, as they get in each other's way; the result must not depend on which one is faster.
-    void drivePlayer(const PlayerController& p, Body& b, const CharacterInput& input, int steps) {
-        std::optional<glm::vec3> by;
-        float                    turn = 0.0f;
-        if (b.pushed) std::tie(by, turn) = share(b, steps);
+    CharacterStep drivePlayer(const PlayerController& p, Body& b, const PlayerInput& input, int steps) {
+        CharacterStep s{input};
+        if (b.pushed) std::tie(s.by, s.turn) = share(b, steps);
+        doStep(p, b, s);
+        return s;
+    }
+    void doStep(const PlayerController& p, Body& b, const CharacterStep& s) {
         Character& c = *b.character;
-        c.step(p, input, by, turn, gravity, kStep, *system->tempAllocator);
+        c.step(p, s.input, s.by, s.turn, gravity, kStep, *system->tempAllocator);
         const uint32_t id = b.id.GetIndexAndSequenceNumber();
         for (const Character::Touch& t : c.began()) recorder.add({id, t.body.GetIndexAndSequenceNumber(), t.point, t.normal, t.speed});
         for (const JPH::BodyID other : c.ended()) recorder.remove({id, other.GetIndexAndSequenceNumber()});
+    }
+
+    CharacterPlace placeOf(const Scene& scene, const Character& c) {
+        CharacterPlace p{c.position(), c.rotation(), c.state()};
+        const JPH::BodyID ground = c.ground();
+        const auto        owner_ = ground.IsInvalid() ? owners.end() : owners.find(ground.GetIndexAndSequenceNumber());
+        if (owner_ != owners.end() && owner_->second) if (const entt::entity e = scene.findById(owner_->second); e != entt::null && moverOf(scene, e) == e) {
+            const Pose at    = poseOf(ground);
+            p.ground         = e;
+            p.groundPosition = at.position;
+            p.groundRotation = at.rotation;
+        }
+        return p;
     }
 
     // The root motion of one step, if `steps` are left in this frame.
@@ -492,7 +509,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const RigidBody* component = scene.find<RigidBody>(e);
         const bool       player    = walks(scene, e);
         const RigidBody  body      = component ? *component : RigidBody{};
-        const bool       remote    = scene.has<RemoteEntity>(e);
+        const bool       remote    = scene.remote(e);
         const bool       dynamic   = item.mover == e;
         const auto       before    = kept.find(e);
         Pose             pose{item.world.position, item.world.rotation}, previous = pose;
@@ -1125,7 +1142,7 @@ void PhysicsWorld::moved(const Scene& scene, entt::entity e, bool smooth) {
             const bool stays = glm::distance(now.position, b.written) < 1e-4f;
             b.character->place(stays ? b.character->shownPosition() : now.position, now.rotation);
             b.current.rotation = b.previous.rotation = now.rotation;
-            if (!stays) b.previous.position = b.current.position = b.written = now.position;
+            if (!stays) b.previous.position = b.current.position = b.written = now.position, b.glide = glm::vec3(0.0f);
             if (b.child) b.parent = scene.frame(x);
             continue;
         }
@@ -1321,8 +1338,35 @@ bool PhysicsWorld::touched(const Scene& scene, entt::entity e, float distance) c
     return hit.HadHit();
 }
 
-void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves) {
-    Impl& w = *impl_;
+std::optional<CharacterPlace> PhysicsWorld::character(const Scene& scene, entt::entity e) const {
+    const auto it = impl_->bodies.find(e);
+    if (it == impl_->bodies.end() || it->second.moving == SIZE_MAX || !impl_->moving[it->second.moving].character) return std::nullopt;
+    return impl_->placeOf(scene, *impl_->moving[it->second.moving].character);
+}
+
+std::vector<CharacterPlace> PhysicsWorld::correct(const Scene& scene, entt::entity e, const CharacterPlace& at, std::span<const CharacterStep> again) {
+    constexpr float             kFar = 2.0f;  // metres: that is another place, not a small mistake
+    Impl&                       w    = *impl_;
+    std::vector<CharacterPlace> places;
+    const auto                  it     = w.bodies.find(e);
+    const PlayerController*     player = scene.find<PlayerController>(e);
+    if (!player || it == w.bodies.end() || it->second.moving == SIZE_MAX || !w.moving[it->second.moving].character) return places;
+    Impl::Body& b = w.moving[it->second.moving];
+    b.character->restore(at.position, at.rotation, at.state, *w.system->tempAllocator);
+    for (const CharacterStep& s : again) {
+        w.doStep(*player, b, s);
+        places.push_back(w.placeOf(scene, *b.character));
+    }
+    b.previous = b.current = w.poseOf(b);
+    b.glide    = b.written - b.current.position;
+    b.moved    = true;
+    if (glm::length(b.glide) > kFar) b.glide = glm::vec3(0.0f);
+    return places;
+}
+
+void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves, const CharacterDrivers* drivers) {
+    Impl&                    w = *impl_;
+    std::vector<PlayerInput> own;
     w.contacts.clear();
     w.broken.clear();
     w.clearGaps();
@@ -1340,7 +1384,8 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         }
         w.accumulator -= kStep;
         const int left = static_cast<int>(w.accumulator / kStep) + 1;  // steps in this frame, with this one
-        const CharacterInput wanted{input.move, w.jumpQueued, input.sprint, input.crouch, input.walk};
+        const PlayerInput wanted{input.move, w.jumpQueued, input.sprint, input.crouch, input.walk};
+        if (drivers) drivers->begin();
         for (Impl::Body& b : w.moving) {
             if (b.remote) {
                 if (b.drive <= 0) continue;
@@ -1351,12 +1396,17 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
                 const auto              guided = moves.find(b.entity);
                 if (scene.has<Navigator>(b.entity)) {
                     PlayerController p = player ? *player : PlayerController{};
-                    CharacterInput   in;
+                    PlayerInput      in;
                     if (guided != moves.end()) {
                         p.moveSpeed = guided->second.speed, p.acceleration = guided->second.acceleration, p.turnSpeed = guided->second.turnSpeed;
                         in.move     = guided->second.move;
                     }
                     w.drivePlayer(p, b, in, left);
+                } else if (own.clear(); player && drivers && drivers->inputs(b.entity, own)) {
+                    for (const PlayerInput& i : own) {
+                        const CharacterStep s = w.drivePlayer(*player, b, i, left);
+                        drivers->done(b.entity, s);
+                    }
                 } else if (player) w.drivePlayer(*player, b, wanted, left);
             } else w.drivePushed(b, left);
         }
@@ -1378,11 +1428,16 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
     // Blend the last two steps so motion is smooth at any frame rate.
     const float t = w.accumulator / kStep;
     auto write = [&](Impl::Body& b) {
-        b.moved = b.previous.position != b.current.position || b.previous.rotation != b.current.rotation;
+        b.moved = b.previous.position != b.current.position || b.previous.rotation != b.current.rotation || b.glide != glm::vec3(0.0f);
         Transform&      transform = scene.transform(b.entity);
         const glm::vec3 scale     = transform.scale;
         glm::vec3       position  = glm::mix(b.previous.position, b.current.position, t);
         glm::quat       rotation  = glm::slerp(b.previous.rotation, b.current.rotation, t);
+        if (b.glide != glm::vec3(0.0f)) {
+            b.glide *= std::exp(-12.0f * deltaSeconds);
+            if (glm::length(b.glide) < 1e-3f) b.glide = glm::vec3(0.0f);
+            position += b.glide;
+        }
         b.written = position;
         if (b.child) {
             const WorldTransform parent = b.carried ? scene.frame(b.entity) : b.parent;

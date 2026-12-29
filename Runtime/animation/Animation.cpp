@@ -86,6 +86,7 @@ struct AnimatorState {
     Resolved                          names;
     std::vector<std::vector<Playing>> layers;
     std::vector<uint32_t>             entered;    // for each layer: how often something has begun to play
+    std::vector<animation::Played::Why> why;      // and why it did the last time
     std::vector<float>                parameters;
     std::vector<float>                lift;       // of feet on the ground, smoothed
     std::vector<std::string>          fired;
@@ -477,6 +478,8 @@ void advance(AnimatorState& s, const Animator& a, const Rig& rig, float dt, bool
             enter(layer, starting(a, l, r.to), t.fade);
             s.entered.resize(s.layers.size());
             ++s.entered[l];
+            s.why.resize(s.layers.size());
+            s.why[l] = std::any_of(r.when.begin(), r.when.end(), [&](int p) { return a.parameters[static_cast<size_t>(p)].source.empty(); }) ? animation::Played::Why::Parameter : animation::Played::Why::Known;
             break;
         }
     }
@@ -868,13 +871,13 @@ void animation::update(Scene& scene, float dt, const Context& context, std::vect
             const Animator& a = *i.animator;
             s.preview = false;
             prepare(s, a, i.from);
-            const bool remote = scene.has<RemoteEntity>(i.entity);
+            const bool remote = scene.remote(i.entity);
             for (size_t p = 0; p < a.parameters.size() && !remote; ++p) {
                 const std::string& source = a.parameters[p].source;
                 if (source.empty()) continue;
                 float v = 0.0f;
                 if (source.starts_with("input:")) {
-                    const glm::vec2 value = context.input ? context.input(source.substr(6)) : glm::vec2(0.0f);
+                    const glm::vec2 value = context.input ? context.input(i.entity, source.substr(6)) : glm::vec2(0.0f);
                     v                     = value.y == 0.0f ? value.x : glm::length(value);
                 } else if (source == "grounded") {
                     v = !context.grounded || context.grounded(i.entity) ? 1.0f : 0.0f;
@@ -1018,6 +1021,8 @@ bool animation::play(Scene& scene, entt::entity e, const std::string& name, floa
     enter(s->layers[layer], p, fade);
     s->entered.resize(s->layers.size());
     ++s->entered[layer];
+    s->why.resize(s->layers.size());
+    s->why[layer] = Played::Why::Asked;
     return true;
 }
 
@@ -1028,6 +1033,7 @@ std::vector<animation::Played> animation::played(const Scene& scene, entt::entit
     for (size_t l = 0; rig && l < s->layers.size(); ++l) {
         Played p;
         p.count = l < s->entered.size() ? s->entered[l] : 0;
+        if (l < s->why.size()) p.why = s->why[l];
         if (!s->layers[l].empty()) {
             const Playing& now = s->layers[l].back();
             p.state = now.state;
@@ -1047,6 +1053,11 @@ void animation::follow(Scene& scene, entt::entity e, size_t layer, const Played&
     if (played.state >= 0 && static_cast<size_t>(played.state) < s->source.layers[layer].states.size()) p.state = played.state;
     else if (played.state < 0) p.clip = s->rig->findClip(played.clip);
     if (p.state < 0 && p.clip < 0) return;
+    if (const RemoteEntity* r = scene.find<RemoteEntity>(e); r && r->mine) {  // finds out most of it itself, and earlier
+        if (played.why == Played::Why::Known) return;
+        const auto& now = s->layers[layer];
+        if (played.why == Played::Why::Parameter && !now.empty() && now.back().state == p.state && now.back().clip == p.clip) return;
+    }
     p.phase = p.before = std::clamp(static_cast<double>(played.phase), -1e6, 1e6);
     enter(s->layers[layer], p, std::clamp(played.fade, 0.0f, 60.0f));
 }
@@ -1056,9 +1067,10 @@ std::vector<float> animation::parameters(const Scene& scene, entt::entity e) {
     return s && scene.has<Animator>(e) ? s->parameters : std::vector<float>{};
 }
 
-void animation::setParameters(Scene& scene, entt::entity e, const std::vector<float>& values) {
+void animation::setParameters(Scene& scene, entt::entity e, const std::vector<float>& values, bool all) {
     AnimatorState* s = ready(scene, e);
-    if (s && s->parameters.size() == values.size()) s->parameters = values;
+    if (!s || s->parameters.size() != values.size()) return;
+    for (size_t i = 0; i < values.size(); ++i) if (all || s->source.parameters[i].source.empty()) s->parameters[i] = values[i];
 }
 
 std::string animation::current(const Scene& scene, entt::entity e, size_t layer) {

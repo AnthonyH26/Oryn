@@ -37,7 +37,7 @@ one file can be used by many entities, each of which gets an object of its own.
 """
 
 from collections.abc import Callable, Iterator
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar, overload
 
 class Vec3:
     """A position, direction or colour. Cannot be changed, only replaced: entity.position += Vec3(0, 1, 0).
@@ -78,15 +78,17 @@ class Vec3:
     def __repr__(self) -> str: ...
 
 type Vec3Like = Vec3 | tuple[float, float, float] | list[float]
+_F = TypeVar("_F", bound=Callable[..., Any])
 
 class Script:
     """Base class of all scripts. All of these methods are optional.
 
-    In a multiplayer game, scripts of entities with a network component only run on the server; elsewhere they are there, but nothing
-    of them is called. Two things in the class change that:
+    In a multiplayer game, scripts of entities with a network component, or beneath one, only run on the server; elsewhere they are
+    there, but nothing of them is called. Two things in the class change that:
         shared = ("health", "target")   # these attributes are the same for everybody: game.find("Boss").get_script("Boss").health
         everywhere = True               # it runs on all computers, and asks game.network.is_server before it decides anything
-    Shared attributes can be what messages can be, and entities. Only the server should change them; the others get them soon after."""
+    Shared attributes can be what messages can be, and entities. Only the server should change them; the others get them soon after.
+    What the player of an entity does is in self.entity.input. See also @on_server, @on_everybody and @on_owner."""
     entity: Entity
     shared: tuple[str, ...]
     everywhere: bool
@@ -132,6 +134,22 @@ class Script:
         """Its joint, or one that is connected to it, broke; the component joint is gone now."""
     def on_destroy(self) -> None:
         """The entity has just been removed. Not called when the game stops."""
+
+# Functions of scripts that do their work on another computer of a multiplayer game. They are called like any other, but return None then.
+# Arguments can be what messages can be, and entities; code is never sent. Without a connection, they are ordinary functions.
+@overload
+def on_server(f: _F) -> _F:
+    """The server does it, even if a player calls it, whose entity it has to be:
+        @on_server
+        def buy(self, item): ...                 # check here whether the player can: anything can arrive
+    A menu can call game.find("Hero").get_script("Hero").buy("sword")."""
+@overload
+def on_server(*, anybody: bool = False) -> Callable[[_F], _F]:
+    """@on_server(anybody=True): everybody may call it, whoever the entity belongs to. game.network.caller says who it was."""
+def on_everybody(f: _F) -> _F:
+    """When the server calls it, everybody does it, such as to show an explosion."""
+def on_owner(f: _F) -> _F:
+    """When the server calls it, only the player does it to whom the entity belongs, such as to shake their camera."""
 
 class Component:
     """A part of an entity. Changes take effect at once. The properties are those of scene files, in snake_case; one that
@@ -341,9 +359,15 @@ class Listener(Component): ...
 class NetworkObject(Component):
     """The entity is the same for everybody in a multiplayer game: the server decides about it, and the others see it move and change.
         game.spawn("Sphere", (0, 5, 0), network={})   # on the server
-    Entities with this component that a script on the server creates or destroys come and go everywhere."""
+    Entities with this component that a script on the server creates or destroys come and go everywhere, with all that is beneath them.
+    One can belong to a player: network={"owner": event.player} in on_player_join(). A character with a player component then goes where that
+    player wants, without delay on their screen, and a camera beneath it or that follows it is theirs."""
     movement: bool
     animation: bool
+    owner: int | None
+    """The number of a player; 0 = the server."""
+    stays: bool | None
+    """When its player leaves, it belongs to the server again. Otherwise it is destroyed, after on_player_leave()."""
 
 class Scripts(Component):
     files: list[dict[str, Any]]
@@ -452,8 +476,9 @@ class Entity:
     def navigating(self) -> bool:
         """Whether it is on its way."""
 
-    def burst(self, count: int) -> None:
-        """So many particles at once, also if its emitter is not active. They live on if the entity is destroyed."""
+    def burst(self, count: int, everybody: bool | None = None) -> None:
+        """So many particles at once, also if its emitter is not active. They live on if the entity is destroyed.
+        everybody: in a multiplayer game, the server's burst is seen by all; so it is by default in scripts that only the server runs."""
 
     # Animation.
     def play(self, state: str, fade: float = 0.2, layer: int = 0) -> bool:
@@ -465,13 +490,26 @@ class Entity:
     def bone_position(self, bone: str) -> Vec3: ...
 
     # Its sound component.
-    def play_sound(self) -> bool: ...
-    def stop_sound(self, fade: float = 0.05) -> None: ...
+    def play_sound(self, everybody: bool | None = None) -> bool:
+        """everybody: as for burst()."""
+    def stop_sound(self, fade: float = 0.05, everybody: bool | None = None) -> None: ...
     @property
     def sound_playing(self) -> bool: ...
 
     def get_script(self, name: str = "") -> Any:
         """The running script whose class has this name, or the first one; None if there is none."""
+    # In a multiplayer game.
+    @property
+    def owner(self) -> int:
+        """The number of the player that it belongs to, or that something above it does; 0 = the server. Set it with network.owner."""
+    @property
+    def mine(self) -> bool:
+        """Whether it belongs to the player at this computer. Without a connection, everything does."""
+    @property
+    def input(self) -> Input:
+        """What its player does with keys, mouse and gamepad: if self.entity.input.pressed("Fire"). On the server, it works for all players;
+        elsewhere only for the own one. Without a connection, it is the same as oryn.input."""
+
     def destroy(self) -> None:
         """With everything beneath it."""
     def __bool__(self) -> bool: ...
@@ -589,6 +627,11 @@ class Network:
     open: bool
     """On the server: whether others can join. For whoever tries while it is False, on_disconnected() has the text
     "The server lets nobody in at the moment". True again after leave()."""
+    def remove(self, player: int) -> None:
+        """On the server: ends the connection of a player."""
+    @property
+    def caller(self) -> int:
+        """In a function with @on_server: the number of the player who has called it; 0 = the server itself."""
     @property
     def me(self) -> int:
         """The number of the player at this computer; 0 without a connection and on a dedicated server."""
@@ -639,8 +682,8 @@ class Game:
     def random_walkable(self, around: Vec3Like, radius: float) -> Vec3 | None:
         """A place that can be reached from there, to wander about: self.entity.go_to(game.random_walkable(self.entity.position, 10))"""
     def play_sound(self, file: str, volume: float = 1, pitch: float = 1, loop: bool = False, group: str = "Effects",
-                   position: Vec3Like | None = None, full_distance: float = 2, range: float = 30) -> int:
-        """Without a position, it is heard everywhere. Returns a number for stop_sound(), or 0."""
+                   position: Vec3Like | None = None, full_distance: float = 2, range: float = 30, everybody: bool | None = None) -> int:
+        """Without a position, it is heard everywhere in the scene. Returns a number for stop_sound(), or 0. everybody: as for Entity.burst()."""
     def stop_sound(self, sound: int, fade: float = 0.05) -> None: ...
     def set_volume(self, group: str, volume: float, fade: float = 0) -> bool:
         """Of a group such as "Music", or of everything with "Master"."""
@@ -682,6 +725,9 @@ class Input:
     def pressed(self, action: str) -> bool:
         """Only in the frame in which it goes down."""
     def released(self, action: str) -> bool: ...
+    @property
+    def aim(self) -> Vec3:
+        """The direction in which the player looks, of length 1."""
     def value(self, action: str) -> tuple[float, float]:
         """-1 to 1 to the right and forward; the second is 0 for buttons and axes."""
     def motion(self, action: str) -> tuple[float, float]:

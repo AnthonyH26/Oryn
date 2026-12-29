@@ -28,7 +28,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kProtocol  = 3;  // goes up when messages change
+constexpr uint32_t kProtocol  = 4;  // goes up when messages change
 constexpr size_t   kNameBytes = 64, kTextBytes = 200;
 constexpr auto     kHelloTime = std::chrono::seconds(10);  // for which somebody can be connected without saying who they are
 
@@ -47,12 +47,14 @@ enum Reason : int {
     kOtherEngine,
     kNonsense,
     kClosed,
+    kRemoved,
 };
 std::string reasonText(int reason, bool wasJoined) {
     switch (reason) {
         case kServerEnded: return "The server has ended the game";
         case kFull: return "The game is full";
         case kClosed: return "The server lets nobody in at the moment";
+        case kRemoved: return "The server has ended the connection";
         case kOtherGame: return "This is another game";
         case kOtherVersion: return "The server has another version of the game";
         case kOtherEngine: return "The server was made with another version of the engine";
@@ -291,6 +293,13 @@ struct Session::Impl {
             if (!fromGame(r, g.player) || (g.messages -= 1.0f) < 0.0f) drop(connection, kNonsense);
             return;
         }
+        if (type == static_cast<uint8_t>(Message::State) && it->second.player) {
+            if ((it->second.messages -= 1.0f) < 0.0f) return drop(connection, kNonsense);
+            std::string what = r.rest();
+            if (what.size() > kMessageBytes + 1000) return drop(connection, kNonsense);
+            happened.push_back({Happened::Kind::State, it->second.player, "", std::move(what)});
+            return;
+        }
         if (type != static_cast<uint8_t>(Message::Hello) || it->second.player) return drop(connection, kNonsense);
         const auto protocol = r.read<uint32_t>();
         if (r.ok() && protocol != kProtocol) return drop(connection, kOtherEngine);  // the rest may look different
@@ -470,13 +479,20 @@ void Session::leave(const std::string& why) {
 bool Session::sendState(uint32_t to, bool fast, const std::vector<uint8_t>& state) {
     const Impl& s = *impl_;
     if (state.size() > kStateBytes) return false;
-    if (s.state != State::Hosting) return true;
+    if (s.state != State::Hosting && s.state != State::Joined) return true;
+    if (s.state == State::Joined && state.size() > kMessageBytes + 1000) return false;
     Writer w;
     w << Message::State;
     w.append(state);
     const int how = fast ? k_nSteamNetworkingSend_UnreliableNoDelay : k_nSteamNetworkingSend_Reliable;
-    for (const auto& [connection, guest] : s.guests) if (guest.player && (!to || guest.player == to)) s.send(connection, w, how);
+    if (s.state == State::Joined) s.send(s.server, w, how);
+    else for (const auto& [connection, guest] : s.guests) if (guest.player && (!to || guest.player == to)) s.send(connection, w, how);
     return true;
+}
+
+void Session::remove(uint32_t player, bool nonsense) {
+    if (!player) return;
+    for (const auto& [connection, guest] : impl_->guests) if (guest.player == player) return impl_->drop(connection, nonsense ? kNonsense : kRemoved);
 }
 
 bool Session::send(uint32_t to, bool fast, const std::string& name, const std::string& text, std::string& problem) {

@@ -6,10 +6,14 @@
 #include "navigation/NavMesh.h"
 #include "scene/Snapshot.h"
 
+#include <glm/glm.hpp>
+
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,6 +64,9 @@ private:
     json changeGame(const json& args, std::string& summary);
     json audio(size_t limit) const;  // what the running game sounds like
     json gameEvents(uint64_t since, size_t limit) const;
+    json lookAt(const std::string& testPlayer) const;
+    std::map<std::string, glm::vec2> heldActions(const json& args) const;
+    std::optional<glm::vec2>         heldMove(const json& args) const;
     json saveScene(const json& args, std::string& summary);
     std::filesystem::path scenePath(const std::string& path) const;  // relative to the project, if there is one
     json listAssets(const json& args, std::string& summary) const;

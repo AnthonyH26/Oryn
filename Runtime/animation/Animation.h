@@ -32,7 +32,7 @@ namespace animation {
 // What a running game knows. All functions must be safe to call from several threads.
 struct Context {
     std::function<glm::vec3(entt::entity)>                                                            velocity;
-    std::function<glm::vec2(const std::string&)>                                                      input;   // value of an action
+    std::function<glm::vec2(entt::entity, const std::string&)>                                        input;   // value of an action
     std::function<std::optional<float>(const glm::vec3& from, float distance, entt::entity ignored)>  ground;  // height of what is below
     std::function<bool(entt::entity)>                                                                 grounded;
     std::function<bool(entt::entity)>                                                                 crouching;
@@ -71,11 +71,13 @@ struct Played {
     int         state = -1;  // -1: the clip
     std::string clip;
     float       phase = 0.0f, fade = 0.0f;
+    // Whether others can know by themselves that it begins: not if a script wanted it, nor if it depends on a parameter that a script sets.
+    enum class Why : uint8_t { Known, Parameter, Asked } why = Why::Known;
 };
 std::vector<Played> played(const Scene& scene, entt::entity e);
 void                follow(Scene& scene, entt::entity e, size_t layer, const Played& p);
 std::vector<float>  parameters(const Scene& scene, entt::entity e);  // in the order of the Animator
-void                setParameters(Scene& scene, entt::entity e, const std::vector<float>& values);
+void                setParameters(Scene& scene, entt::entity e, const std::vector<float>& values, bool all = true);  // or only those that scripts set
 
 // Where a bone is in the world, without the scale of the bone.
 std::optional<WorldTransform> bone(const Scene& scene, entt::entity e, const std::string& name);

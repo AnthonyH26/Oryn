@@ -4,6 +4,7 @@
 // what is in its way. A kinematic body goes along with it, so that rays, trigger areas and other bodies meet it.
 // Only for PhysicsWorld, as it shows Jolt.
 
+#include "physics/PlayerMotion.h"
 #include "scene/Scene.h"
 
 #include <Jolt/Jolt.h>  // must come before other Jolt headers
@@ -18,11 +19,6 @@
 #include <optional>
 #include <vector>
 
-struct CharacterInput {
-    glm::vec3 move{0.0f};  // horizontal, length <= 1
-    bool      jump = false, sprint = false, crouch = false, walk = false;
-};
-
 class Character {
 public:
     struct Part {  // the shape of another entity that goes along
@@ -36,16 +32,7 @@ public:
         JPH::Ref<JPH::Shape> own;
         std::vector<Part>    parts;
     };
-    // What goes on when the character is made again.
-    struct State {
-        glm::vec3 velocity{0.0f};
-        bool      grounded = false, crouching = false;
-        float     airTime  = 0.0f;  // since it last stood on something; endless after a jump
-        float     jumpLeft = 0.0f;  // for so long, a press of the jump key still counts
-        float     step     = 0.0f;  // height that it is shown at above where it is, to glide over stairs
-        float     lowered  = 0.0f;  // by how much the eyes are lower than when it stands
-        float     crouchHeight = 1.0f;  // the setting, when it last crouched
-    };
+    using State = CharacterState;
     struct Touch {
         JPH::BodyID body;
         glm::vec3   point, normal;  // towards the body
@@ -62,8 +49,9 @@ public:
     // Finds out whether it stands on something, once everything around it exists.
     void settle(JPH::TempAllocator& memory);
     // `by` and `turn` replace what the input says: metres and radians for this step.
-    void step(const PlayerController& p, const CharacterInput& input, const std::optional<glm::vec3>& by, float turn, float gravity, float dt, JPH::TempAllocator& memory);
+    void step(const PlayerController& p, const PlayerInput& input, const std::optional<glm::vec3>& by, float turn, float gravity, float dt, JPH::TempAllocator& memory);
     void place(const glm::vec3& shownAt, const glm::quat& rotation);  // somewhere else
+    void restore(const glm::vec3& position, const glm::quat& rotation, const State& state, JPH::TempAllocator& memory);  // as it was once, to go on from there
 
     State&                    state() { return state_; }
     const State&              state() const { return state_; }
@@ -74,6 +62,7 @@ public:
     float                     standing() const { return height_; }  // height of its own shape when it doesn't crouch
     const JPH::Shape*         crouched() const { return state_.crouching ? crouched_.GetPtr() : nullptr; }  // its shape while it does
     float                     mass() const { return body_->GetMass(); }
+    JPH::BodyID               ground() const { return state_.grounded ? body_->GetGroundBodyID() : JPH::BodyID(); }
     // Of the last step. What it touches at its end begins and ends once per body.
     const std::vector<Touch>&       began() const { return began_; }
     const std::vector<JPH::BodyID>& ended() const { return ended_; }

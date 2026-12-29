@@ -30,7 +30,7 @@ public:
     enum class State { Off, Hosting, Joining, Joined };
     struct Happened {
         enum class Kind { Connected, Disconnected, PlayerJoined, PlayerLeft, Message, State } kind;
-        uint32_t    player = 0;  // Message: who sent it; 0 = the server
+        uint32_t    player = 0;  // Message, State: who sent it; 0 = the server
         std::string name;        // of the player, or of the message
         std::string text;        // Disconnected: why, or "" if this game wanted it. Message, State: what is in it, which may be anything
     };
@@ -50,8 +50,11 @@ public:
     // lost or be overtaken, for what is soon out of date; otherwise everything arrives in order. Does nothing without a connection.
     bool send(uint32_t to, bool fast, const std::string& name, const std::string& text, std::string& problem);
 
-    // From the server to one player, or to all with 0: how things are, see SharedWorld. Large ones only if not `fast`. False if it is too large.
+    // From the server to one player, or to all with 0: how things are, see SharedWorld. From a player to the server: what they do. Large ones
+    // only if not `fast`. False if it is too large.
     bool sendState(uint32_t to, bool fast, const std::vector<uint8_t>& state);
+    // On the server: ends the connection of a player, because of the game or because they send nonsense.
+    void remove(uint32_t player, bool nonsense = false);
 
     std::vector<Happened> update();  // once per frame
 

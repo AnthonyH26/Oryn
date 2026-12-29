@@ -7,12 +7,19 @@
 
 namespace scripting {
 
+// In multiplayer games, most scripts of shared entities only run on the server.
+struct Sleep {
+    bool     now        = false;  // it runs there, not here
+    bool     everywhere = false;  // it says that it runs on all computers
+    EntityId entity     = 0;
+};
+
 // A function that a script wants to be called later.
 struct Later {
     PyObject*             f;
     std::filesystem::path folder;
     ScriptHost*           host;
-    std::shared_ptr<bool> asleep;  // of the script that wanted it, if any: then it is not called
+    std::shared_ptr<Sleep> asleep;  // of the script that wanted it, if any: then it is not called
 
     explicit Later(nb::handle function);
     Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* host);
@@ -38,6 +45,7 @@ public:
     void                remoteChanged(EntityId entity) override;
     json                shared(EntityId entity) override;
     void                share(EntityId entity, const json& values) override;
+    void                called(EntityId entity, size_t script, const std::string& function, const json& arguments, uint32_t from) override;
     json                value(EntityId entity, const std::string& name) override;
     void                reload() override;
     std::vector<Status> status() const override;
@@ -46,6 +54,11 @@ public:
     uint32_t   serial() const { return serial_; }
     nb::object find(EntityId entity, const std::string& className);  // the running script, or None
     void       report(EntityId entity, const Problem& problem);
+
+    // A function with @on_server and the like is called: whether to do it here. If not only here, it has told the others.
+    bool     route(nb::handle self, const std::string& function, const std::string& where, bool anybody, nb::handle arguments);
+    uint32_t caller() const { return caller_; }  // the player who has called what runs now; 0 = nobody elsewhere
+    bool     forEverybody() const;               // the script that runs now is one that only the server runs
 
     // Timers and listeners of scripts, which go on in saved games.
     oryn::TimerId after(float seconds, nb::handle f);
@@ -71,7 +84,7 @@ private:
         nb::object  callbacks[kCallbacks];
         bool        started = false, gone = false;
         Problem     problem;  // it has stopped, if there is one
-        std::shared_ptr<bool>    asleep = std::make_shared<bool>(false);  // runs on the server instead
+        std::shared_ptr<Sleep>    asleep = std::make_shared<Sleep>();  // runs on the server instead
         std::vector<std::string> shares;  // attributes that everybody has
     };
 
@@ -109,7 +122,8 @@ private:
     nb::object                                            data_;     // game.data, once somebody has asked for it
     json                                                  kept_;     // until then
     bool                                                  swept_ = true;
-    std::shared_ptr<bool>                                 running_;  // `asleep` of the script that runs now
+    std::shared_ptr<Sleep>                                 running_;  // `asleep` of the script that runs now
+    uint32_t                                              caller_ = 0;
     friend struct Later;
     int                                                   depth_ = 0;  // of loops over the instances
 };

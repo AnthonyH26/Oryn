@@ -496,11 +496,13 @@ struct Scripts {
     bool operator==(const Scripts&) const = default;
 };
 
-// In a multiplayer game, the entity is the same for everybody: the server decides about it, and the others see what happens to it there.
-// Without a connection, it is like any other. See SharedWorld.
+// In a multiplayer game, the entity and everything beneath it is the same for everybody: the server decides about it, and the others see
+// what happens to it there. Without a connection, it is like any other. See SharedWorld.
 struct NetworkObject {
-    bool movement  = true;  // place, rotation and scale
-    bool animation = true;  // what the Animator plays, and its parameters
+    bool     movement  = true;   // place, rotation and scale
+    bool     animation = true;   // what the Animator plays, and its parameters
+    uint32_t owner     = 0;      // the number of the player whose input it gets, see network::Player; 0 = the server's own
+    bool     stays     = false;  // when the owner leaves, it belongs to the server again; otherwise it is removed
 
     bool operator==(const NetworkObject&) const = default;
 };
