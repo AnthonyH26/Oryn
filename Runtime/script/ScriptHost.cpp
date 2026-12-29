@@ -14,7 +14,8 @@
 namespace scripting {
 
 const char* const ScriptHost::kNames[kCallbacks] = {"start", "update", "on_collision", "on_collision_end", "on_trigger_enter",
-                                                    "on_trigger_exit", "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_setting", "on_load", "on_destroy"};
+                                                    "on_trigger_exit", "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_setting",
+                                                    "on_connected", "on_disconnected", "on_player_join", "on_player_leave", "on_load", "on_destroy"};
 
 namespace {
 uint32_t nextSerial = 1;
@@ -451,18 +452,20 @@ void ScriptHost::event(const oryn::Event& e) {
     using T = oryn::Event::Type;
     if (e.type == T::Created) return changed(e.entity);
     if (byEntity_.empty()) return;
-    if (e.type == T::Setting) {  // concerns everybody
+    const Callback general = e.type == T::Setting ? Setting : e.type == T::Connected ? Connected : e.type == T::Disconnected ? Disconnected : e.type == T::PlayerJoin ? PlayerJoin
+                             : e.type == T::PlayerLeave ? PlayerLeave : kCallbacks;
+    if (general != kCallbacks) {  // concerns everybody
         {
             const Depth depth(depth_);
             nb::object  argument;
             for (size_t n = 0; n < instances_.size(); ++n) {
                 Instance& i = *instances_[n];
-                if (i.gone || !i.callbacks[Setting].is_valid()) continue;
+                if (i.gone || !i.callbacks[general].is_valid()) continue;
                 if (!argument.is_valid()) {
                     const Call call(this, i.module->folder);
                     argument = toPython(e, 0);
                 }
-                call(i, Setting, argument);
+                call(i, general, argument);
             }
         }
         return sweep();

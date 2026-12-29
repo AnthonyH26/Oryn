@@ -453,6 +453,10 @@ json makeDefinitions() {
              {{"name", text("Also of the finished program")}, {"startScene", text("Such as scenes/Main.scene")},
               {"window", {{"type", "object"}, {"properties", {{"width", {{"type", "integer"}}}, {"height", {{"type", "integer"}}}, {"fullscreen", flag("Covers the whole display")}}}, {"additionalProperties", false}}},
               {"hdr", flag("Whether the game can use HDR screens. Where there is none, or HDR is off in Windows, it looks as usual")},
+              {"multiplayer", {{"type", "object"}, {"additionalProperties", false}, {"description", "Whether players can play together. Only the given values change"},
+                               {"properties", {{"kind", choice("off, peerToPeer: players connect directly and one of them hosts, dedicated: they join a server on which nobody plays (the finished game or OrynPlayer with --server), or both", {"off", "peerToPeer", "dedicated", "both"})},
+                                               {"maxPlayers", {{"type", "integer"}, {"minimum", 2}, {"maximum", network::kMaxPlayers}}}, {"port", {{"type", "integer"}, {"minimum", 1024}, {"maximum", 65535}}},
+                                               {"version", text("Of the game; only players with the same one can play together")}}}}},
               {"include", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All files and folders for the finished game that no scene uses and no script names, such as those whose names scripts put together"}}},
               {"leaveOut", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All scenes that do not belong to the finished game"}}},
               {"settings", {{"type", "array"}, {"description", "Adds or changes settings of the players, which are kept for each of them. Known to the engine, which does what they say: fullscreen and resolution (they start as in window), vsync, fps_limit (\"None\", 30, 60...), quality (Automatic, Low, Medium, High, Very high; options says which of them there are), render_scale (0.5 to 1), hdr and hdr_brightness (only if hdr of the project is true), volume and volume:<sound group> (0 to 1), sensitivity (0.1 to 3), invert_x, invert_y, keys (whether players can change the input mapping; no start). Others are the game's own, such as difficulty, for scripts: game.settings[\"difficulty\"]"},
@@ -475,7 +479,8 @@ json makeDefinitions() {
         tool("build_game", "Build game",
              "Makes a finished game from the open project: a folder with a program that runs without the editor, and only the assets that are used, prepared for fast loading. Only what has been saved is in it. "
              "Answers when it is done or after 40 seconds; then ask get_project for the rest.",
-             {{"folder", text("Relative to the project folder; default build/<name>. Has to be new, empty, or an earlier build, which is replaced")}}, none),
+             {{"server", {{"type", "boolean"}, {"description", "Make a dedicated server instead: a program without a window that others can join. The project's multiplayer kind has to be dedicated or both"}}},
+              {"folder", text("Relative to the project folder; default build/<name>, or build/<name> Server. Has to be new, empty, or an earlier build, which is replaced")}}, none),
         tool("create_entities", "Create entities",
              "Adds entities made of the given components; {} adds one with defaults. Omitted properties get defaults; without a position, a free spot on the ground is used. "
              "Anything with a mesh also gets a material and a rigidBody (dynamic, but static for Plane) unless that is null. A player without a mesh gets a human "
@@ -543,6 +548,10 @@ json makeDefinitions() {
              "Saves the running game with everything that goes on in it, or goes on in a saved one, such as to try out the same moment again and again, or to test that the scripts of a game can be saved. "
              "Loading starts the game if it is not running, and leaves it paused. Returns the list of saved games, and in `warning` what scripts have that cannot be saved.",
              {{"action", choice("", {"list", "save", "load", "delete"})}, {"name", text("Such as Slot 1; a game that is there already gets replaced")}}, {"action"}),
+        tool("multiplayer", "Multiplayer",
+             "Lets others join the running game, or joins another one, if the project allows it (set_project). Returns the state and all players. Joining takes a moment: ask for the status again, or look for the events connected and disconnected. Scripts do the same with game.network.",
+             {{"action", choice("Default status", {"status", "host", "join", "leave"})}, {"name", text("Of the player here")}, {"address", text("join: such as 192.168.1.20 or example.com:7777; 127.0.0.1 is this computer")},
+              {"dedicated", flag("host: nobody plays here, as with --server")}, {"everybody", flag("host: true lets other computers join, about which the firewall may ask the user. Default false: only this computer")}}, none),
         tool("raycast", "Cast ray",
              "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers.",
              {{"from", vector3("Start in the world")}, {"direction", vector3("Of any length")}, {"to", vector3("Instead of direction: end in the world")},
@@ -701,6 +710,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "save_scene") return saveScene(args, summary);
     if (name == "change_game") return changeGame(args, summary);
     if (name == "saved_games") return savedGames(args, summary);
+    if (name == "multiplayer") return multiplayer(args, summary);
     if (name == "raycast") return raycast(args, summary);
     if (name == "find_path") return findPath(args, summary);
     if (name == "get_ui") return getUi(summary);
@@ -1332,7 +1342,10 @@ json AgentTools::gameEvents(uint64_t since, size_t limit) const {
         if (e.type == T::SoundStart || e.type == T::SoundEnd) j["file"] = e.text;
         if (e.type == T::Log || e.type == T::Error) j["text"] = e.text;
         if (e.type == T::Setting) j["setting"] = e.name, j["text"] = e.text;
-        const bool general = e.type == T::Log || e.type == T::Setting || (e.type == T::Error && !e.entity);  // not about an entity
+        const bool network = e.type == T::Connected || e.type == T::Disconnected || e.type == T::PlayerJoin || e.type == T::PlayerLeave;
+        if (e.player) j["player"] = {{"id", e.player}, {"name", e.name}};
+        if (e.type == T::Disconnected && !e.text.empty()) j["text"] = e.text;
+        const bool general = network || e.type == T::Log || e.type == T::Setting || (e.type == T::Error && !e.entity);  // not about an entity
         if (!general && (e.entity || (e.type != T::SoundStart && e.type != T::SoundEnd))) j["entity"] = who(e.entity, e.name);
         if (e.type == T::CollisionBegin || e.type == T::CollisionEnd || e.type == T::TriggerEnter || e.type == T::TriggerExit) j["other"] = who(e.other, e.otherName);
         if ((e.type == T::Arrive || e.type == T::Change) && !e.text.empty()) j["text"] = e.text;
@@ -1482,6 +1495,35 @@ json AgentTools::setInput(const json& args, std::string& summary) {
     host_.commitEdit();
     summary = "changed the input mapping";
     return {{"actions", SceneJson::toJson(map)}};
+}
+
+json AgentTools::multiplayer(const json& args, std::string& summary) {
+    Runtime*          game   = host_.runtime();
+    const std::string action = args.value("action", "status"), name = args.value("name", "");
+    std::string       problem;
+    if (action != "status" && !game) throw std::runtime_error("the game is not running; use control_play first");
+    if (action == "host") {
+        if (!game->host(name, args.value("dedicated", false), 0, !args.value("everybody", false), problem)) throw std::runtime_error(problem);
+        summary = "hosts the game";
+    } else if (action == "join") {
+        if (!args.contains("address")) throw std::runtime_error("\"address\" is needed to join");
+        if (!game->join(args["address"].get<std::string>(), name, problem)) throw std::runtime_error(problem);
+        summary = "joins a game";
+    } else if (action == "leave") {
+        game->leave();
+        summary = "left the game with others";
+    } else if (action == "status") summary = "looked who plays along";
+    else throw std::runtime_error("\"action\" must be status, host, join or leave");
+    if (!game) return {{"state", "off"}, {"players", json::array()}, {"note", "the game is not running"}};
+    const network::Session& s      = game->session();
+    json                    result = {{"state", network::stateName(s.state())}, {"server", game->game().server()}, {"dedicated", s.dedicated()}, {"me", s.me()}, {"players", json::array()}};
+    if (s.server()) result["port"] = s.port();
+    for (const network::Player& p : s.players()) {
+        json j = {{"id", p.id}, {"name", p.name}};
+        if (p.ping >= 0) j["ping"] = p.ping;
+        result["players"].push_back(std::move(j));
+    }
+    return result;
 }
 
 json AgentTools::savedGames(const json& args, std::string& summary) {
@@ -1808,7 +1850,7 @@ json buildJson(const GameBuild& b) {
     if (b.number == 0) return json();
     if (b.running) return {{"state", "running"}, {"progress", b.progress}, {"doing", b.doing}};
     if (!b.error.empty()) return {{"state", "failed"}, {"error", b.error}};
-    json j = {{"state", "finished"}, {"folder", b.folder}, {"program", b.program}, {"megabytes", static_cast<double>(b.bytes) / 1048576.0}, {"scenes", b.scenes},
+    json j = {{"state", "finished"}, {"server", b.server}, {"folder", b.folder}, {"program", b.program}, {"megabytes", static_cast<double>(b.bytes) / 1048576.0}, {"scenes", b.scenes},
               {"assets", b.assets}, {"newlyPrepared", b.prepared}, {"seconds", b.seconds}};
     if (!b.notes.empty()) j["notes"] = b.notes;
     return j;
@@ -1820,7 +1862,8 @@ json AgentTools::project() const {
     if (!p) return {{"project", nullptr}, {"note", "no project is open; use open_project or create_project"}};
     json j = {{"file", p->filePath()}, {"folder", p->folder}, {"name", p->name}, {"startScene", p->startScene}, {"assets", p->assets},
               {"window", {{"width", p->window.width}, {"height", p->window.height}, {"fullscreen", p->window.fullscreen}}},
-              {"scenes", p->scenes()}, {"include", p->include}, {"leaveOut", p->leaveOut}, {"ownInput", p->input.has_value()}, {"hdr", p->hdr}};
+              {"scenes", p->scenes()}, {"include", p->include}, {"leaveOut", p->leaveOut}, {"ownInput", p->input.has_value()}, {"hdr", p->hdr},
+              {"multiplayer", {{"kind", Project::multiplayerName(p->multiplayer.kind)}, {"maxPlayers", p->multiplayer.maxPlayers}, {"port", p->multiplayer.port}, {"version", p->multiplayer.version}}}};
     for (const GameSetting& s : p->allSettings()) j["settings"].push_back(SceneJson::toJson(s));
     const GameBuild made = host_.gameBuild();
     if (const json b = buildJson(made); !b.is_null() && made.project == p->folder) j["build"] = b;
@@ -1833,6 +1876,18 @@ json AgentTools::setProject(const json& args, std::string& summary) {
     p.name       = args.value("name", p.name);
     p.hdr        = args.value("hdr", p.hdr);
     p.startScene = args.value("startScene", p.startScene);
+    if (args.contains("multiplayer")) {
+        const json& m = args["multiplayer"];
+        if (m.contains("kind")) {
+            int k = 0;
+            while (k < static_cast<int>(Project::Multiplayer::Kind::Count) && m["kind"] != Project::multiplayerName(static_cast<Project::Multiplayer::Kind>(k))) ++k;
+            if (k == static_cast<int>(Project::Multiplayer::Kind::Count)) throw std::runtime_error("\"kind\" of multiplayer must be off, peerToPeer, dedicated or both");
+            p.multiplayer.kind = static_cast<Project::Multiplayer::Kind>(k);
+        }
+        p.multiplayer.maxPlayers = m.value("maxPlayers", p.multiplayer.maxPlayers);
+        p.multiplayer.port       = m.value("port", p.multiplayer.port);
+        p.multiplayer.version    = m.value("version", p.multiplayer.version);
+    }
     std::error_code ec;
     if (!p.startScene.empty() && !std::filesystem::exists(files::toPath(p.path(p.startScene)), ec)) throw std::runtime_error("there is no scene " + p.startScene);
     if (args.contains("window")) {
@@ -1912,7 +1967,7 @@ void AgentTools::buildGame(const json& args, const Respond& respond) {
         if (host_.project()->relative(output).empty()) throw std::runtime_error("the folder must be inside of the project folder");
     }
     std::string message;
-    if (!host_.buildGame(output, message)) throw std::runtime_error(message);
+    if (!host_.buildGame(output, args.value("server", false), message)) throw std::runtime_error(message);
     waiting_.push_back({host_.gameBuild().number, std::chrono::steady_clock::now() + std::chrono::seconds(40), respond});
     update();
 }

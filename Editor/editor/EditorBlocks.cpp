@@ -697,6 +697,64 @@ void Editor::chooseLayer(std::string& layer) {
 }
 
 // Also useful to try out something in the middle of a level again and again.
+void Editor::drawMultiplayer() {
+    if (!showMultiplayer_ || !project_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(80), viewportPos_.y + ui::px(110)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(420), ui::px(320)), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Multiplayer", &showMultiplayer_, ImGuiWindowFlags_NoDocking)) return ImGui::End();
+    using State = network::Session::State;
+    ImGui::PushTextWrapPos(0.0f);
+    if (project_.multiplayer.kind == Project::Multiplayer::Kind::Off) {
+        ImGui::TextDisabled("It is off in this project.");
+        if (ImGui::Button("Open the project settings")) showProject_ = true;
+        ImGui::PopTextWrapPos();
+        return ImGui::End();
+    }
+    const State state = runtime_ ? runtime_->session().state() : State::Off;
+    std::string problem;
+    if (!runtime_) ImGui::TextDisabled("Play the game to host it, or to join one. Menus of the game can do the same with game.network.");
+    else if (state == State::Off) {
+        ui::propertyLabel("Your name");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##name", "Player", &playerName_);
+        ImGui::Checkbox("Only for this computer", &hostLocal_);
+        ImGui::SetItemTooltip("Nobody else can join. Windows may ask about its firewall otherwise");
+        const float half = (ImGui::GetContentRegionAvail().x - ui::px(6)) * 0.5f;
+        ImGui::BeginDisabled(!project_.multiplayer.peerToPeer());
+        if (ImGui::Button("Host", ImVec2(half, 0)) && !runtime_->host(playerName_, false, 0, hostLocal_, problem)) notify(problem, true);
+        ImGui::EndDisabled();
+        ImGui::SameLine(0.0f, ui::px(6));
+        ImGui::BeginDisabled(!project_.multiplayer.dedicated());
+        if (ImGui::Button("Be a server", ImVec2(half, 0)) && !runtime_->host("", true, 0, hostLocal_, problem)) notify(problem, true);
+        ImGui::SetItemTooltip("As if started with --server: nobody plays here");
+        ImGui::EndDisabled();
+        ImGui::Dummy(ImVec2(0, ui::px(4)));
+        ui::propertyLabel("Address");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputText("##address", &joinAddress_);
+        ImGui::BeginDisabled(joinAddress_.empty());
+        if (ImGui::Button("Join", ImVec2(-FLT_MIN, 0)) && !runtime_->join(joinAddress_, playerName_, problem)) notify(problem, true);
+        ImGui::EndDisabled();
+    } else {
+        const network::Session& s = runtime_->session();
+        if (state == State::Hosting) ImGui::Text("%s on port %d", s.dedicated() ? "Server" : "Hosting", s.port());
+        else ImGui::TextUnformatted(state == State::Joining ? "Joining..." : "Joined");
+        for (const network::Player& p : s.players()) {
+            ImGui::BulletText("%s%s", p.name.c_str(), p.id == s.me() ? " (you)" : "");
+            if (p.ping >= 0 && !(p.id == s.me() && s.server())) ImGui::SameLine(), ImGui::TextDisabled("%d ms", p.ping);
+        }
+        if (s.players().empty() && state == State::Hosting) ImGui::TextDisabled("Nobody is here yet.");
+        if (ImGui::Button("Leave", ImVec2(-FLT_MIN, 0))) runtime_->leave();
+    }
+    if (runtime_ && state == State::Off) {  // why it ended
+        const auto& events = runtime_->events();
+        const auto  last   = std::find_if(events.rbegin(), events.rend(), [](const oryn::Event& e) { return e.type == oryn::Event::Type::Disconnected || e.type == oryn::Event::Type::Connected; });
+        if (last != events.rend() && !last->text.empty()) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color::kDanger), "%s", last->text.c_str());
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+}
+
 void Editor::drawSavedGames() {
     if (!showSaves_) return;
     ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(60), viewportPos_.y + ui::px(90)), ImGuiCond_FirstUseEver);

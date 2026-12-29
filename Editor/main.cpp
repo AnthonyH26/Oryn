@@ -56,8 +56,9 @@ void run(Window& window, Renderer& renderer, Editor& editor, Scene& scene, Camer
         window.pollEvents();
         if (window.shouldClose() && editor.allowClose()) break;
         if (window.isMinimized()) {
-            window.waitEvents(5.0);  // don't spin while minimized
-            editor.updateInBackground();
+            window.waitEvents(editor.connected() ? 0.01 : 5.0);  // don't spin while minimized, but others may play along
+            const auto now = std::chrono::steady_clock::now();
+            editor.updateInBackground(std::chrono::duration<float>(now - last).count());
             last = std::chrono::steady_clock::now();
             continue;
         }

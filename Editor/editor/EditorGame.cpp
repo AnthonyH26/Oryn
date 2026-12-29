@@ -174,6 +174,10 @@ void Editor::drawEvents() {
                     case T::Arrive: text = a + (e.text.empty() ? " has arrived" : " cannot get to its goal") + (e.other ? ": " + b : ""); break;
                     case T::Click: text = a + " was clicked"; break;
                     case T::Change: text = a + " is now " + e.text; break;
+                    case T::Connected: text = e.name.empty() ? "Connected" : "Connected as " + e.name; break;
+                    case T::Disconnected: text = e.text.empty() ? "Disconnected" : "Disconnected: " + e.text; break;
+                    case T::PlayerJoin: text = e.name + " has joined"; break;
+                    case T::PlayerLeave: text = e.name + " has left"; break;
                     case T::Setting: text = "Setting " + e.name + (e.text.empty() ? " changed" : " is now " + e.text); break;
                     case T::Created: text = a + " was created"; break;
                     case T::Animation: text = a + ": " + e.text; break;

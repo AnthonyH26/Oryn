@@ -321,6 +321,7 @@ void Editor::startPlaying() {
     previewed_    = 0;
     Runtime::keepSaves(savesFolder(), project_.folder);
     Runtime::keepSettings(project_.allSettings(), playerSettingsFile(project_, scenePath_, false));
+    Runtime::keepMultiplayer(project_.multiplayer, project_.name);
     particles_.clear();
     runtime_      = std::make_unique<Runtime>(scene_, camera_, &output_, scenePath_);
     listen("");
@@ -345,6 +346,10 @@ void Editor::updatePlay(float deltaSeconds) {
     } else if (recapture_ && playing() && !paused_ && mouseLook() && devices_.focused()) {
         recapture_ = false;
         captureMouse(true);
+    }
+    if (paused_ && connected()) {  // the others don't wait
+        runtime_->updateNetwork();
+        runtime_->flush();
     }
     if (!playing() || paused_) return;
 

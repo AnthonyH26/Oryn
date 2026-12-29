@@ -21,13 +21,34 @@ them it uses, and a game without them neither shows nor pays for them.
 
 A switch in the project. Without it, a game opens no connection and has none of this running.
 
-- [ ] **Plan first**: usually, one computer decides what happens (the server), and those of the players show it. How it fits physics, scripts and saved games has to be clear before any code.
-- [ ] **Connections**: starting a game that others can join, joining by address, leaving, and losing the connection. With a library for it, encrypted.
-- [ ] **What is shared**: a *Network* component that says which objects all players see, and who controls them. Movement is smoothed between messages.
-- [ ] **In scripts and C++**: calling functions on the server or on all players, and events for joining and leaving.
+### The plan
+
+- **Each project decides** between *peer-to-peer* (players connect directly, and one of them hosts), *dedicated servers* (the game started with `--server`, without a window; nobody plays there)
+  or both. Either way, one computer decides: what counts happens there; the others send what their player wants to do and show what they are told.
+- **Library**: GameNetworkingSockets of Valve (BSD licence), with protobuf. It encrypts, sends both reliably and as fast as possible, and can pretend delay and lost messages. Encryption
+  alone doesn't prove who the server is.
+- **What is shared**: only entities with a *Network* component. Its owner is a player or the server. Ids of entities differ on each computer, so the server gives those that are shared a
+  number of their own. Everything else (menus, cameras, particles, most sounds) stays with each player.
+- **Physics** of shared bodies runs on the server. The others see them a moment (about 0.1 s) late, but smooth, as kinematic bodies that their own player still bumps into.
+- **Own player**: moves at once, with the same steps of 1/60 s as on the server. Inputs are numbered; when the server's answer differs, the character goes back there and repeats what came
+  after. `Character` can do that, because a step depends only on its state, the input and what is around it.
+- **Scripts** of shared entities run on the server; a script can say that it runs everywhere. Each player's input reaches the scripts of the entities they own. Marked functions can be
+  called on the server or on all players. Only numbers, texts, places, entities and lists of these are sent, never code.
+- **Scenes** are changed by the server; everybody loads them from their own copy of the game. Who has another version of the game cannot join.
+- **Saved games**: only the server saves and loads. **Pausing** and slow motion are up to the server, too.
+- **Limits at first**: up to 16 players, and one who joins later gets the state of all shared entities at once. Joining over the internet needs an open port on the router of the server.
+
+### In this order
+
+- [x] **Connections**: the switch in the project, hosting and joining by address, leaving, losing the connection, different versions; events for all of it. In the editor, scripts, C++ and for agents.
+- [x] **Dedicated servers**: `--server`, without a window or graphics card, and *Build server* to give one to others.
+- [ ] **Text fields in menus**, so that players can type an address and their name. There are none in the game's user interface yet.
+- [ ] **Shared entities**: the *Network* component, creating and removing them, movement, animations, and values of scripts.
+- [ ] **Scripts and C++**: who owns what, the input of each player, and calling functions elsewhere.
 - [ ] **Players' own movement** without delay, corrected by the server.
 - [ ] **Trying it out**: several players from the editor at once, with delay and lost messages on purpose. Agents can control them, too.
-- [ ] **Safety**: whatever comes over the network is checked, and never runs as a script.
+- [ ] **Safety**: whatever comes over the network has limits and is checked; tests send damaged and made-up messages.
+- [ ] **Documentation**: a guide, and a part of the tutorial in which the gem hunt is played by two.
 - [ ] **Finding each other** over the internet needs a service that runs somewhere. Which one is a choice of the project.
 - [ ] **Several players at one computer**: all gamepads act as one, and there is one input mapping, one view and no split screen.
 

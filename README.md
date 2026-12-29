@@ -8,7 +8,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer, Basis Universal, miniaudio, nanobind, bc7enc, Recast/Detour, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
+meshoptimizer, Basis Universal, miniaudio, nanobind, bc7enc, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
 Python does not have to be installed; what scripts need is copied beside the programs (16 MB in `python/`, and two DLLs).
 
 ```powershell
@@ -84,6 +84,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
 - **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
 - **Game settings**: what players can change, such as volumes, full screen and keys, with a menu to start from; see [below](#game-settings).
+- **Playing together**: peer-to-peer or with dedicated servers, as each project decides; so far, players can connect. See [below](#playing-together).
 - **Sound**: effects and music that come from objects in the world or are heard everywhere, with volumes for groups; see [below](#sound).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
@@ -253,6 +254,18 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
   The editor and its screenshots always show the usual picture.
 - **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.
 
+## Playing together
+
+*View > Project > Multiplayer* turns it on for a project and decides how: **peer-to-peer** (players connect directly, and one of them hosts), **dedicated servers** (nobody plays there), or both.
+Off, which is how projects start, the game opens no connection. So far, players can meet; sharing objects between them [comes next](TODO.md#1-multiplayer).
+
+- **In scripts**, `game.network.host("Ada")` and `game.network.join("192.168.1.20", "Ben")` connect; `on_connected`, `on_disconnected`, `on_player_join` and `on_player_leave` tell what happens,
+  and `game.network.players` who is there. The connection stays when the scene changes.
+- **A dedicated server** is made with *Build server* below *Build* in *View > Project*, if the project uses dedicated servers: `build/<name> Server`, whose program needs no window, sound or graphics card,
+  and leaves out the textures and skies of scenes. `--port 7778` chooses another port, and `--local` only lets this computer join. While you work, `OrynPlayer "My Game.oryn" --server` does the same without a build.
+- **To try it**, *View > Multiplayer* hosts the running game or joins another one, such as that of `OrynPlayer` on the same computer (`127.0.0.1`).
+- Up to 16 players with the same *Version* of the game. Connections are encrypted, but nothing proves who the server is. To be reached over the internet, the router of the server has to let the port (UDP) through.
+
 ## Building blocks for games
 
 **Menus and displays** are drawn by the engine itself, in the editor as well as in a finished game. *UI* in the Hierarchy adds panels, texts, pictures, buttons, sliders,
@@ -387,6 +400,7 @@ Agents then work in the same live scene as you: every change they make is visibl
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
 | `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
 | `set_quality` | How finely the editor draws, to compare the levels |
+| `multiplayer` | Host the running game, join another one, and see who is there |
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
 | `add_settings_menu`, `player_settings` | A menu for what players can change (which `set_project` decides), and what the player has set |
@@ -413,6 +427,7 @@ ctest --test-dir build -C Debug -j4
 
 | Path | Purpose |
 |---|---|
+| `Runtime/network/Session.*`, `Packet.h` | Connections between players; reading messages that may be damaged |
 | `Runtime/project/Project.*` | Project folders and their settings |
 | `Runtime/player/main.cpp` | `OrynPlayer`, which finished games are a copy of |
 | `Runtime/assets/Prepared.*` | Models and textures as they are in finished games |

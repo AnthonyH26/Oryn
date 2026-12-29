@@ -105,6 +105,14 @@ class Script:
     def on_setting(self, event: Event) -> None:
         """The player has changed a setting: event.name, such as "volume" or one of your own. Every script hears of it.
         game.settings[event.name] is the new value; for the keys, the name is "keys"."""
+    # Playing together: every script hears of these. See game.network.
+    def on_connected(self, event: Event) -> None:
+        """This game hosts now, or has joined another one. event.player is the number of its own player."""
+    def on_disconnected(self, event: Event) -> None:
+        """The connection has ended, or join() did not work. event.text says why, for the player; it is empty after leave()."""
+    def on_player_join(self, event: Event) -> None:
+        """Somebody else is here now: event.player and event.name."""
+    def on_player_leave(self, event: Event) -> None: ...
     def on_load(self) -> None:
         """A saved game was loaded, instead of start(). All attributes have their values again, and timers and listeners go on; only
         what cannot be saved, such as an open file, has to be set again. self.entity and everything else exists already."""
@@ -478,6 +486,9 @@ class Event:
     @property
     def text(self) -> str:
         """Name of an animation event, file of a sound, or a message."""
+    @property
+    def player(self) -> int:
+        """The number of the player who joined or left, whose name is `name`."""
 
 class Hit:
     @property
@@ -491,7 +502,8 @@ class Hit:
     def distance(self) -> float: ...
 
 type EventType = Literal["collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed",
-                         "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error"]
+                         "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error",
+                         "connected", "disconnected", "playerJoin", "playerLeave"]
 
 class SavedGame:
     name: str
@@ -521,6 +533,37 @@ class Settings:
         """The key that the player uses now, by its action and its key in the input mapping: key("Jump/Space")"""
     def set_key(self, binding: str, key: str) -> None:
         """set_key("Jump/Space", "F"). An action that uses this key already gets the old one."""
+
+class NetworkPlayer:
+    @property
+    def id(self) -> int: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def ping(self) -> int:
+        """Milliseconds to the server and back. The server knows those of everybody, the others only their own; otherwise -1."""
+
+class Network:
+    """Playing together, if it is on in View > Project. The connection stays when the scene changes."""
+    def host(self, name: str = "") -> None:
+        """Others can join this game from now on. `name` is that of the player. A RuntimeError says why it is not possible."""
+    def join(self, address: str, name: str = "") -> None:
+        """Joins the game at an address such as "192.168.1.20" or "example.com:7777". on_connected() or on_disconnected() follows."""
+    def leave(self) -> None: ...
+    @property
+    def state(self) -> Literal["off", "hosting", "joining", "joined"]: ...
+    @property
+    def is_server(self) -> bool:
+        """Whether this computer decides what happens: while hosting, on a dedicated server, and in a game that nobody else is in."""
+    @property
+    def is_dedicated(self) -> bool:
+        """A server on which nobody plays: started with --server."""
+    @property
+    def me(self) -> int:
+        """The number of the player at this computer; 0 without a connection and on a dedicated server."""
+    @property
+    def players(self) -> list[NetworkPlayer]:
+        """Everybody, with this one."""
 
 class Game:
     @property
@@ -592,6 +635,9 @@ class Game:
     @property
     def settings(self) -> Settings:
         """Volumes, keys and more, as the player wants them."""
+    @property
+    def network(self) -> Network:
+        """Playing together with others."""
     def quit(self) -> None:
         """Ends the program, or play mode in the editor."""
     def log(self, text: str) -> None: ...

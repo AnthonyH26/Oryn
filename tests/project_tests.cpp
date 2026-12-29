@@ -353,6 +353,27 @@ struct GameFixture {
     bool has(const std::string& file) const { return fs::exists(files::toPath(options.output) / file); }
 };
 
+// Only for projects that want one; without what is only seen.
+void testServerBuild() {
+    GameFixture f;
+    f.options.server = true;
+    CHECK(errorOf([&] { f.build(); }).find("dedicated") != std::string::npos);
+    f.options.project.multiplayer.kind = Project::Multiplayer::Kind::PeerToPeer;
+    CHECK(errorOf([&] { f.build(); }).find("dedicated") != std::string::npos && !fs::exists(files::toPath(f.options.output)));
+    f.options.project.multiplayer.kind = Project::Multiplayer::Kind::Both;
+    const GameBuildResult r            = f.build();
+    CHECK(fs::path(r.program).filename() == "Test Game Server.exe" && f.has("Test Game Server.exe") && f.has("game/server.txt") && !f.has("Test Game.exe"));
+    CHECK(!f.has("game/assets/bricks.png") && !f.has("game/external") && f.has("game/assets/models/robot.glb") && f.has("game/assets/scripts/play.py") && f.has("game/assets/sounds/chime.wav"));
+    SceneState  state;
+    Camera      camera;
+    std::string message;
+    CHECK(loadScene(f.options.output + "/game/scenes/Main.scene", state, camera, message) && message.empty() && r.notes.empty());
+    CHECK(loadProject(f.options.output + "/game/game.oryn").multiplayer == f.options.project.multiplayer);
+    f.options.server = false;  // the game instead, into the same folder
+    f.build();
+    CHECK(f.has("Test Game.exe") && f.has("game/assets/bricks.png") && !f.has("game/server.txt") && !f.has("Test Game Server.exe"));
+}
+
 void testBuild() {
     GameFixture     f;
     const fs::path  out = files::toPath(f.options.output);
@@ -465,10 +486,10 @@ struct ProjectHost final : EngineHost {
     bool openProject(const std::string& p, std::string& m) override { return attempt(m, [&] { open = loadProject(p); }); }
     bool createProject(const std::string& f, const std::string& n, std::string& m) override { return attempt(m, [&] { open = ::createProject(f, n); }); }
     bool changeProject(const Project& p, std::string& m) override { return attempt(m, [&] { saveProject(p); open = p; }); }
-    bool buildGame(const std::string& output, std::string& m) override {
+    bool buildGame(const std::string& output, bool server, std::string& m) override {
         if (made.running) { m = "busy"; return false; }
         into         = output;
-        made         = {.running = true, .progress = 0.5f, .doing = "Preparing x", .number = made.number + 1, .project = open.folder};
+        made         = {.running = true, .server = server, .progress = 0.5f, .doing = "Preparing x", .number = made.number + 1, .project = open.folder};
         return true;
     }
     GameBuild gameBuild() const override { return made; }
@@ -543,6 +564,10 @@ void testProjectTools() {
     CHECK(!call("player_settings", {{"set", {{"quality", "Medium"}}}}) && !call("set_quality", {{"quality", "Best"}}));
     CHECK(call("set_project", {{"hdr", false}, {"removeSettings", {"quality"}}}) && !host.open.hdr);
     CHECK(call("set_project", {{"removeSettings", {"difficulty"}}}) && host.open.settings.size() == 2);
+    CHECK(call("get_project", json::object()) && last["multiplayer"]["kind"] == "off" && call("multiplayer", json::object()) && last["state"] == "off" && !call("multiplayer", {{"action", "host"}}));
+    CHECK(call("set_project", {{"multiplayer", {{"kind", "both"}, {"maxPlayers", 4}}}}) && last["multiplayer"]["maxPlayers"] == 4 && last["multiplayer"]["port"] == 7777 && host.open.multiplayer.dedicated());
+    CHECK(loadProject(host.open.filePath()) == host.open);
+    for (const json& bad : {json{{"kind", "all"}}, json{{"maxPlayers", 1}}, json{{"maxPlayers", 99}}, json{{"port", 80}}, json{{"version", ""}}, json{{"version", "a\nb"}}}) CHECK(!call("set_project", {{"multiplayer", bad}}));
     CHECK(call("open_project", {{"path", host.open.filePath()}}) && !call("open_project", {{"path", host.open.folder}}) && !call("open_project", {{"path", files::toUtf8(dir / "none.oryn")}}));
 
     for (const char* bad : {"../out", "C:/out"}) CHECK(!call("build_game", {{"folder", bad}}) && host.made.number == 0);
@@ -563,6 +588,10 @@ void testProjectTools() {
     host.made.error   = "no";
     tools.update();
     CHECK(answers == 2 && failed && last["state"] == "failed" && host.into.empty());
+    call("build_game", {{"server", true}});
+    host.made.running = false;
+    tools.update();
+    CHECK(answers == 3 && !failed && last["server"] == true);
 }
 
 // ---- Double-clicking project files, in a place of the registry that Windows does not look at ----
@@ -590,6 +619,7 @@ void testProject() {
     testSceneChange();
     testPrepared();
     testBuild();
+    testServerBuild();
     testProjectTools();
 }
 

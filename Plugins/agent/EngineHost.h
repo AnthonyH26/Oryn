@@ -29,6 +29,7 @@ struct PerformanceStats {
 // The finished game that was made last, or is being made.
 struct GameBuild {
     bool                     running  = false;
+    bool                     server   = false; // a dedicated server instead of the game
     float                    progress = 0.0f;  // 0 to 1
     std::string              doing;
     uint64_t                 number = 0;       // how many there have been; 0 = none yet
@@ -72,7 +73,7 @@ public:
     virtual bool           openProject(const std::string& path, std::string& message) = 0;
     virtual bool           createProject(const std::string& parentFolder, const std::string& name, std::string& message) = 0;
     virtual bool           changeProject(const Project& project, std::string& message) = 0;  // its settings
-    virtual bool           buildGame(const std::string& output, std::string& message) = 0;  // starts it. "" = the usual folder
+    virtual bool           buildGame(const std::string& output, bool server, std::string& message) = 0;  // starts it. "" = the usual folder
     virtual GameBuild      gameBuild() const = 0;
 
     virtual bool isPlaying() const = 0;

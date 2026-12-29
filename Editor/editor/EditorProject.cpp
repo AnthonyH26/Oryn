@@ -67,6 +67,7 @@ struct Editor::BuildJob {
     GameBuildProgress progress;
     GameBuildResult   result;
     std::string       error, project;
+    bool              server = false;
     std::atomic<bool> done{false};
     std::thread       thread;
 
@@ -266,14 +267,16 @@ bool Editor::changeProject(const Project& changed, std::string& message) {
 // Finished games
 // ---------------------------------------------------------------------------
 
-bool Editor::buildGame(const std::string& output, std::string& message) {
+bool Editor::buildGame(const std::string& output, bool server, std::string& message) {
     if (!project_) message = "a finished game is made from a project; open or create one first";
     else if (buildJob_) message = "a game is being made already";
     else if (project_.startScene.empty()) message = "the project has no start scene";
+    else if (server && !project_.multiplayer.dedicated()) message = "the project doesn't use dedicated servers; see Multiplayer in its settings";
     if (!message.empty()) return false;
     GameBuildOptions options;
     options.project       = project_;
-    options.output        = output.empty() ? project_.path("build/" + project_.name) : files::normalized(output);
+    options.output        = output.empty() ? project_.path("build/" + project_.name + (server ? " Server" : "")) : files::normalized(output);
+    options.server        = server;
     options.programFolder = playerFolder();
     options.cacheFolder   = files::toUtf8(files::settingsFile("editor_cache") / "game");
 #ifdef _DEBUG
@@ -285,6 +288,7 @@ bool Editor::buildGame(const std::string& output, std::string& message) {
     buildJob_        = std::make_shared<BuildJob>();
     BuildJob& job    = *buildJob_;
     job.project      = project_.folder;
+    job.server       = server;
     job.thread       = std::thread([&job, options] {
         try {
             job.result = ::buildGame(options, job.progress);
@@ -305,8 +309,9 @@ void Editor::updateBuild() {
     build_.number = n;
     build_.error  = buildJob_->error;
     build_.project = buildJob_->project;
+    build_.server  = buildJob_->server;
     buildJob_.reset();
-    if (!build_.error.empty()) return notify(build_.error == "cancelled" ? "The game was not finished" : "The game could not be made: " + build_.error, build_.error != "cancelled");
+    if (!build_.error.empty()) return notify(build_.error == "cancelled" ? std::string("The build was cancelled") : std::string(build_.server ? "The server" : "The game") + " could not be made: " + build_.error, build_.error != "cancelled");
     build_.folder   = r.folder;
     build_.program  = r.program;
     build_.scenes   = r.scenes;
@@ -315,7 +320,7 @@ void Editor::updateBuild() {
     build_.prepared = r.prepared;
     build_.bytes    = r.bytes;
     build_.seconds  = r.seconds;
-    notify("The game is ready in " + r.folder + (r.notes.empty() ? "" : "; see the notes in View > Project"));
+    notify(std::string(build_.server ? "The server" : "The game") + " is ready in " + r.folder + (r.notes.empty() ? "" : "; see the notes in View > Project"));
 }
 
 GameBuild Editor::gameBuild() const {
@@ -323,6 +328,7 @@ GameBuild Editor::gameBuild() const {
     GameBuild b;
     b.running  = true;
     b.project  = buildJob_->project;
+    b.server   = buildJob_->server;
     b.number   = build_.number + 1;
     b.progress = buildJob_->progress.fraction;
     b.doing    = buildJob_->progress.text();
@@ -453,7 +459,7 @@ void Editor::drawPaths(const char* id, std::vector<std::string>& paths) {
 void Editor::drawProject() {
     if (!showProject_ || !project_) return;
     ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(40), viewportPos_.y + ui::px(50)), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(ui::px(480), ui::px(560)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(480), std::min(ui::px(780), ImGui::GetMainViewport()->Size.y - viewportPos_.y - ui::px(90))), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Project", &showProject_, ImGuiWindowFlags_NoDocking)) return ImGui::End();
 
     // Taken over when an edit is finished. What is typed is kept here until then.
@@ -487,6 +493,31 @@ void Editor::drawProject() {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputInt2("##size", &edited.window.width);
         ImGui::SetItemTooltip("Width and height at 100 %% display scaling. It never gets larger than the screen");
+    }
+    using Kind = Project::Multiplayer::Kind;
+    static const char* const kKinds[] = {"Off", "Peer-to-peer", "Dedicated servers", "Both"};
+    static const char* const kAbout[] = {"The game opens no connection", "Players connect directly, and one of them hosts the game", "Players join a server on which nobody plays. Build server, further down, makes it", "Players can host, and there can be servers, too"};
+    ui::propertyLabel("Multiplayer");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##multiplayer", kKinds[static_cast<int>(edited.multiplayer.kind)])) {
+        for (int k = 0; k < static_cast<int>(Kind::Count); ++k) {
+            if (ImGui::Selectable(kKinds[k], static_cast<int>(edited.multiplayer.kind) == k)) edited.multiplayer.kind = static_cast<Kind>(k);
+            ImGui::SetItemTooltip("%s", kAbout[k]);
+        }
+        ImGui::EndCombo();
+    }
+    if (edited.multiplayer.kind != Kind::Off) {
+        ui::propertyLabel("Players");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderInt("##players", &edited.multiplayer.maxPlayers, 2, network::kMaxPlayers, "up to %d", ImGuiSliderFlags_AlwaysClamp);
+        ui::propertyLabel("Port");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputInt("##port", &edited.multiplayer.port, 0);
+        ImGui::SetItemTooltip("UDP. To be reached over the internet, the router of the server has to let it through");
+        ui::propertyLabel("Version");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputText("##version", &edited.multiplayer.version);
+        ImGui::SetItemTooltip("Of the game. Only players with the same one can play together, so change it whenever you give out a new version");
     }
 
     ImGui::Dummy(ImVec2(0, ui::px(4)));
@@ -539,9 +570,18 @@ void Editor::drawBuild() {
     }
     const bool dirty = isDirty();
     ImGui::BeginDisabled(playing());
-    if (ImGui::Button(dirty ? "Save and build" : "Build", ImVec2(full, ui::px(30)))) {
+    const auto build = [&](bool server) {
         std::string error;
-        if ((!dirty || save(false)) && !buildGame("", error)) notify("The game cannot be made: " + error, true);
+        if ((!dirty || save(false)) && !buildGame("", server, error)) notify(std::string(server ? "The server" : "The game") + " cannot be made: " + error, true);
+    };
+    if (ImGui::Button(dirty ? "Save and build" : "Build", ImVec2(full, ui::px(30)))) build(false);
+    if (project_.multiplayer.kind != Project::Multiplayer::Kind::Off) {
+        ImGui::BeginDisabled(!project_.multiplayer.dedicated());
+        if (ImGui::Button(dirty ? "Save and build server" : "Build server", ImVec2(full, ui::px(30)))) build(true);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", project_.multiplayer.dedicated() ? "A program of its own that others can join. It needs no window, sound or graphics card." : "In this project, players host. Choose \"Dedicated servers\" or \"Both\" for a server.");
+        }
     }
     ImGui::EndDisabled();
     if (b.number == 0 || b.project != project_.folder) {
@@ -549,11 +589,11 @@ void Editor::drawBuild() {
     } else if (!b.error.empty()) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color::kDanger), "%s", b.error.c_str());
     } else {
-        ImGui::Text("Ready: %s, %d scene%s, %d file%s, made in %.1f s", megabytes(b.bytes).c_str(), static_cast<int>(b.scenes.size()), b.scenes.size() == 1 ? "" : "s", b.assets,
+        ImGui::Text("%s: %s, %d scene%s, %d file%s, made in %.1f s", b.server ? "Server ready" : "Ready", megabytes(b.bytes).c_str(), static_cast<int>(b.scenes.size()), b.scenes.size() == 1 ? "" : "s", b.assets,
                     b.assets == 1 ? "" : "s", static_cast<double>(b.seconds));
         for (const std::string& note : b.notes) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color::kAccent), "%s", note.c_str());
         const ImVec2 half((full - gap) * 0.5f, 0);
-        if (ImGui::Button("Play it", half) && !FileDialog::run(window_.handle(), b.program)) notify("The game could not be started", true);
+        if (ImGui::Button(b.server ? "Start it" : "Play it", half) && !FileDialog::run(window_.handle(), b.program)) notify("It could not be started", true);
         ImGui::SameLine(0.0f, gap);
         if (ImGui::Button("Show the folder", half)) FileDialog::showFolder(window_.handle(), b.folder);
     }

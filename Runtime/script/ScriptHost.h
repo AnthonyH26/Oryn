@@ -50,7 +50,7 @@ public:
     void          setSharedData(nb::handle dict);
 
 private:
-    enum Callback { Start, Update, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Load, Destroy, kCallbacks };
+    enum Callback { Start, Update, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Connected, Disconnected, PlayerJoin, PlayerLeave, Load, Destroy, kCallbacks };
     static const char* const kNames[kCallbacks];
 
     struct Module {

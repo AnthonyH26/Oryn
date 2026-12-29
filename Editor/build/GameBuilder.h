@@ -15,6 +15,7 @@ struct GameBuildOptions {
     std::string output;          // the folder of the game. Has to be new, empty, or that of an earlier build, which is replaced
     std::string programFolder;   // with OrynPlayer.exe, its libraries, python/ and redist/
     std::string cacheFolder;     // keeps prepared files, so that only what has changed is done again
+    bool        server = false;  // a dedicated server: "<name> Server.exe", without the textures and skies of scenes
 };
 
 struct GameBuildResult {

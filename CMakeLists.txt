@@ -158,6 +158,50 @@ FetchContent_Declare(bc7enc
     GIT_TAG        f66c2e489b07138f2673a2fb3d27c1aa1d565c48
     SOURCE_SUBDIR  _not_a_dir)
 
+# GameNetworkingSockets - encrypted connections between players; protobuf - what it needs
+set(protobuf_BUILD_TESTS          OFF CACHE BOOL "" FORCE)
+set(protobuf_WITH_ZLIB            OFF CACHE BOOL "" FORCE)
+set(protobuf_MSVC_STATIC_RUNTIME  OFF CACHE BOOL "" FORCE)
+set(Protobuf_USE_STATIC_LIBS      ON  CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIB              OFF CACHE BOOL "" FORCE)
+if(WIN32)  # with the cryptography of Windows
+    set(USE_CRYPTO      BCrypt    CACHE STRING "" FORCE)
+    set(USE_CRYPTO25519 Reference CACHE STRING "" FORCE)
+endif()
+FetchContent_Declare(Protobuf
+    GIT_REPOSITORY https://github.com/protocolbuffers/protobuf.git
+    GIT_TAG        v21.12
+    GIT_SHALLOW    TRUE
+    GIT_SUBMODULES ""
+    EXCLUDE_FROM_ALL
+    SYSTEM
+    OVERRIDE_FIND_PACKAGE)
+FetchContent_Declare(gamenetworkingsockets
+    GIT_REPOSITORY https://github.com/ValveSoftware/GameNetworkingSockets.git
+    GIT_TAG        v1.6.1
+    GIT_SHALLOW    TRUE
+    GIT_SUBMODULES ""
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+FetchContent_MakeAvailable(Protobuf)
+# Comes with protobuf only if that is installed.
+function(protobuf_generate_cpp sources headers)
+    foreach(file ${ARGN})
+        get_filename_component(file ${file} ABSOLUTE)
+        get_filename_component(name ${file} NAME_WE)
+        get_filename_component(folder ${file} DIRECTORY)
+        set(out ${CMAKE_CURRENT_BINARY_DIR}/${name}.pb)
+        add_custom_command(OUTPUT ${out}.cc ${out}.h
+            COMMAND protobuf::protoc --cpp_out ${CMAKE_CURRENT_BINARY_DIR} -I ${folder} ${file}
+            DEPENDS ${file} protobuf::protoc)
+        list(APPEND cc ${out}.cc)
+        list(APPEND h ${out}.h)
+    endforeach()
+    set(${sources} ${cc} PARENT_SCOPE)
+    set(${headers} ${h} PARENT_SCOPE)
+endfunction()
+FetchContent_MakeAvailable(gamenetworkingsockets)
+
 FetchContent_MakeAvailable(bc7enc vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio python_dev python_embed nanobind recast)
 
 add_library(recast STATIC
@@ -313,6 +357,7 @@ add_library(runtime STATIC
     Runtime/audio/AudioMixer.cpp
     Runtime/audio/AudioOutput.cpp
     Runtime/audio/GameAudio.cpp
+    Runtime/network/Session.cpp
     Runtime/runtime/Runtime.cpp
     Runtime/runtime/SavedGames.cpp
     Runtime/project/Project.cpp
@@ -347,7 +392,7 @@ if(NOT EXISTS ${CMAKE_BINARY_DIR}/generated/fonts/Roboto-Medium.inc)
     file(WRITE ${CMAKE_BINARY_DIR}/generated/fonts/Roboto-Medium.inc "${FONT}")
 endif()
 target_include_directories(runtime PRIVATE ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt miniaudio recast)
+target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt miniaudio recast GameNetworkingSockets::static)
 
 add_library(graphics STATIC
     Runtime/core/Window.cpp
@@ -412,7 +457,7 @@ foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
     endif()
 endforeach()
 set(LICENCES "This program contains the following libraries.\n")
-foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu miniaudio nanobind recast)
+foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu miniaudio nanobind recast protobuf gamenetworkingsockets)
     file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/License.txt ${${library}_SOURCE_DIR}/copying.txt)
     if(licence)
         list(GET licence 0 licence)
@@ -512,7 +557,7 @@ add_executable(engine_tests
     tests/audio_tests.cpp
     tests/script_tests.cpp
     tests/project_tests.cpp
-    tests/block_tests.cpp tests/ui_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
+    tests/block_tests.cpp tests/ui_tests.cpp tests/network_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
     tests/recovery_tests.cpp tests/picture_tests.cpp
     Editor/editor/Recovery.cpp
     Editor/core/FileTypes.cpp)
@@ -521,12 +566,13 @@ target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
 target_include_directories(engine_tests PRIVATE Editor)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(engine_tests PRIVATE runtime agent building
-    meshoptimizer draco::draco)  # to make compressed test files
+    GameNetworkingSockets::static   # to send damaged messages
+    meshoptimizer draco::draco)     # to make compressed test files
 use_python(engine_tests)
 target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite network picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

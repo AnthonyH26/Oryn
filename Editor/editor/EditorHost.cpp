@@ -9,7 +9,11 @@
 
 void Editor::enableMcp(int port) { plugins_->enableMcp(port); }
 
-void Editor::updateInBackground() {
+bool Editor::connected() const { return runtime_ && runtime_->session().state() != network::Session::State::Off; }
+
+void Editor::updateInBackground(float deltaSeconds) {
+    if (connected() && !paused_) runtime_->update(deltaSeconds, {});
+    else if (connected()) runtime_->updateNetwork();
     updateAssets();
     updateBuild();
     plugins_->update();

@@ -165,6 +165,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawMixer();
     drawLayers();
     drawSavedGames();
+    drawMultiplayer();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
     handleShortcuts();
@@ -311,6 +312,8 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Volumes of music, effects and more, and what is playing");
         ImGui::MenuItem("Saved Games", nullptr, &showSaves_);
         ImGui::SetItemTooltip("Save the running game, and go on from there at any time");
+        ImGui::MenuItem("Multiplayer", nullptr, &showMultiplayer_, static_cast<bool>(project_));
+        ImGui::SetItemTooltip("Host the running game or join another one, and see who is there");
         ImGui::MenuItem("Collision Layers", nullptr, &showLayers_);
         ImGui::SetItemTooltip("Which objects pass through each other");
         ImGui::MenuItem("Game UI", nullptr, &showGameUi_);

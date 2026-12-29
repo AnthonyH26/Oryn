@@ -52,7 +52,8 @@ public:
     void openProjectOf(const std::string& path);  // a project, or the one that a scene belongs to, if any
     void openLastProject();
     void enableMcp(int port);  // for this run only; port 0 keeps the configured one
-    void updateInBackground();  // instead of frame() while minimized, so that agents can keep working
+    void updateInBackground(float deltaSeconds);
+    bool connected() const;  // the running game, with those of others  // instead of frame() while minimized, so that agents can keep working
     // Call when the window is asked to close. False if unsaved changes need an answer first.
     bool allowClose();
     // After an error that ends the program: keeps the unsaved changes for the next start. Returns whether there are any.
@@ -84,6 +85,7 @@ private:
     void chooseLayer(std::string& layer);
     void drawLayers();  // what collides with what
     void drawSavedGames();
+    void drawMultiplayer();
     void drawNavigator(entt::entity e);
     void drawUi(entt::entity e);
     void drawAddUiMenu();
@@ -182,7 +184,7 @@ private:
     bool           openProject(const std::string& path, std::string& message) override;
     bool           createProject(const std::string& parentFolder, const std::string& name, std::string& message) override;
     bool           changeProject(const Project& project, std::string& message) override;
-    bool           buildGame(const std::string& output, std::string& message) override;
+    bool           buildGame(const std::string& output, bool server, std::string& message) override;
     GameBuild      gameBuild() const override;
     AssetDatabase& assets() override { return *assets_; }
     bool           setAssetFolder(const std::string& path, std::string& message) override;
@@ -317,6 +319,8 @@ private:
     bool                          showLayers_ = false;
     std::string                   newLayer_;
     bool                          showSaves_ = false;
+    bool                          showMultiplayer_ = false, hostLocal_ = true;
+    std::string                   playerName_, joinAddress_ = "127.0.0.1";
     std::string                   saveName_;
     std::vector<oryn::SavedGame>  saves_;       // as read at that time
     double                        savesRead_ = 0.0;

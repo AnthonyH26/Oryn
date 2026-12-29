@@ -19,6 +19,7 @@
 
 #include "game/GameSettings.h"
 #include "game/Input.h"
+#include "network/Session.h"
 #include "scene/Components.h"
 
 #include <functional>
@@ -111,7 +112,7 @@ private:
 };
 
 struct Event {
-    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Log, Error, Count };
+    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Log, Error, Connected, Disconnected, PlayerJoin, PlayerLeave, Count };
 
     Type        type = Type::Log;
     float       time = 0.0f;  // seconds since the start of the game
@@ -120,7 +121,8 @@ struct Event {
     std::string name, otherName;  // of both, which may be gone by now
     glm::vec3   point{0.0f}, normal{0.0f};  // of a collision: where, and the direction from `entity` to `other`
     float       speed = 0.0f;               // of a collision, in m/s
-    std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound; Arrive: "" or "unreachable"; Change: the new value; Setting: that of the setting `name`
+    std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound; Arrive: "" or "unreachable"; Change: the new value; Setting: that of the setting `name`; Disconnected: why, or "" if this game wanted it
+    uint32_t    player = 0;                 // PlayerJoin, PlayerLeave and Connected (this one); their `name` is that of the player
 };
 const char* eventTypeName(Event::Type type);
 
@@ -226,6 +228,15 @@ public:
     // Only if the entity takes part, on either side. Ends by itself once the entity is gone; 0 if it already is.
     ListenerId on(Event::Type type, const Entity& entity, std::function<void(const Event&)> f);
     void       off(ListenerId listener);  // also from within its own function
+
+    // Playing together, if the project allows it. All return whether it worked, and otherwise why not. A connection stays when the scene changes.
+    // The events Connected or Disconnected tell what became of join().
+    bool host(const std::string& playerName, std::string& problem);                               // others can join this game
+    bool join(const std::string& address, const std::string& playerName, std::string& problem);  // such as "192.168.1.20" or "example.com:7777"
+    void leave();
+    const network::Session& session() const;
+    // Whether this computer decides what happens: while hosting, on a dedicated server, and in a game that nobody else is in.
+    bool                    server() const;
 
     void log(const std::string& text);  // shown to the user and to agents as an event
 

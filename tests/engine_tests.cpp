@@ -763,6 +763,7 @@ void benchNavigation();
 void testParticles();
 void benchParticles();
 void testGameUi();  // ui_tests.cpp
+void testNetwork();       // network_tests.cpp
 void testGameSettings();  // settings_tests.cpp
 void testPicture();       // picture_tests.cpp
 void benchGameUi();
@@ -800,6 +801,7 @@ int main(int argc, char** argv) {
         if (only == "benchParticles") benchParticles();
         if (only.empty() || only == "gameui") testGameUi();
         if (only == "benchGameUi") benchGameUi();
+        if (only.empty() || only == "network") testNetwork();
         if (only.empty() || only == "settings") testGameSettings();
         if (only.empty() || only == "picture") testPicture();
         if (only.empty() || only == "saves") testSaves();

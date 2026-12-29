@@ -49,6 +49,7 @@ private:
     json getUi(std::string& summary) const;
     json setInput(const json& args, std::string& summary);
     json savedGames(const json& args, std::string& summary);
+    json multiplayer(const json& args, std::string& summary);
     json changeGame(const json& args, std::string& summary);
     json audio(size_t limit) const;  // what the running game sounds like
     json gameEvents(uint64_t since, size_t limit) const;

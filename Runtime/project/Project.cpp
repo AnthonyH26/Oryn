@@ -1,6 +1,8 @@
 #include "project/Project.h"
 
 #include "assets/Files.h"
+#include "network/Packet.h"
+#include "network/Session.h"
 #include "scene/SceneJson.h"
 
 #include <algorithm>
@@ -30,6 +32,11 @@ std::string inside(const std::string& path) {
 }
 
 }  // namespace
+
+const char* Project::multiplayerName(Multiplayer::Kind kind) {
+    static const char* const kNames[] = {"off", "peerToPeer", "dedicated", "both"};
+    return kNames[static_cast<int>(kind)];
+}
 
 std::string Project::path(const std::string& relative) const { return files::normalized(files::toUtf8(files::toPath(folder) / files::toPath(relative))); }
 
@@ -111,6 +118,10 @@ std::string projectNameProblem(const std::string& name) {
 std::string projectProblem(const Project& p) {
     if (std::string problem = projectNameProblem(p.name); !problem.empty()) return problem;
     if (p.window.width < 320 || p.window.height < 200 || p.window.width > 16384 || p.window.height > 16384) return "the window must be between 320 x 200 and 16384 x 16384";
+    const Project::Multiplayer& m = p.multiplayer;
+    if (m.maxPlayers < 2 || m.maxPlayers > network::kMaxPlayers) return "there can be 2 to " + std::to_string(network::kMaxPlayers) + " players";
+    if (m.port < 1024 || m.port > 65535) return "the port must be from 1024 to 65535";
+    if (m.version.empty() || m.version != network::cleanName(m.version)) return "the version must be a short text, such as 1.0";
     if (p.file.find_first_of("/\\:") != std::string::npos || files::extension(p.file) != Project::kExtension) return "a project is a file that ends with .oryn";
     try {
         inside(p.assets);
@@ -152,6 +163,17 @@ Project loadProject(const std::string& requested) {
         p.input = std::move(map.actions);
     }
     p.hdr = j.value("hdr", false);
+    if (const auto m = j.find("multiplayer"); m != j.end()) {
+        const std::string kind = m->value("kind", "off");
+        bool              known = false;
+        for (int k = 0; k < static_cast<int>(Project::Multiplayer::Kind::Count); ++k) {
+            if (kind == Project::multiplayerName(static_cast<Project::Multiplayer::Kind>(k))) p.multiplayer.kind = static_cast<Project::Multiplayer::Kind>(k), known = true;
+        }
+        if (!known) throw std::runtime_error("\"" + kind + "\" is no kind of multiplayer");
+        p.multiplayer.maxPlayers = m->value("maxPlayers", p.multiplayer.maxPlayers);
+        p.multiplayer.port       = m->value("port", p.multiplayer.port);
+        p.multiplayer.version    = m->value("version", p.multiplayer.version);
+    }
     if (const auto it = j.find("settings"); it != j.end()) for (const json& s : *it) p.settings.push_back(SceneJson::readSetting(s));
     if (const std::string problem = projectProblem(p); !problem.empty()) throw std::runtime_error(problem);
     return p;
@@ -169,6 +191,10 @@ void saveProject(const Project& p) {
         j["input"]  = SceneJson::toJson(map);
     }
     if (p.hdr) j["hdr"] = true;
+    if (!(p.multiplayer == Project::Multiplayer{})) {
+        const auto& m    = p.multiplayer;
+        j["multiplayer"] = {{"kind", Project::multiplayerName(m.kind)}, {"maxPlayers", m.maxPlayers}, {"port", m.port}, {"version", m.version}};
+    }
     for (const GameSetting& s : p.settings) j["settings"].push_back(SceneJson::toJson(s));
     files::write(p.filePath(), j.dump(2) + "\n");
 }

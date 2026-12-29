@@ -91,10 +91,11 @@ public:
         theProject = p;
         return true;
     }
-    bool buildGame(const std::string& output, std::string& message) override {
+    bool buildGame(const std::string& output, bool server, std::string& message) override {
         if (made.running) { message = "busy"; return false; }
         ++made.number;
         made.running = true;
+        made.server  = server;
         madeIn       = output;
         return true;
     }

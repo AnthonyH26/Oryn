@@ -1,6 +1,7 @@
 // Plays games without the editor. A finished game is a copy of this program with the folder game/ beside it. Otherwise:
 //     OrynPlayer.exe my.scene
 //     OrynPlayer.exe MyGame.oryn
+// With --server, also in finished games, it is a dedicated server for a multiplayer game, without a window. --port 7777 is optional.
 #include "assets/Files.h"
 #include "audio/AudioOutput.h"
 #include "core/Display.h"
@@ -14,6 +15,7 @@
 #include "scene/SceneIO.h"
 #include "script/Scripting.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +24,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -33,7 +37,7 @@ namespace {
 // The program has no console window of its own, but writes to the one it was started from, if any.
 bool useConsole() {
 #ifdef _WIN32
-    if (const HANDLE out = GetStdHandle(STD_ERROR_HANDLE); out && out != INVALID_HANDLE_VALUE) return true;  // redirected
+    if (const HANDLE out = GetStdHandle(STD_ERROR_HANDLE); out && out != INVALID_HANDLE_VALUE && GetFileType(out) != FILE_TYPE_UNKNOWN) return true;  // redirected
     if (!AttachConsole(ATTACH_PARENT_PROCESS)) return false;
     FILE* file = nullptr;
     freopen_s(&file, "CONOUT$", "w", stdout);
@@ -75,19 +79,98 @@ private:
     int           lines_ = 0;
 };
 
+struct Arguments {
+    std::string file;
+    bool        server = false, local = false;
+    int         port   = 0;
+};
+Arguments readArguments(const std::vector<std::string>& given) {
+    Arguments a;
+    for (size_t i = 0; i < given.size(); ++i) {
+        if (given[i] == "--server") a.server = true;
+        else if (given[i] == "--local") a.local = true;  // nobody else can join, and the firewall has nothing to ask
+        else if (given[i] == "--port" && i + 1 < given.size()) {
+            const std::string& n = given[++i];
+            a.port               = n.size() <= 5 && !n.empty() && n.find_first_not_of("0123456789") == std::string::npos ? std::stoi(n) : 0;
+            if (a.port < 1 || a.port > 65535) throw std::runtime_error("The port must be from 1 to 65535, not " + n);
+        } else if (a.file.empty() && !given[i].starts_with("--")) a.file = given[i];
+        else throw std::runtime_error("Usage: OrynPlayer <file.oryn or file.scene> [--server [--port 7777] [--local]]");
+    }
+    return a;
+}
+
+// What scripts print, and what goes wrong. `told`: how many events were reported before.
+void tell(const Runtime& runtime, uint64_t& told, ErrorLog& log) {
+    const auto&    events = runtime.events();
+    const uint64_t first  = runtime.eventCount() - events.size();
+    for (size_t i = static_cast<size_t>(std::max(told, first) - first); i < events.size(); ++i) {
+        if (events[i].type == oryn::Event::Type::Log) std::cout << events[i].text << std::endl;
+        else if (events[i].type == oryn::Event::Type::Error) log.add(events[i].text);
+    }
+    told = runtime.eventCount();
+}
+
+// Without a window, sound or graphics card, until the game or the user ends it.
+void serve(const std::string& path, int port, bool local, bool console, ErrorLog& log) {
+#ifdef _WIN32
+    if (!console && AllocConsole()) {  // after a double-click: so that one can see it, and close it
+        FILE* file = nullptr;
+        freopen_s(&file, "CONOUT$", "w", stdout);
+        freopen_s(&file, "CONOUT$", "w", stderr);
+    }
+#endif
+    SceneState  state;
+    Scene       scene;
+    Camera      camera;
+    std::string message;
+    if (!loadScene(path, state, camera, message)) throw std::runtime_error("Could not open " + path + ": " + message);
+    if (!message.empty()) log.add(message);
+    scene.load(std::move(state));
+    Runtime::startServer(port, local);
+    Runtime runtime(scene, camera, nullptr, path);
+    runtime.freeUnused = true;
+    std::cout << "The server runs on port " << runtime.session().port() << (local ? ", for this computer only" : "") << ". Ctrl+C ends it." << std::endl;
+    using Clock              = std::chrono::steady_clock;
+    constexpr auto kStep     = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / 60.0));
+    uint64_t       told      = 0;
+    auto           last      = Clock::now(), next = last;
+    while (!runtime.quitRequested()) {
+        const auto now     = Clock::now();
+        const int  changes = runtime.sceneChanges();
+        runtime.update(std::chrono::duration<float>(now - last).count(), {});
+        last = runtime.sceneChanges() != changes ? Clock::now() : now;
+        const auto&    events = runtime.events();
+        const uint64_t first  = runtime.eventCount() - events.size();
+        for (size_t i = static_cast<size_t>(std::max(told, first) - first); i < events.size(); ++i) {
+            const oryn::Event& e = events[i];
+            if (e.type == oryn::Event::Type::PlayerJoin || e.type == oryn::Event::Type::PlayerLeave) {
+                std::cout << e.name << (e.type == oryn::Event::Type::PlayerJoin ? " has joined" : " has left") << ", " << runtime.session().players().size() << " here" << std::endl;
+            }
+        }
+        tell(runtime, told, log);
+        next = std::max(next + kStep, Clock::now() - kStep);  // doesn't catch up on what took too long
+        std::this_thread::sleep_until(next);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const bool        console = useConsole();
     const std::string own     = files::toUtf8(files::toPath(files::programFolder()) / "game" / Project::kFinished);
-    const std::vector<std::string> arguments = files::arguments(argc, argv);
     std::error_code   ec;
-    const bool        finished = arguments.empty() && std::filesystem::exists(files::toPath(own), ec);
+    const bool        packed   = std::filesystem::exists(files::toPath(own), ec);
+    bool              finished = packed, quiet = false;
     std::string       title    = "Oryn Player";
     ErrorLog          log("");
     try {
-        if (arguments.size() != 1 && !finished) throw std::runtime_error("Usage: OrynPlayer <file.oryn or file.scene>");
-        const std::string argument = finished ? own : arguments[0];
+        Arguments arguments       = readArguments(files::arguments(argc, argv));
+        finished                  = packed && arguments.file.empty();
+        const bool server         = arguments.server || (finished && std::filesystem::exists(files::toPath(own).parent_path() / Project::kServer, ec));
+        quiet                     = server && console;  // nobody may be there to close a dialog
+        if ((arguments.port || arguments.local) && !server) throw std::runtime_error("--port and --local are for --server");
+        if (arguments.file.empty() && !finished) throw std::runtime_error("Usage: OrynPlayer <file.oryn or file.scene> [--server [--port 7777] [--local]]");
+        const std::string argument = finished ? own : arguments.file;
         scripting::install();  // whoever starts a game with this wants its scripts to run
         Project     project;
         std::string path = argument;
@@ -100,10 +183,15 @@ int main(int argc, char** argv) {
             if (project.startScene.empty()) throw std::runtime_error("The project has no start scene");
             path = project.path(project.startScene);
         }
-        if (finished) log = ErrorLog(project.name);
+        if (finished) log = ErrorLog(server ? project.name + " Server" : project.name);
         project.use();
         Runtime::keepSaves(savedGamesFolder(project, path, finished), project.folder);
         Runtime::keepSettings(project.allSettings(), playerSettingsFile(project, path, finished));
+        Runtime::keepMultiplayer(project.multiplayer, project.name);
+        if (server) {
+            serve(path, arguments.port, arguments.local, console, log);
+            return 0;
+        }
         const GameSettings wanted = Runtime::savedSettings();
 
         Window        window(project.window.width, project.window.height, title.c_str(), wanted.on(GameSettings::kFullscreen));
@@ -137,6 +225,14 @@ int main(int argc, char** argv) {
             if (window.isMinimized()) {
                 devices.captureMouse(false);
                 runtime.audio().setRunning(false);
+                if (runtime.session().state() != network::Session::State::Off) {  // the others go on
+                    const auto now = std::chrono::steady_clock::now();
+                    runtime.update(std::chrono::duration<float>(now - last).count(), {});
+                    last = now;
+                    tell(runtime, told, log);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(8));
+                    continue;
+                }
                 window.waitEvents();
                 last = std::chrono::steady_clock::now();  // nothing happens in the meantime
                 continue;
@@ -160,14 +256,7 @@ int main(int argc, char** argv) {
             runtime.update(dt, devices.read(), devices.mouseCaptured() ? std::nullopt : std::optional(devices.pointer()));
             if (runtime.sceneChanges() != changes) last = std::chrono::steady_clock::now();  // loading is not a part of the game's time
 
-            // What scripts print, and what goes wrong.
-            const auto&    events = runtime.events();
-            const uint64_t first  = runtime.eventCount() - events.size();
-            for (size_t i = static_cast<size_t>(std::max(told, first) - first); i < events.size(); ++i) {
-                if (events[i].type == oryn::Event::Type::Log) std::cout << events[i].text << std::endl;
-                else if (events[i].type == oryn::Event::Type::Error) log.add(events[i].text);
-            }
-            told = runtime.eventCount();
+            tell(runtime, told, log);
 
             renderer.settings.hidden = runtime.cameras().hiddenNow(scene);
             renderer.drawFrame(scene, camera, runtime.particles(), {runtime.layoutUi().draw(scene, {0.0f, 0.0f}), {{0, 0}, size}}, nullptr);
@@ -176,7 +265,7 @@ int main(int argc, char** argv) {
         vkDeviceWaitIdle(context.device);
     } catch (const std::exception& e) {
         log.add(std::string("Fatal error: ") + e.what());
-        if (!console || finished) showError(title, e.what());
+        if (!quiet && (!console || finished)) showError(title, e.what());
         return 1;
     }
     return 0;

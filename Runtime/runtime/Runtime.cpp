@@ -46,6 +46,17 @@ SettingsPlace& settingsPlace() {
     return s;
 }
 
+struct Together {
+    Project::Multiplayer settings;
+    std::string          game;
+    std::optional<int>   server;  // the port of the next game, which is a dedicated server
+    bool                 local = false;
+};
+Together& together() {
+    static Together t;
+    return t;
+}
+
 // New entities get selected, which a running game should not do to the user.
 struct KeepSelection {
     Scene&   scene;
@@ -61,7 +72,7 @@ bool oryn::onGameStart(std::function<void(Game&)> f) {
 }
 
 const char* oryn::eventTypeName(Event::Type type) {
-    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error"};
+    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error", "connected", "disconnected", "playerJoin", "playerLeave"};
     return kNames[static_cast<int>(type)];
 }
 
@@ -83,6 +94,10 @@ void releaseUnusedAssets(const Scene& scene) {
 
 Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::string& sceneFile)
     : scene_(scene), camera_(camera), output_(output), settings_(savedSettings()), game_(*this), sceneFile_(sceneFile.empty() ? "" : files::normalized(sceneFile)) {
+    if (const auto port = std::exchange(together().server, std::nullopt)) {
+        std::string problem;
+        if (!host("", true, *port, together().local, problem)) throw std::runtime_error(problem);
+    }
     begin();
 }
 
@@ -164,6 +179,46 @@ void Runtime::keepSaves(const std::string& folder, const std::string& root) { sa
 
 void Runtime::keepSettings(std::vector<GameSetting> settings, const std::string& file) { settingsPlace() = {std::move(settings), file}; }
 GameSettings Runtime::savedSettings() { return GameSettings(settingsPlace().all, settingsPlace().file); }
+
+void Runtime::keepMultiplayer(const Project::Multiplayer& multiplayer, const std::string& game) { together().settings = multiplayer, together().game = game; }
+void Runtime::startServer(int port, bool local) {
+    together().server = port;
+    together().local  = local;
+}
+
+namespace {
+network::Rules rules() { return {together().game, together().settings.version, together().settings.maxPlayers}; }
+const char* const kNoMultiplayer = "Multiplayer is off in this project. It can be turned on in View > Project";
+}  // namespace
+
+bool Runtime::host(const std::string& player, bool dedicated, int port, bool local, std::string& problem) {
+    const Project::Multiplayer& m = together().settings;
+    if (m.kind == Project::Multiplayer::Kind::Off) return problem = kNoMultiplayer, false;
+    if (dedicated ? !m.dedicated() : !m.peerToPeer()) {
+        problem = dedicated ? "This project has no dedicated servers: one of the players hosts" : "Players of this project cannot host, only join dedicated servers";
+        return false;
+    }
+    return session_.host(rules(), player, dedicated, port ? port : m.port, local, problem);
+}
+bool Runtime::join(const std::string& address, const std::string& player, std::string& problem) {
+    const Project::Multiplayer& m = together().settings;
+    if (m.kind == Project::Multiplayer::Kind::Off) return problem = kNoMultiplayer, false;
+    return session_.join(rules(), player, address, m.port, problem);
+}
+void Runtime::leave() { session_.leave(); }
+
+void Runtime::updateNetwork() {
+    for (network::Session::Happened& h : session_.update()) {
+        using K = network::Session::Happened::Kind;
+        using T = oryn::Event::Type;
+        oryn::Event e;
+        e.type   = h.kind == K::Connected ? T::Connected : h.kind == K::Disconnected ? T::Disconnected : h.kind == K::PlayerJoined ? T::PlayerJoin : T::PlayerLeave;
+        e.player = h.player;
+        e.name   = std::move(h.name);
+        e.text   = std::move(h.reason);
+        emit(std::move(e));
+    }
+}
 
 bool Runtime::setSetting(const std::string& name, const ScriptValue& value, std::string& problem) {
     const bool ok = settings_.set(name, value, problem);
@@ -473,6 +528,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     const float deltaSeconds = realSeconds * timeScale_;
     delta_ = deltaSeconds;
     time_ += deltaSeconds;
+    updateNetwork();
 
     // Cameras that the user turns, and the view that circles the player without a camera.
     if (mouseLook() || director_.active() == 0) {
@@ -1146,6 +1202,12 @@ bool Game::setKey(const std::string& binding, InputSource key) {
     std::string problem;
     return runtime_.setKey(binding, key, problem);
 }
+
+bool Game::host(const std::string& playerName, std::string& problem) { return runtime_.host(playerName, false, 0, false, problem); }
+bool Game::join(const std::string& address, const std::string& playerName, std::string& problem) { return runtime_.join(address, playerName, problem); }
+void Game::leave() { runtime_.leave(); }
+const network::Session& Game::session() const { return runtime_.session(); }
+bool Game::server() const { return session().state() == network::Session::State::Off || session().server(); }
 
 void Game::log(const std::string& text) {
     Event e;

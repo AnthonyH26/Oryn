@@ -4,8 +4,10 @@
 #include "audio/GameAudio.h"
 #include "game/Game.h"
 #include "navigation/Navigators.h"
+#include "network/Session.h"
 #include "particles/Particles.h"
 #include "physics/PhysicsWorld.h"
+#include "project/Project.h"
 #include "scene/CameraDirector.h"
 #include "ui/GameUi.h"
 
@@ -82,6 +84,17 @@ public:
     bool                         setSetting(const std::string& name, const ScriptValue& value, std::string& problem);
     bool                         setKey(const std::string& binding, InputSource key, std::string& problem);
     void                         resetSettings();
+
+    // Whether and how games are played together from now on. `game` is the name of the project.
+    static void             keepMultiplayer(const Project::Multiplayer& multiplayer, const std::string& game);
+    // The next game starts as a server on which nobody plays; its constructor throws if that is impossible. Port 0 = that of the project.
+    static void             startServer(int port = 0, bool local = false);
+    // `local`: only for players on this computer. Port 0 = that of the project.
+    bool                    host(const std::string& player, bool dedicated, int port, bool local, std::string& problem);
+    bool                    join(const std::string& address, const std::string& player, std::string& problem);
+    void                    leave();
+    const network::Session& session() const { return session_; }
+    void                    updateNetwork();  // part of update(); for a game that is paused
 
     // For the ScriptRunner, whose timers go on in a saved game.
     struct TimerState {
@@ -202,6 +215,7 @@ private:
     bool                               restored_ = false;
     nlohmann::ordered_json             scriptData_;  // while the scene changes
     std::map<std::string, ScriptValue> values_;
+    network::Session                   session_;
     int                                sceneChanges_ = 0;
     bool                               simulated_ = false, quit_ = false;
     std::unique_ptr<ScriptRunner>      scripts_;  // the first to go

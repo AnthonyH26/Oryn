@@ -56,6 +56,7 @@ public:
     GameBuildResult run() {
         const auto start = std::chrono::steady_clock::now();
         if (const std::string problem = projectProblem(project_); !problem.empty()) throw std::runtime_error(problem);
+        if (options_.server && !project_.multiplayer.dedicated()) throw std::runtime_error("the project doesn't use dedicated servers; see Multiplayer in its settings");
         progress_.say("Looking for what the game needs");
         checkProgram();
         checkOutput();
@@ -135,7 +136,11 @@ private:
             }
             const fs::path folder = files::toPath(path).parent_path(), target = files::toPath(s).parent_path();
             SceneJson::forEachFile(scene, [&](SceneJson::FileUse use, json& value, json& owner) {
-                using F                 = SceneJson::FileUse;
+                using F = SceneJson::FileUse;
+                if (options_.server && (use == F::ColorMap || use == F::DataMap || use == F::Sky)) {  // nobody sees them there
+                    value = "";
+                    return;
+                }
                 const std::string asset = files::normalized(utf8(folder / files::toPath(value.get<std::string>())));
                 if (!need(asset, use == F::Model ? Use{.model = true} : use == F::Clips ? Use{.clips = true} : use == F::ColorMap ? Use{.color = true} : use == F::DataMap ? Use{.data = true} : use == F::Sky ? Use{.copy = true, .sky = true} : Use{.copy = true})) {
                     note(s + " refers to a file that is missing: " + shown(asset));
@@ -335,7 +340,7 @@ private:
 
     void writeGame() {
         const fs::path    programs = files::toPath(options_.programFolder);
-        const std::string data     = std::string(kData) + "/", program = project_.name + ".exe";
+        const std::string data     = std::string(kData) + "/", program = project_.name + (options_.server ? " Server.exe" : ".exe");
         // From here on, the folder is a build, even if this one does not get to its end.
         std::set<std::string> known = before_;
         auto manifest = [&](const std::set<std::string>& list) {
@@ -345,6 +350,7 @@ private:
         known.insert(program);
         for (const Item& i : items_) if (!i.from.empty()) known.insert(data + place(*i.path));
         for (const auto& [name, text] : scenes_) known.insert(data + name);
+        if (options_.server) known.insert(data + Project::kServer);
         manifest(known);
 
         copy(utf8(programs / "OrynPlayer.exe"), program);
@@ -367,6 +373,10 @@ private:
         own.leaveOut.clear();
         saveProject(own);
         add(data + Project::kFinished);
+        if (options_.server) {
+            files::write(utf8(target(data + Project::kServer)), "With this file, the program is a server without a window.\n");
+            add(data + Project::kServer);
+        }
         add(kManifest);
 
         // What an earlier build had, but this one doesn't.

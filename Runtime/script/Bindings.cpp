@@ -186,6 +186,7 @@ oryn::Event::Type eventType(const std::string& name) {
 struct PyGame {};
 struct PyInput {};
 struct PySettings {};
+struct PyNetwork {};
 
 ScriptValue settingValue(nb::handle v) {
     if (nb::isinstance<nb::bool_>(v)) return nb::cast<bool>(v);
@@ -206,6 +207,7 @@ const GameSetting& settingNamed(const std::string& name) {
 struct PyEvent {
     std::string           type, name, otherName, text;
     float                 time = 0.0f, speed = 0.0f;
+    uint32_t              player = 0;
     std::optional<PyEntity> entity, other;
     glm::vec3             point{0.0f}, normal{0.0f};
 };
@@ -332,6 +334,7 @@ nb::object toPython(const oryn::Event& e, EntityId self) {
     out.time         = e.time;
     out.speed        = e.speed;
     out.text         = e.text;
+    out.player       = e.player;
     out.point        = e.point;
     out.normal       = other ? -e.normal : e.normal;
     out.name         = other ? e.otherName : e.name;
@@ -490,7 +493,8 @@ NB_MODULE(oryn, m) {
     nb::class_<PyEvent>(m, "Event")
         .def_ro("type", &PyEvent::type).def_ro("time", &PyEvent::time).def_ro("entity", &PyEvent::entity).def_ro("other", &PyEvent::other)
         .def_ro("name", &PyEvent::name).def_ro("other_name", &PyEvent::otherName).def_prop_ro("point", [](const PyEvent& e) { return e.point; })
-        .def_prop_ro("normal", [](const PyEvent& e) { return e.normal; }).def_ro("speed", &PyEvent::speed).def_ro("text", &PyEvent::text);
+        .def_prop_ro("normal", [](const PyEvent& e) { return e.normal; }).def_ro("speed", &PyEvent::speed).def_ro("text", &PyEvent::text)
+        .def_ro("player", &PyEvent::player);
     nb::class_<PyHit>(m, "Hit")
         .def_ro("entity", &PyHit::entity).def_prop_ro("point", [](const PyHit& h) { return h.point; }).def_prop_ro("normal", [](const PyHit& h) { return h.normal; })
         .def_ro("distance", &PyHit::distance);
@@ -559,6 +563,7 @@ NB_MODULE(oryn, m) {
         .def_prop_ro("saved_games", [](const PyGame&) { return game().savedGames(); })
         .def_prop_rw("data", [](const PyGame&) { return host().sharedData(); }, [](const PyGame&, nb::handle dict) { host().setSharedData(dict); })
         .def_prop_ro("settings", [](const PyGame&) { return PySettings{}; })
+        .def_prop_ro("network", [](const PyGame&) { return PyNetwork{}; })
         .def("quit", [](const PyGame&) { game().quit(); })
         .def("log", [](const PyGame&, const std::string& text) { game().log(text); }, "text"_a);
 
@@ -586,6 +591,22 @@ NB_MODULE(oryn, m) {
                 if (!findInputSource(key, source)) throw nb::value_error(("there is no key \"" + key + "\"").c_str());
                 std::string problem;
                 if (!host().runtime().setKey(binding, source, problem)) throw nb::value_error(problem.c_str()); }, "binding"_a, "key"_a);
+
+    nb::class_<network::Player>(m, "NetworkPlayer")
+        .def_ro("id", &network::Player::id).def_ro("name", &network::Player::name).def_ro("ping", &network::Player::ping);
+    nb::class_<PyNetwork>(m, "Network")
+        .def("host", [](const PyNetwork&, const std::string& name) {
+                std::string problem;
+                if (!game().host(name, problem)) throw std::runtime_error(problem); }, "name"_a = "")
+        .def("join", [](const PyNetwork&, const std::string& address, const std::string& name) {
+                std::string problem;
+                if (!game().join(address, name, problem)) throw std::runtime_error(problem); }, "address"_a, "name"_a = "")
+        .def("leave", [](const PyNetwork&) { game().leave(); })
+        .def_prop_ro("state", [](const PyNetwork&) { return std::string(network::stateName(game().session().state())); })
+        .def_prop_ro("is_server", [](const PyNetwork&) { return game().server(); })
+        .def_prop_ro("is_dedicated", [](const PyNetwork&) { return game().session().dedicated(); })
+        .def_prop_ro("me", [](const PyNetwork&) { return game().session().me(); })
+        .def_prop_ro("players", [](const PyNetwork&) { return game().session().players(); });
 
     const auto pair = [](const glm::vec2& v) { return std::pair(v.x, v.y); };
     nb::class_<PyInput>(m, "Input")

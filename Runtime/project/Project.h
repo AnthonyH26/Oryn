@@ -12,6 +12,7 @@
 struct Project {
     static constexpr const char* kExtension = ".oryn";
     static constexpr const char* kFinished  = "game.oryn";  // in finished games, whatever their name is
+    static constexpr const char* kServer    = "server.txt"; // beside it, if the finished game is only a server
     static constexpr const char* kScenes    = "scenes";
 
     std::string folder;  // absolute; "" = no project
@@ -28,6 +29,22 @@ struct Project {
     } window;
 
     bool hdr = false;  // whether the game can use HDR screens. Players without one see the usual picture
+
+    // Players of the same version of the game can play together, if this is on. Games without it open no connection.
+    struct Multiplayer {
+        // PeerToPeer: the players connect directly, and one of them hosts. Dedicated: to a server on which nobody plays.
+        enum class Kind : int { Off, PeerToPeer, Dedicated, Both, Count };
+        Kind        kind       = Kind::Off;
+        int         maxPlayers = 8;     // 2 to 16
+        int         port       = 7777;
+        std::string version    = "1";  // of the game; who has another one cannot join
+
+        bool peerToPeer() const { return kind == Kind::PeerToPeer || kind == Kind::Both; }
+        bool dedicated() const { return kind == Kind::Dedicated || kind == Kind::Both; }
+
+        bool operator==(const Multiplayer&) const = default;
+    } multiplayer;
+    static const char* multiplayerName(Multiplayer::Kind kind);  // as in the file: off, peerToPeer, dedicated or both
 
     std::vector<std::string>                include;   // files and folders for the finished game that nothing refers to
     std::vector<std::string>                leaveOut;  // scenes that are not for the finished game
