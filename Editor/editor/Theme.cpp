@@ -339,6 +339,10 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 col) {
             poly({{-0.4f, -0.08f}, {0, 0.32f}, {0.4f, -0.08f}}, false);
             poly({{-0.82f, 0.25f}, {-0.82f, 0.82f}, {0.82f, 0.82f}, {0.82f, 0.25f}}, false);
             break;
+        case Icon::Lock:
+            poly({{-0.6f, -0.05f}, {0.6f, -0.05f}, {0.6f, 0.85f}, {-0.6f, 0.85f}}, true);
+            poly({{-0.36f, -0.05f}, {-0.36f, -0.5f}, {-0.2f, -0.78f}, {0.0f, -0.86f}, {0.2f, -0.78f}, {0.36f, -0.5f}, {0.36f, -0.05f}}, false);
+            break;
         case Icon::Trash:
             line(-0.82f, -0.58f, 0.82f, -0.58f);
             poly({{-0.3f, -0.58f}, {-0.3f, -0.88f}, {0.3f, -0.88f}, {0.3f, -0.58f}}, false);

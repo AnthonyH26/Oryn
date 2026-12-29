@@ -7,6 +7,7 @@
 #include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
 #include "scene/Camera.h"
+#include "scene/Prefabs.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
 
@@ -130,8 +131,81 @@ template <> constexpr const char* kKey<UiElement>        = "ui";
 template <> constexpr const char* kKey<ParticleEmitter>  = "particles";
 template <> constexpr const char* kKey<Scripts>          = "scripts";
 template <> constexpr const char* kKey<NetworkObject>    = "network";
+template <> constexpr const char* kKey<PrefabPart>       = "prefab";
+template <> constexpr const char* kKey<Locked>           = "locked";
+
+json toJson(const Locked&, const std::filesystem::path&) { return json::object(); }
+void read(const json&, Locked&, Context&) {}
+
+json toJson(const PrefabPart& c, const std::filesystem::path& dir) {
+    json j = {{"part", c.part}};
+    if (!c.file.empty()) j["file"] = relativePath(c.file, dir);
+    if (!c.changes.empty()) j["changes"] = json::parse(c.changes);
+    if (!c.removed.empty()) j["removed"] = c.removed;
+    return j;
+}
+
+void read(const json& j, PrefabPart& c, Context& ctx) {
+    std::string file;
+    read(j, "file", file);
+    if (!file.empty()) c.file = absolutePath(file, ctx.dir);
+    read(j, "part", c.part);
+    if (const auto it = j.find("changes"); it != j.end() && it->is_object()) c.changes = it->dump();
+    read(j, "removed", c.removed);
+}
+
+json toJson(const BuildingBlock& b) {
+    using Kind = BuildingBlock::Kind;
+    json j     = {{"kind", BuildingBlock::name(b.kind)}};
+    if (b.kind == Kind::Outline) j["height"] = b.size.y;
+    else j["size"] = SceneJson::toJson(b.size);
+    if (b.kind == Kind::Stairs) j["steps"] = b.steps;
+    if (b.kind == Kind::Arch) j["thickness"] = b.thickness;
+    if (b.kind == Kind::Wall) {
+        j["openings"] = json::array();
+        for (const BuildingBlock::Opening& o : b.openings) j["openings"].push_back({{"at", o.at}, {"bottom", o.bottom}, {"width", o.width}, {"height", o.height}});
+    }
+    if (b.kind == Kind::Outline) {
+        j["outline"] = json::array();
+        for (const glm::vec2& p : b.outline) j["outline"].push_back({p.x, p.y});
+    }
+    return j;
+}
+
+// Changes what is given; another kind starts anew.
+void read(const json& j, BuildingBlock& b) {
+    if (!j.is_object()) throw std::runtime_error("\"block\" must be an object");
+    BuildingBlock::Kind kind = b.kind;
+    readEnum(j, "kind", kind, [](int i) { return BuildingBlock::name(static_cast<BuildingBlock::Kind>(i)); });
+    if (kind != b.kind) b = BuildingBlock::standard(kind);
+    SceneJson::read(j, "size", b.size);
+    read(j, "height", b.size.y);
+    read(j, "steps", b.steps);
+    read(j, "thickness", b.thickness);
+    if (const auto it = j.find("openings"); it != j.end()) {
+        b.openings.clear();
+        for (const json& item : *it) {
+            BuildingBlock::Opening o;
+            read(item, "at", o.at);
+            read(item, "bottom", o.bottom);
+            read(item, "width", o.width);
+            read(item, "height", o.height);
+            b.openings.push_back(o);
+        }
+    }
+    if (const auto it = j.find("outline"); it != j.end()) {
+        b.outline.clear();
+        for (const json& item : *it) {
+            const auto p = item.get<std::vector<float>>();
+            if (p.size() != 2) throw std::runtime_error("each corner of an \"outline\" is [x, z]");
+            b.outline.push_back({p[0], p[1]});
+        }
+    }
+    if (const std::string problem = b.problem(); !problem.empty()) throw std::runtime_error(problem);
+}
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
+    if (c.block) return {{"block", toJson(*c.block)}};
     if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
     return {{"shape", primitiveName(c.shape)}};
 }
@@ -141,12 +215,18 @@ void read(const json& j, MeshRenderer& c, Context& ctx) {
         readEnum(j, "shape", c.shape, shapeName);
         c.setShape(c.shape);
     }
+    if (const auto it = j.find("block"); it != j.end() && !it->is_null()) {
+        BuildingBlock block = c.block.value_or(BuildingBlock{});
+        read(*it, block);
+        return c.setBlock(block);
+    }
     std::string model;
     read(j, "model", model);
     if (model.empty()) return;
     std::string error;
     c.modelPath = absolutePath(model, ctx.dir);
     c.modelId   = MeshLibrary::load(c.modelPath, error);
+    c.block.reset();
     if (c.modelId < 0) ctx.warning = "Model \"" + model + "\" is missing or unreadable: " + error;
 }
 
@@ -887,6 +967,18 @@ bool SceneJson::harmless(const std::string& text) {
     return json::accept(text);
 }
 
+std::vector<std::string> SceneJson::keys() {
+    std::vector<std::string> list;
+    Components::forEach([&]<typename C>() { list.push_back(kKey<C>); });
+    return list;
+}
+
+std::vector<std::string> SceneJson::keys(const Scene& scene, entt::entity e) {
+    std::vector<std::string> list;
+    Components::forEach([&]<typename C>() { if (scene.has<C>(e)) list.push_back(kKey<C>); });
+    return list;
+}
+
 bool SceneJson::has(const Scene& scene, entt::entity e, const std::string& key) {
     bool found = false;
     Components::forEach([&]<typename C>() { if (key == kKey<C>) found = scene.has<C>(e); });
@@ -1197,6 +1289,7 @@ json SceneJson::toJson(const SceneState& state, const std::filesystem::path& dir
     });
     j["entities"] = json::array();
     j["entities"].get_ref<json::array_t&>().assign(std::make_move_iterator(list.begin()), std::make_move_iterator(list.end()));
+    prefabs::describe(state.entities, j["entities"], dir);
     return j;
 }
 
@@ -1238,6 +1331,8 @@ void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& di
         read(version < 3 ? upgraded : item, e, dir, warning);
         loaded.entities.push_back(std::move(e));
     }
+
+    prefabs::bringUpToDate(loaded.entities, dir, warning);
 
     // Those of the file are all there are.
     if (const auto audio = environment.find("audio"); audio != environment.end() && audio->contains("groups")) loaded.environment.audio.groups.clear();

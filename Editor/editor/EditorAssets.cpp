@@ -10,6 +10,7 @@
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
 #include "render/MeshLibrary.h"
+#include "scene/Prefabs.h"
 #include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
 #include "script/Scripting.h"
@@ -50,6 +51,11 @@ std::string details(const AssetInfo& a) {
     if (a.type == AssetType::Script) {
         const scripting::ScriptInfo& info = scripting::describe(a.path);
         return !info.error.empty() ? info.error : info.description.empty() ? "Script" : info.description;
+    }
+    if (a.type == AssetType::Prefab) {
+        std::string problem;
+        const auto  content = prefabs::load(a.path, problem);
+        return content ? "Prefab of " + std::to_string(content->parts.size()) + (content->parts.size() == 1 ? " entity" : " entities") : problem;
     }
     if (a.type == AssetType::Texture) {
         std::snprintf(buffer, sizeof(buffer), "%d x %d pixels", a.preview.width, a.preview.height);
@@ -125,12 +131,22 @@ std::string Editor::playerModel() const {
 
 // Picks up finished previews, and imports assets again that were changed by another program.
 void Editor::updateAssets() {
-    const std::vector<std::string> changed = assets_->update();
+    std::vector<std::string> changed = assets_->update();
+    if (!playing() && !changedPrefabs_.empty()) {
+        changed.insert(changed.end(), changedPrefabs_.begin(), changedPrefabs_.end());
+        changedPrefabs_.clear();
+    }
     updateScripts(changed);
     if (changed.empty()) return;
     std::string              error;
     std::vector<std::string> updated = MeshLibrary::reload(changed, error);
     for (const std::string& path : changed) {
+        if (prefabs::isPrefabFile(path)) {
+            // Not during a game: its entities are no longer those of the scene.
+            if (playing()) changedPrefabs_.insert(path);
+            else if (prefabs::reload(scene_, path, error)) updated.push_back(files::fileName(path));
+            continue;
+        }
         if (isSoundFile(path)) {
             if (SoundLibrary::reload(path, error)) updated.push_back(files::fileName(path));
             continue;
@@ -287,6 +303,9 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
     } else if (isModelFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
         addModelFile(path, &p);
+    } else if (prefabs::isPrefabFile(path)) {
+        const glm::vec3 p = dropPoint(mouse);
+        placePrefab(path, &p);
     } else if (isSoundFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
         addSoundFile(path, &p);
@@ -360,7 +379,7 @@ void Editor::drawAssets() {
 
     ImGui::SetNextItemWidth(std::min(ui::px(200), ImGui::GetContentRegionAvail().x * 0.4f));
     ImGui::InputTextWithHint("##search", "Search", &assetSearch_);
-    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds", "Scripts"};
+    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds", "Scripts", "Prefabs"};
     for (int i = 0; i < IM_ARRAYSIZE(kFilters); ++i) {
         ImGui::SameLine(0.0f, i ? ui::px(4) : ui::px(10));
         const bool active = assetFilter_ == i;
@@ -390,6 +409,7 @@ void Editor::drawAssets() {
         if (assetFilter_ == 2 && a.type != AssetType::Texture) continue;
         if (assetFilter_ == 3 && a.type != AssetType::Sound) continue;
         if (assetFilter_ == 4 && a.type != AssetType::Script) continue;
+        if (assetFilter_ == 5 && a.type != AssetType::Prefab) continue;
         if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
         shown.push_back(&a);
     }
@@ -428,6 +448,8 @@ void Editor::drawAssetThumbnail(const AssetInfo& a, ImVec2 p, float size) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (a.type == AssetType::Script) {
         ui::drawIcon(dl, ui::Icon::Script, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, scripting::describe(a.path).error.empty() ? ui::color::kTextDim : ui::color::kDanger);
+    } else if (a.type == AssetType::Prefab) {
+        ui::drawIcon(dl, ui::Icon::Duplicate, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, ui::color::kAccent);
     } else if (a.preview.onlyClips()) {
         ui::drawIcon(dl, ui::Icon::Play, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, ui::color::kTextDim);
     } else if (const ThumbnailAtlas::Ref t = thumbnails_->get(a); t.texture) {
@@ -464,6 +486,7 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
     else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && script) openScript(a.path);
     else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !playing()) {
         if (a.type == AssetType::Model) addModelFile(a.path, nullptr);
+        else if (a.type == AssetType::Prefab) placePrefab(a.path, nullptr);
         else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyTexture(scene_.selected, guessTextureSlot(a.path), a.path);
         else notify("Select an object first, or drag the texture onto one", true);
     }
@@ -481,7 +504,7 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         else if (a.state == AssetInfo::State::Ready) ImGui::TextDisabled("%s", details(a).c_str());
         if (!a.preview.clips.empty()) ImGui::TextDisabled("%s", (std::to_string(a.preview.clips.size()) + (a.preview.clips.size() == 1 ? " animation: " : " animations: ") + a.preview.clips[0] + (a.preview.clips.size() > 1 ? ", ..." : "")).c_str());
         for (const std::string& note : a.preview.notes) ImGui::TextDisabled("Note: %s", note.c_str());
-        ImGui::TextDisabled("%s", sound ? "Double-click to listen, or drag into the scene" : script ? "Drag onto an object, or double-click to edit" : a.preview.onlyClips() ? "Drag onto a model, or double-click to use them for the selected one" : a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
+        ImGui::TextDisabled("%s", sound ? "Double-click to listen, or drag into the scene" : script ? "Drag onto an object, or double-click to edit" : a.type == AssetType::Prefab ? "Drag into the scene, or double-click" : a.preview.onlyClips() ? "Drag onto a model, or double-click to use them for the selected one" : a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
         ImGui::EndTooltip();
     }
     if (ImGui::BeginPopupContextItem("##assetMenu")) {
@@ -493,6 +516,8 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         } else if (script) {
             if (ImGui::MenuItem("Edit")) openScript(a.path);
             if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) addScript(scene_.selected, a.path);
+        } else if (a.type == AssetType::Prefab) {
+            if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) placePrefab(a.path, nullptr);
         } else if (a.type == AssetType::Model) {
             if (!a.preview.onlyClips() && ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
             if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) addClipFile(scene_.selected, a.path);

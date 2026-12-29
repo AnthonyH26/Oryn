@@ -71,6 +71,11 @@ public:
     // Reads back part of the next frame that is drawn (an empty rectangle means all of it).
     void captureNextFrame(VkRect2D area, CaptureCallback done);
 
+    // Draws one more frame that is never shown, as large as the window, and hands out its pixels before it returns. Also while the
+    // window is minimized. With settings and lines of its own.
+    void drawPicture(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, const Settings& own, std::vector<DebugLine> ownLines, CaptureCallback done);
+    VkExtent2D windowExtent() const { return swapchain_.extent; }
+
     // Of the last frame that the GPU has finished.
     const RenderStats& stats() const { return stats_; }
 
@@ -181,7 +186,12 @@ private:
     Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
     void     prepareParticles(Frame& frame, Particles& particles, const Camera& camera, Prepared& p);
     void     drawTransparent(VkCommandBuffer cmd, const Prepared& p);
-    void     recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui);
+    struct Target {
+        VkImage     image = VK_NULL_HANDLE;
+        VkImageView view  = VK_NULL_HANDLE;
+        int         shown = -1;  // which one of the swapchain; -1 = none
+    };
+    void     recordCommands(Frame& frame, const Target& target, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui);
     void     drawLines(VkCommandBuffer cmd, Frame& frame, VkExtent2D size);
     uint32_t prepareOverlay(Frame& frame, const Overlay& overlay);
     void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);

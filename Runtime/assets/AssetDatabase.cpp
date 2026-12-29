@@ -132,8 +132,8 @@ std::vector<std::string> AssetDatabase::update() {
             a.path     = s.path;
             const auto rel = files::toPath(s.path).lexically_relative(root).generic_u8string();
             a.name     = std::string(rel.begin(), rel.end());
-            a.type     = isModelFile(s.path) ? AssetType::Model : isSoundFile(s.path) ? AssetType::Sound : isScriptFile(s.path) ? AssetType::Script : AssetType::Texture;
-            if (a.type == AssetType::Script) a.state = AssetInfo::State::Ready;  // has no preview
+            a.type     = isModelFile(s.path) ? AssetType::Model : isSoundFile(s.path) ? AssetType::Sound : isScriptFile(s.path) ? AssetType::Script : files::extension(s.path) == ".prefab" ? AssetType::Prefab : AssetType::Texture;
+            if (a.type == AssetType::Script || a.type == AssetType::Prefab) a.state = AssetInfo::State::Ready;  // have no preview
             a.fileSize = s.size;
             assets_.push_back(std::move(a));
         }
@@ -195,7 +195,7 @@ void AssetDatabase::work(Shared& shared) {
                     continue;
                 }
                 const std::string path = files::normalized(files::toUtf8(it->path()));
-                if (name[0] == '.' || !(isModelFile(path) || isTextureFile(path) || isSoundFile(path) || isScriptFile(path) || isCompanion(path))) continue;
+                if (name[0] == '.' || !(isModelFile(path) || isTextureFile(path) || isSoundFile(path) || isScriptFile(path) || files::extension(path) == ".prefab" || isCompanion(path))) continue;
                 if (now.size() >= kMaxFiles) { truncated = true; break; }
                 now[path] = files::stamp(path);
             }
@@ -207,7 +207,7 @@ void AssetDatabase::work(Shared& shared) {
                 if (it != known.end() && it->second == stamp) continue;
                 different = true;
                 if (!first) changed.push_back(path);
-                if (!isCompanion(path) && !isScriptFile(path)) todo.insert(path);
+                if (!isCompanion(path) && !isScriptFile(path) && files::extension(path) != ".prefab") todo.insert(path);
                 if (const auto u = users.find(path); u != users.end()) todo.insert(u->second.begin(), u->second.end());
             }
             for (const auto& [path, stamp] : known) {

@@ -12,7 +12,10 @@ class McpServer {
 public:
     using json    = nlohmann::ordered_json;
     using Respond = std::function<void(const json& toolResult)>;  // may be called later, from the main thread
-    using Handler = std::function<void(const std::string& tool, const json& args, const Respond& respond)>;
+    // For tools that take long: how much is done, from 0 to 1, and what is being done. From the main thread, until the response. Clients that
+    // want to know get it as notifications; for all, it shows that the call is still alive.
+    using Progress = std::function<void(float done, const std::string& text)>;
+    using Handler  = std::function<void(const std::string& tool, const json& args, const Respond& respond, const Progress& progress)>;
 
     // `wake` is called from background threads when a tool call is waiting for pump().
     McpServer(json tools, std::string instructions, std::function<void()> wake = {});

@@ -38,6 +38,7 @@ public:
     void                remoteChanged(EntityId entity) override;
     json                shared(EntityId entity) override;
     void                share(EntityId entity, const json& values) override;
+    json                value(EntityId entity, const std::string& name) override;
     void                reload() override;
     std::vector<Status> status() const override;
 

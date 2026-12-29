@@ -278,6 +278,8 @@ bool NavMesh::update(const Scene& scene) {
         w.config.settings   = scene.environment.navigation;
         w.config.cell       = std::clamp(w.config.settings.radius / 2.5f, 0.05f, 0.5f);
         w.config.cellHeight = std::clamp(w.config.settings.climb / 4.0f, 0.02f, w.config.cell * 0.5f);
+        // The highest step is a whole number of cells: otherwise it would be rounded down, and steps just below it could not be climbed.
+        if (const float parts = std::ceil(w.config.settings.climb / w.config.cellHeight - 1e-3f); parts >= 1.0f) w.config.cellHeight = w.config.settings.climb / parts;
         w.floor             = floor;
         w.first = glm::ivec2(0), w.last = glm::ivec2(-1);
         dtNavMeshParams params{};

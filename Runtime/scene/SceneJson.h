@@ -49,6 +49,8 @@ json toJson(const SceneState& state, const std::filesystem::path& baseDir);
 void read(json& j, SceneState& state, const std::filesystem::path& baseDir, std::string& warning);
 // Single components of live entities, by their key.
 bool has(const Scene& scene, entt::entity e, const std::string& key);
+std::vector<std::string> keys();                                   // of all components
+std::vector<std::string> keys(const Scene& scene, entt::entity e);  // of those that it has
 json component(const Scene& scene, entt::entity e, const std::string& key, const std::filesystem::path& baseDir);  // null if it has none
 void setComponent(oryn::Entity entity, const std::string& key, const json& j, const std::filesystem::path& baseDir, std::string& warning);
 

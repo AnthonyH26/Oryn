@@ -1,3 +1,4 @@
+#include "CommandLine.h"
 #include "assets/Files.h"
 #include "core/Window.h"
 #include "editor/Editor.h"
@@ -50,10 +51,14 @@ bool startAgain(std::vector<std::string> arguments) {
 #endif
 }
 
-void run(Window& window, Renderer& renderer, Editor& editor, Scene& scene, Camera& camera) {
+void run(Window& window, Renderer& renderer, Editor& editor, Scene& scene, Camera& camera, bool hidden) {
     auto last = std::chrono::steady_clock::now();
     while (true) {
         window.pollEvents();
+        if (hidden && window.shouldClose()) {  // nobody could answer a question
+            editor.rescue();
+            break;
+        }
         if (window.shouldClose() && editor.allowClose()) break;
         if (window.isMinimized()) {
             window.waitEvents(editor.connected() ? 0.01 : 5.0);  // don't spin while minimized, but others may play along
@@ -74,9 +79,13 @@ void run(Window& window, Renderer& renderer, Editor& editor, Scene& scene, Camer
 }  // namespace
 
 int main(int argc, char** argv) {
+    const std::vector<std::string> arguments = files::arguments(argc, argv);
+    if (const std::optional<int> code = commandLine::run(arguments)) return *code;
+    // For agents alone: everything works as with a window, also pictures.
+    const bool hidden = std::find(arguments.begin(), arguments.end(), "--hidden") != arguments.end();
     editorLog::start();
     try {
-        Window        window(1600, 900, "Oryn");
+        Window        window(1600, 900, "Oryn", false, hidden);
         VulkanContext context(window);
         Renderer      renderer(context, window);
         editorLog::write("Started, with " + context.deviceName);
@@ -99,9 +108,8 @@ int main(int argc, char** argv) {
 
         Editor editor(context, window, renderer, scene, camera);
 
-        // VulkanEngine.exe [MyGame.oryn or my.scene] [--mcp [port]]
+        // VulkanEngine.exe [MyGame.oryn or my.scene] [--mcp [port]] [--hidden]; see CommandLine.h for more
         bool given = false, recover = false;
-        const std::vector<std::string> arguments = files::arguments(argc, argv);
         for (size_t i = 0; i < arguments.size(); ++i) {
             if (arguments[i] == "--mcp") {
                 const int port = i + 1 < arguments.size() ? std::atoi(arguments[i + 1].c_str()) : 0;
@@ -109,6 +117,8 @@ int main(int argc, char** argv) {
                 editor.enableMcp(port);
             } else if (arguments[i] == "--recover") {
                 recover = true;  // see startAgain()
+            } else if (arguments[i] == "--hidden") {
+                continue;
             } else {
                 const std::string& path = arguments[i];
                 editor.openProjectOf(path);
@@ -119,10 +129,15 @@ int main(int argc, char** argv) {
 
         if (!given) editor.openLastProject();
         if (recover) editor.recoverLatest();
+        if (hidden) {
+            if (!editor.mcpRuns()) editor.enableMcp(0);
+            if (!editor.mcpRuns()) throw std::runtime_error("The server for agents could not start; is its port in use? Choose another one with --mcp 8766");
+            std::cout << "Agents can connect to " << editor.mcpAddress() << ". Ctrl+C ends it." << std::endl;
+        }
 
         const auto began = std::chrono::steady_clock::now();
         try {
-            run(window, renderer, editor, scene, camera);
+            run(window, renderer, editor, scene, camera, hidden);
         } catch (const std::exception& e) {
             const bool kept = editor.rescue();
             editorLog::write(std::string("Fatal error: ") + e.what());
@@ -131,7 +146,7 @@ int main(int argc, char** argv) {
             const bool lost = dynamic_cast<const DeviceLost*>(&e) != nullptr;
             const bool soon = recover && std::chrono::steady_clock::now() - began < std::chrono::minutes(1);
             if (!(lost && !soon && startAgain(arguments))) {
-                showError(std::string("The editor has to close because of an error:\n\n") + e.what() +
+                if (!hidden) showError(std::string("The editor has to close because of an error:\n\n") + e.what() +
                           (kept ? "\n\nYour unsaved changes were kept. The editor offers them at the next start." : "") + "\n\nThere may be more in " + editorLog::file());
             }
             std::_Exit(1);  // without the usual clean-up, which could wait for the graphics card forever
@@ -140,7 +155,7 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         std::cerr << "Fatal error: " << e.what() << "\n";
         editorLog::write(std::string("Fatal error: ") + e.what());
-        showError(std::string("The editor could not start:\n\n") + e.what());
+        if (!hidden) showError(std::string("The editor could not start:\n\n") + e.what());
         return 1;
     }
     return 0;

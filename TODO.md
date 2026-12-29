@@ -6,13 +6,12 @@ and be saved in scenes, covered by undo and tested.
 | | Topic | What it brings |
 |---|---|---|
 | **1** | [Multiplayer](#1-multiplayer) | **Next.** For the projects that switch it on |
-| 2 | [Agents that see and check their work](#2-agents-that-see-and-check-their-work) | Finding mistakes without the user, prefabs, tests of games |
-| 3 | [Larger worlds and terrain](#3-larger-worlds-and-terrain) | Landscapes, and speed in large scenes |
-| 4 | [More for the picture](#4-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
-| 5 | [Editor](#5-editor) | Working faster, and visual tools |
-| 6 | [Automatic builds and tests](#6-automatic-builds-and-tests) | Comes last |
+| 2 | [Larger worlds and terrain](#2-larger-worlds-and-terrain) | Landscapes, and speed in large scenes |
+| 3 | [More for the picture](#3-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
+| 4 | [Editor](#4-editor) | Working faster, and visual tools |
+| 5 | [Automatic builds and tests](#5-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR. Refinements are listed there |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
@@ -55,30 +54,7 @@ A switch in the project. Without it, a game opens no connection and has none of 
 - [ ] **Finding each other** over the internet needs a service that runs somewhere. Which one is a choice of the project.
 - [ ] **Several players at one computer**: all gamepads act as one, and there is one input mapping, one view and no split screen.
 
-## 2. Agents that see and check their work
-
-An agent should be able to look at a scene, change it and prove that it works, without disturbing the user. Most of this helps people, too.
-
-- [ ] **Checking a scene**, as a window and as the tool `check_scene`: missing files, references to entities that are gone, bodies inside of each other, things that float, goals that
-      cannot be reached, a camera inside of a wall, no light, parts of menus that cover each other, scripts with errors or values that don't fit.
-- [ ] **Pictures from any place**, without moving the view of the user and also while the window is minimized. `screenshot` only sees what is on the screen today.
-- [ ] **Explanations in pictures**, if asked for: names and ids, boxes around objects, collision shapes (already there), walkable ground, range of lights.
-- [ ] **Finding things in large scenes**: `get_scene` as a short outline (hierarchy, names, components), and only entities with certain components or tags, or within an area. It can only
-      search for names today, and always gives all details.
-- [ ] **Where things are**: the box that each entity takes up in the world. Only models have a size in the answers today, and without their rotation.
-- [ ] **Placing without calculating**: on top of another object, or flush with a surface; several ray casts in one call. The same functions as for people (step 5).
-- [ ] **Building blocks for levels**: stairs, ramps, arches, walls with doors and windows, and outlines pulled up to a height, all with adjustable sizes. There are only six simple shapes today.
-- [ ] **Prefabs**: a branch of the hierarchy as a file that can be placed many times; changes to it reach all copies.
-- [ ] **Duplicating** entities with a tool, also many at once in a row or grid.
-- [ ] **Tests of games**: a file with a scene, inputs and clicks at certain times, and what should be true then: places, events, sounds, menus, no errors in scripts. For people, agents and
-      automatic builds. The runtime needs no window or graphics card for it.
-- [ ] **Without a window**: `VulkanEngine.exe --build "My Game.oryn"` and `--test`, and the server for agents without the editor's window.
-- [ ] **Working together**: what an agent has just changed is outlined for a moment, its last steps can be undone together, and what is locked (step 5) it cannot change.
-- [ ] **Allowing scripts of a project that an agent has made**: a button in the agent bar. Today the question only comes with Play in a scene that has scripts, so `write_script` fails
-      until then. It stays the decision of the user.
-- [ ] **Progress of long work**, such as `build_game`, as messages of MCP. After 40 seconds, an agent has to ask again and again.
-
-## 3. Larger worlds and terrain
+## 2. Larger worlds and terrain
 
 - [ ] **Terrain**: hills from a height map with several materials, and tools to shape and paint them.
 - [ ] **Grass and trees** in large numbers, which move in the wind.
@@ -91,7 +67,7 @@ An agent should be able to look at a scene, change it and prove that it works, w
       The cause has not been measured. The shadow maps were not it: they are only as large as needed now.
 - [ ] **Slow motion when physics cannot keep up**: about 10,000 bodies in one pile take around 15 ms per step.
 
-## 4. More for the picture
+## 3. More for the picture
 
 What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 
@@ -101,14 +77,20 @@ What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 - [ ] **Cameras that draw into a texture**, for mirrors, screens and small maps, and a view without perspective for strategy games.
 - [ ] **Water and glass**: transparent surfaces do not bend what is behind them.
 - [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
-- [ ] **Reflections of what is near**: metals reflect the sky picture, but not the objects around them.
+- [ ] **Reflections of what is near**: metals reflect the sky picture, but not the objects around them. Planar reflections for flat floors, mirrors and calm water; probes or the picture on the screen
+      for everything else. Planar ones draw the scene a second time, so they are chosen for each surface, and need the cameras that draw into a texture.
+- [ ] **Volumetric light**: beams of the sun and of lamps in fog and dust, and fog that lies low or only in some places. Fog only depends on the distance today.
+- [ ] **Shadows that get softer with distance** from what casts them, by the size of the light. Their edges are equally soft everywhere today.
+- [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
+- [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. The same noise is for terrain (step 2) and for scripts.
+- [ ] **A sky without a picture**: sun, blue sky and clouds by the time of day.
 
-## 5. Editor
+## 4. Editor
 
 - [ ] **Selecting several entities**, to move, change and delete them together.
 - [ ] **Copy and paste**, also between scenes, and searching the hierarchy.
-- [ ] **Hiding and locking** entities in the editor, so that they are not in the way or selected by accident.
-- [ ] **Building levels faster**: placing things on the surface below, and lining them up with each other.
+- [ ] **Hiding** entities in the editor, so that they are not in the way.
+- [ ] **Lining things up** with each other while dragging. Agents can put something flush beside another one; people only have the grid.
 - [ ] **List of undo steps** with what each one did, and whether a person or an agent did it.
 - [ ] **Moved and renamed files**: scenes refer to paths, so what used a file has to be corrected by hand. Moving it in the Assets panel could do that.
 - [ ] Gizmo handles can be drawn over the side panels near the edge of the viewport.
@@ -128,7 +110,7 @@ Later:
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
 
-## 6. Automatic builds and tests
+## 5. Automatic builds and tests
 
 The last thing to do, once everything else is in place.
 
@@ -234,3 +216,13 @@ needed; HDR screens; glow; pictures of the sky that light the scene; ambient occ
 - [ ] **Try HDR on other screens**, and turning it on and off in Windows while a game runs.
 - [ ] **Try weaker graphics cards**: what suits them is decided by their memory, not by measuring.
 - [ ] **Screenshots of games in HDR** are refused; the editor is never in HDR.
+
+### Agents that see and check their work
+
+Done: checking a scene for mistakes; pictures from any place, with names, boxes, collision shapes, walkable ground and lights drawn in; finding and placing things; stairs, ramps, arches,
+walls with openings and outlines; prefabs; copies in rows and grids; tests of games; building and testing without a window; locking; outlines and undo for what agents have changed.
+
+- [ ] **Prefabs within prefabs**: a copy inside of another prefab becomes ordinary parts there, and no longer follows its own file.
+- [ ] **Pictures of prefabs** in the Assets panel: they only have a symbol.
+- [ ] **Tests with several players**: a test plays one game, without connections.
+- [ ] **Agents without the editor's window** still need a graphics card. Only `--build` and `--test` do without one.

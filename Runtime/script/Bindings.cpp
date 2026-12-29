@@ -98,7 +98,7 @@ std::string snake(const std::string& s) {
 
 // What each component has, so that misspelt names are noticed. Must be the same as in oryn.pyi, which a test checks.
 const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties = {
-    {"mesh", {"shape", "model"}},
+    {"mesh", {"shape", "model", "block"}},
     {"material", {"color", "gradient", "roughness", "metallic", "emissive", "imported", "color_map", "normal_map", "metallic_roughness_map", "tiling"}},
     {"light", {"type", "color", "intensity", "range", "angle", "softness", "shadows"}},
     {"rigidBody", {"type", "mass", "friction", "bounciness", "layer", "shape", "shape_size", "shape_offset", "shape_axis", "lock_move", "lock_turn"}},
@@ -560,6 +560,11 @@ NB_MODULE(oryn, m) {
                          std::optional<PyEntity> parent, const nb::kwargs& components) { return spawn(std::move(shape), position, rotation, scale, name, parent, components); },
             "shape"_a = nb::none(), "position"_a = nb::make_tuple(0, 0, 0), nb::kw_only(), "rotation"_a = nb::make_tuple(0, 0, 0), "scale"_a = 1.0f, "name"_a = "",
             "parent"_a = nb::none(), "components"_a)
+        .def("place", [](const PyGame&, const std::string& prefab, const glm::vec3& position, std::optional<glm::vec3> rotation) {
+                oryn::Entity e = game().place(filePath(prefab), position);
+                if (!e.exists()) throw std::runtime_error("the prefab cannot be placed: " + prefab);
+                if (rotation) e.setRotation(orientation(*rotation));
+                return *optional(e); }, "prefab"_a, "position"_a = nb::make_tuple(0, 0, 0), "rotation"_a = nb::none())
         .def("clone", [](const PyGame&, const PyEntity& e) { return optional(game().clone(e.get())); }, "entity"_a)
         .def("after", [](const PyGame&, float seconds, nb::handle f) { return host().after(finite(seconds), f); }, "seconds"_a, "function"_a)
         .def("every", [](const PyGame&, float seconds, nb::handle f) { return host().every(finite(seconds), f); }, "seconds"_a, "function"_a)

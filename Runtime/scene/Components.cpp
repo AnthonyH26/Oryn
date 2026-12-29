@@ -100,6 +100,8 @@ const MeshData& MeshRenderer::mesh() const { return modelId >= 0 ? MeshLibrary::
 
 void MeshRenderer::setShape(PrimitiveType type) { *this = {type, {}, -1}; }
 
+void MeshRenderer::setBlock(const BuildingBlock& b) { *this = {PrimitiveType::Cube, {}, MeshLibrary::load(b), b}; }
+
 bool MeshRenderer::hasMaterials() const { return modelId >= 0 && !MeshLibrary::get(modelId).materials.empty(); }
 
 Surface defaultSurface(const MeshRenderer* mesh) {

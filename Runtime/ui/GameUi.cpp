@@ -497,8 +497,26 @@ const std::vector<UiQuad>& GameUi::draw(const Scene& scene, const glm::vec2& ori
         }
         if (focus_ == i.id) box(i.position - 5.0f, i.size + 10.0f, el.textColor, 0.9f, el.radius + 5.0f, 3.0f);
     }
+    finish(quads_);
+    return quads_;
+}
+
+float GameUi::write(std::vector<UiQuad>& quads, const std::string& text, const glm::vec2& place, float size, const glm::vec4& color) {
+    glm::vec2   pen(place.x, std::round(place.y + font::ascent() * size));
+    const float range = std::max(font::kRange * size, 1.0f);
+    char32_t    last  = 0;
+    for (const char32_t c : font::decode(text)) {
+        if (last) pen.x += font::kerning(last, c) * size;
+        last                 = c;
+        const font::Glyph& g = font::glyph(c);
+        if (g.drawn && color.a > 0.0f) quads.push_back({glm::vec4(pen + g.from * size, (g.to - g.from) * size), g.uv, color, {range, UiQuad::Character, 0.0f, 0.0f}});
+        pen.x += g.advance * size;
+    }
+    return pen.x - place.x;
+}
+
+void GameUi::finish(std::vector<UiQuad>& quads) {
     // Only now is it known which characters are needed.
     const auto texture = static_cast<float>(font::texture());
-    for (UiQuad& q : quads_) if (q.params.y == UiQuad::Character) q.params.z = texture;
-    return quads_;
+    for (UiQuad& q : quads) if (q.params.y == UiQuad::Character) q.params.z = texture;
 }

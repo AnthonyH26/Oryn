@@ -63,10 +63,16 @@ void PluginManager::enableMcp(int port) {
     for (auto& p : plugins_) {
         auto* mcp = dynamic_cast<McpPlugin*>(p.get());
         if (!mcp) continue;
+        if (port > 0 && mcp->enabled() && mcp->port() != port) toggle(*mcp);
         if (port > 0) mcp->setPort(port);
         if (!mcp->enabled()) toggle(*mcp);
     }
     saved_ = settings();  // not a choice to remember
+}
+
+std::string PluginManager::mcpAddress() const {
+    for (const auto& p : plugins_) if (const auto* mcp = dynamic_cast<const McpPlugin*>(p.get()); mcp && mcp->enabled()) return mcp->url();
+    return "";
 }
 
 void PluginManager::update() {

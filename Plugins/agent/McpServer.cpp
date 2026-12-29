@@ -30,6 +30,11 @@ struct PendingCall {
     std::condition_variable changed;
     bool                    started = false, cancelled = false;
     std::optional<json>     result;
+
+    json                                  token;           // of the client, if it wants to hear about the progress
+    std::optional<json>                   progress;        // the latest news that it has not got yet
+    float                                 told = -1.0f;    // has to grow each time
+    std::chrono::steady_clock::time_point alive = std::chrono::steady_clock::now();
 };
 
 json rpcResult(const json& id, json result) { return {{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}}; }
@@ -51,7 +56,7 @@ public:
     void on_idle() override { idle_(); }
 
 private:
-    httplib::ThreadPool   pool_{4};
+    httplib::ThreadPool   pool_{8};  // a call that takes long keeps one busy
     std::function<void()> idle_;
 };
 
@@ -71,23 +76,27 @@ struct McpServer::Impl {
     std::deque<std::shared_ptr<PendingCall>> queue;
     std::string                              client;
 
-    // Blocks a background thread until the main thread has run the tool.
-    json callTool(const std::string& name, json args) {
-        auto call  = std::make_shared<PendingCall>();
-        call->tool = name;
-        call->args = std::move(args);
+    std::shared_ptr<PendingCall> submit(const std::string& name, json args, json token) {
+        auto call   = std::make_shared<PendingCall>();
+        call->tool  = name;
+        call->args  = std::move(args);
+        call->token = std::move(token);
         {
             std::lock_guard lock(mutex);
             queue.push_back(call);
         }
         if (wake) wake();
+        return call;
+    }
 
-        const auto       begin = std::chrono::steady_clock::now();
+    // Blocks a background thread until the main thread has run the tool, or, if `news`, until there is some progress: then without a result.
+    std::optional<json> await(const std::shared_ptr<PendingCall>& call, bool news) {
         std::unique_lock lock(call->mutex);
         while (!call->result) {
+            if (news && call->progress) return std::nullopt;
             call->changed.wait_for(lock, std::chrono::milliseconds(50));
             if (call->result) break;
-            const auto waited = std::chrono::steady_clock::now() - begin;
+            const auto waited = std::chrono::steady_clock::now() - call->alive;
             if (stopping) {
                 call->cancelled = true;
                 return toolError("the user turned the MCP server off");
@@ -101,8 +110,8 @@ struct McpServer::Impl {
         return *call->result;
     }
 
-    // Returns the response, or nothing for a notification.
-    std::optional<json> handle(const json& message) {
+    // Returns the response, or nothing for a notification, and for a call whose progress is to be reported until it ends: `slow`.
+    std::optional<json> handle(const json& message, bool streams, std::shared_ptr<PendingCall>& slow) {
         const json id = message.is_object() ? message.value("id", json()) : json();
         if (!message.is_object() || message.value("jsonrpc", json()) != "2.0") return rpcError(id, -32600, "Invalid request");
         const json method = message.value("method", json());
@@ -140,7 +149,14 @@ struct McpServer::Impl {
                 return rpcError(id, -32602, "Unknown tool: " + name.get<std::string>());
             }
             if (!args.is_object()) return rpcError(id, -32602, "\"arguments\" must be an object");
-            return rpcResult(id, callTool(name.get<std::string>(), args));
+            const json meta  = params.value("_meta", json::object());
+            json       token = streams && meta.is_object() ? meta.value("progressToken", json()) : json();
+            if (!token.is_string() && !token.is_number_integer()) token = nullptr;
+            const bool news = !token.is_null();
+            const auto call = submit(name.get<std::string>(), args, std::move(token));
+            if (auto result = await(call, news)) return rpcResult(id, std::move(*result));
+            slow = call;
+            return {};
         }
         return rpcError(id, -32601, "Method not found: " + method.get<std::string>());
     }
@@ -166,7 +182,31 @@ struct McpServer::Impl {
         const json message = json::parse(request.body, nullptr, false);
         if (message.is_discarded()) return send(400, rpcError(json(), -32700, "Parse error"));
         try {
-            if (const auto reply = handle(message)) send(reply->contains("error") && (*reply)["id"].is_null() ? 400 : 200, *reply);
+            std::shared_ptr<PendingCall> slow;
+            const bool streams = request.get_header_value("Accept").find("text/event-stream") != std::string::npos;
+            const auto reply   = handle(message, streams, slow);
+            if (slow) {
+                response.set_chunked_content_provider("text/event-stream", [this, slow, id = message["id"]](size_t, httplib::DataSink& sink) {
+                    const auto write = [&](const json& j) {
+                        const std::string text = "event: message\ndata: " + j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n\n";
+                        return sink.write(text.data(), text.size());
+                    };
+                    if (auto result = await(slow, true)) {
+                        write(rpcResult(id, std::move(*result)));
+                        sink.done();
+                        return true;
+                    }
+                    json news;
+                    {
+                        std::lock_guard lock(slow->mutex);
+                        news = {{"jsonrpc", "2.0"}, {"method", "notifications/progress"}, {"params", std::move(*slow->progress)}};
+                        slow->progress.reset();
+                    }
+                    return write(news);
+                });
+                return;
+            }
+            if (reply) send(reply->contains("error") && (*reply)["id"].is_null() ? 400 : 200, *reply);
             else response.status = 202;
         } catch (const std::exception& e) {
             send(500, rpcError(json(), -32603, e.what()));
@@ -263,11 +303,21 @@ void McpServer::pump(const Handler& handler) {
             std::lock_guard lock(call->mutex);
             if (call->cancelled) continue;
             call->started = true;
+            call->alive   = std::chrono::steady_clock::now();
         }
         handler(call->tool, call->args, [call](const json& result) {
             {
                 std::lock_guard lock(call->mutex);
                 call->result = result;
+            }
+            call->changed.notify_all();
+        }, [call](float done, const std::string& text) {
+            {
+                std::lock_guard lock(call->mutex);
+                call->alive = std::chrono::steady_clock::now();
+                if (call->token.is_null() || !(done > call->told)) return;
+                call->told     = done;
+                call->progress = json{{"progressToken", call->token}, {"progress", done}, {"total", 1}, {"message", text}};
             }
             call->changed.notify_all();
         });

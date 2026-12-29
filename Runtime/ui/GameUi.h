@@ -68,6 +68,10 @@ public:
     EntityId hovered() const { return hovered_; }
     EntityId focused() const { return focus_; }  // by keyboard or gamepad
 
+    // One line of text over a picture that is no user interface, such as a name. In pixels; returns how wide it is. Call finish() at the end.
+    static float write(std::vector<UiQuad>& quads, const std::string& text, const glm::vec2& place, float size, const glm::vec4& color);
+    static void  finish(std::vector<UiQuad>& quads);
+
     static bool reacts(const UiElement& e) { return e.kind == UiElement::Kind::Button || e.kind == UiElement::Kind::Slider || e.kind == UiElement::Kind::Toggle || e.kind == UiElement::Kind::Field; }
 
 private:

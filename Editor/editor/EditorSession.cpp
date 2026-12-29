@@ -85,6 +85,8 @@ void Editor::sceneReplaced(const std::string& path) {
     scenePath_  = path;
     history_.reset(scene_);
     savedState_ = history_.current();
+    checkedStructure_ = 0;
+    findings_.clear();
 
     releaseUnusedAssets(scene_);  // nothing can bring back the previous scene now
 }

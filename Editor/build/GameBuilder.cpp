@@ -5,6 +5,7 @@
 #include "assets/Sound.h"
 #include "build/PrepareAssets.h"
 #include "core/Jobs.h"
+#include "scene/Prefabs.h"
 #include "scene/SceneJson.h"
 
 #include <algorithm>
@@ -134,6 +135,16 @@ private:
             } catch (const std::exception& e) {
                 throw std::runtime_error("the scene " + s + " cannot be read: " + e.what());
             }
+            for (json& e : scene["entities"]) if (e.is_object()) e.erase("prefab"), e.erase("locked");  // the copies are complete
+            useFiles(scene, path, s);
+            scenes_[s] = scene.dump();
+            result_.scenes.push_back(s);
+        }
+        if (!scenes_.count(project_.startScene)) throw std::runtime_error("the start scene is missing: " + project_.startScene);
+    }
+
+    // Notes the files that a scene or prefab uses, and changes their paths in it to those in the game.
+    void useFiles(json& scene, const std::string& path, const std::string& s) {
             const fs::path folder = files::toPath(path).parent_path(), target = files::toPath(s).parent_path();
             SceneJson::forEachFile(scene, [&](SceneJson::FileUse use, json& value, json& owner) {
                 using F = SceneJson::FileUse;
@@ -151,10 +162,24 @@ private:
                 // Files keep their places, except those from outside of the project.
                 value = slashes(utf8(files::toPath(place(asset)).lexically_relative(target)));
             });
-            scenes_[s] = scene.dump();
-            result_.scenes.push_back(s);
+    }
+
+    // One that a script places.
+    bool prefab(const std::string& path) {
+        std::error_code ec;
+        if (!fs::is_regular_file(files::toPath(path), ec)) return false;
+        const std::string s = place(path);
+        if (scenes_.count(s)) return true;
+        try {
+            std::ifstream in(files::toPath(path), std::ios::binary);
+            json          file = json::parse(in);
+            scenes_[s]         = "";
+            useFiles(file, path, s);
+            scenes_[s] = file.dump();
+        } catch (const std::exception& e) {
+            throw std::runtime_error("the prefab " + shown(path) + " cannot be read: " + e.what());
         }
-        if (!scenes_.count(project_.startScene)) throw std::runtime_error("the start scene is missing: " + project_.startScene);
+        return true;
     }
 
     // Where a file is in the game, relative to its folder of data.
@@ -184,6 +209,7 @@ private:
 
     // By its name, when it is not known what it is for.
     bool needAny(const std::string& path, bool guessed) {
+        if (prefabs::isPrefabFile(path)) return prefab(path);
         if (isModelFile(path)) return need(path, {.model = true, .clips = files::extension(path) != ".obj", .guessed = guessed});
         if (files::extension(path) == ".hdr") return need(path, {.copy = true, .sky = true, .guessed = guessed});
         if (isTextureFile(path)) return need(path, {.color = true, .guessed = guessed});
@@ -191,7 +217,7 @@ private:
     }
 
     void guess(const std::string& text, const fs::path& folder) {
-        if (text.empty() || text.size() > 500 || !(isModelFile(text) || isTextureFile(text) || isSoundFile(text))) return;
+        if (text.empty() || text.size() > 500 || !(isModelFile(text) || isTextureFile(text) || isSoundFile(text) || prefabs::isPrefabFile(text))) return;
         needAny(files::normalized(utf8(folder / files::toPath(text))), true);
     }
 
@@ -200,7 +226,7 @@ private:
         const fs::path             folder = files::toPath(path).parent_path();
         const std::vector<uint8_t> data   = files::read(path);
         const std::string          source(data.begin(), data.end());
-        static const std::regex    kNames(R"re("([^"\n\\]{1,500}\.[A-Za-z0-9]{2,5})"|'([^'\n\\]{1,500}\.[A-Za-z0-9]{2,5})')re");
+        static const std::regex    kNames(R"re("([^"\n\\]{1,500}\.[A-Za-z0-9]{2,6})"|'([^'\n\\]{1,500}\.[A-Za-z0-9]{2,6})')re");
         for (std::sregex_iterator it(source.begin(), source.end(), kNames), end; it != end; ++it) guess((*it)[1].matched ? (*it)[1].str() : (*it)[2].str(), folder);
 
         // It may import others beside it.

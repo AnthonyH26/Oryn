@@ -7,6 +7,7 @@
 //   3. let agents use it: entityProperties() in AgentTools.cpp,
 //   4. let people use it: Editor::drawInspector().
 
+#include "render/Blocks.h"
 #include "render/Mesh.h"
 
 #include <glm/glm.hpp>
@@ -67,9 +68,11 @@ struct MeshRenderer {
     PrimitiveType shape = PrimitiveType::Cube;
     std::string   modelPath;     // absolute, UTF-8; empty for primitives
     int           modelId = -1;  // MeshLibrary id of modelPath; -1 draws `shape` instead
+    std::optional<BuildingBlock> block;  // made from numbers, with a modelId but without a file
 
     const MeshData& mesh() const;
     void            setShape(PrimitiveType type);
+    void            setBlock(const BuildingBlock& block);  // which must have no problem()
     bool            hasMaterials() const;  // the model file brings its own
 
     bool operator==(const MeshRenderer&) const = default;
@@ -502,6 +505,26 @@ struct NetworkObject {
     bool operator==(const NetworkObject&) const = default;
 };
 
+// The entity is a part of a copy of a prefab; see Prefabs.h.
+struct PrefabPart {
+    std::string file;      // absolute, UTF-8; only of the top of a copy
+    EntityId    part = 0;  // its number in the file
+
+    // Only while the file is missing, so that saving the scene doesn't lose them: what differs from it, and parts that were deleted.
+    std::string           changes;
+    std::vector<EntityId> removed;
+
+    bool operator==(const PrefabPart&) const = default;
+};
+
+// In the editor, neither the entity nor what is beneath it can be selected in the viewport, changed or deleted, by agents either, until the user
+// unlocks it. Games don't care.
+struct Locked {
+    static constexpr size_t page_size = 256;  // so that EnTT treats it like the others, although it has no values
+
+    bool operator==(const Locked&) const = default;
+};
+
 template <typename... C>
 struct ComponentList {
     using Optionals = std::tuple<std::optional<C>...>;
@@ -512,7 +535,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Scripts, NetworkObject>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Scripts, NetworkObject, PrefabPart, Locked>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {

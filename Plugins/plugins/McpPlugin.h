@@ -29,6 +29,8 @@ public:
     void save(json& j) const override;
 
     void setPort(int port);
+    int  port() const { return port_; }
+    std::string url() const;
 
 private:
     struct Activity {
@@ -36,7 +38,6 @@ private:
         bool        failed = false;
     };
 
-    std::string url() const;
     void        log(const std::string& summary);
     void        drawConnectPopup();
     void        drawActivityPopup();

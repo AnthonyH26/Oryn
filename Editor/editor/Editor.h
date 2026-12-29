@@ -5,6 +5,7 @@
 #include "project/Project.h"
 #include "assets/AssetDatabase.h"
 #include "editor/Recovery.h"
+#include "check/SceneCheck.h"
 #include "core/InputDevices.h"
 #include "physics/BodyOutlines.h"
 #include "render/Renderer.h"
@@ -20,6 +21,7 @@
 #include <glm/glm.hpp>
 
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -52,6 +54,8 @@ public:
     void openProjectOf(const std::string& path);  // a project, or the one that a scene belongs to, if any
     void openLastProject();
     void enableMcp(int port);  // for this run only; port 0 keeps the configured one
+    bool        mcpRuns() const;
+    std::string mcpAddress() const;
     void updateInBackground(float deltaSeconds);
     bool connected() const;  // the running game, with those of others  // instead of frame() while minimized, so that agents can keep working
     // Call when the window is asked to close. False if unsaved changes need an answer first.
@@ -75,7 +79,7 @@ private:
     void drawInspector();
     // Title with a remove button; false if the entity lacks the component or it was just removed.
     template <typename C> bool componentSection(entt::entity e, const char* title);
-    void drawMesh(MeshRenderer& mesh);
+    void drawMesh(entt::entity e);
     void drawMaterial(Surface& surface, const MeshRenderer* mesh);
     void drawLight(Light& light);
     void drawPhysics(RigidBody& body, bool player);
@@ -85,6 +89,18 @@ private:
     void chooseLayer(std::string& layer);
     void drawLayers();  // what collides with what
     void drawSavedGames();
+    void drawCheck();  // mistakes in the scene
+    void drawTests();  // of the game; these are in EditorTests.cpp
+    void drawTest();   // the one that is open
+    void drawStep(nlohmann::ordered_json& step);
+    void openTest(const std::string& file);
+    void saveTest();
+    void updateTests();  // what the program that runs them has to tell
+    void removeSelected();  // unless it is locked
+    void drawAgentChanges(std::vector<DebugLine>& lines);  // what agents have just changed
+    float agentGlow(EntityId id) const;  // 1 at once, 0 after a few seconds and for everything else
+    void drawRepeat();  // copies in a row or grid
+    void dropSelected();  // onto what is below it
     void drawMultiplayer();
     void drawNavigator(entt::entity e);
     void drawNetworkObject(entt::entity e);
@@ -192,6 +208,12 @@ private:
     Scene&      scene() override { return scene_; }
     Camera&     camera() override { return camera_; }
     void        commitEdit() override;
+    void        agentActs(bool now) override;
+    int         agentSteps() const override { return playing() ? 0 : history_.agentSteps(); }
+    bool        runTests(const std::vector<std::string>& files, std::string& message) override;
+    TestRun     testRun() const override { return tested_; }
+    bool        scriptsWait() override;
+    void        askAboutScripts() override;
     bool        undoEdit() override;
     bool        redoEdit() override;
     std::string sceneFile() const override { return scenePath_; }
@@ -214,7 +236,7 @@ private:
     std::string soundOutput() const override;
     entt::entity viewedCamera() const override;
     void         viewCamera(entt::entity camera, float blendSeconds) override;
-    void        capture(bool fullWindow, bool collisionShapes, CaptureCallback done) override;
+    void        capture(const PictureRequest& picture, CaptureCallback done) override;
     PerformanceStats performance() const override { return perf_; }
     std::string pictureQuality() const override { return quality_; }
     bool        setPictureQuality(const std::string& name, std::string& message) override;
@@ -248,6 +270,13 @@ private:
 
     bool projectToScreen(const glm::vec3& world, glm::vec2& screen) const;
     void addPrimitive(PrimitiveType type);
+    void addBlock(BuildingBlock::Kind kind);
+    void drawAddBlockMenu();
+    void drawBlock(entt::entity e);
+    void placePrefab(const std::string& path, const glm::vec3* position);  // without one, on a free spot
+    void makePrefab(entt::entity e);
+    void drawPrefab(entt::entity e);
+    std::set<std::string> changedPrefabs_;  // files that changed during a game
     void addLight(Light::Type type);
     void addCamera(GameCamera::Mode mode);
     Transform viewTransform() const;  // of a camera that sees what the user sees
@@ -323,6 +352,12 @@ private:
     bool                          showMultiplayer_ = false, hostLocal_ = true;
     std::string                   playerName_, joinAddress_ = "127.0.0.1";
     std::string                   saveName_;
+    bool                          showCheck_ = false;
+    std::vector<check::Finding>   findings_;
+    uint64_t                      checkedStructure_ = 0;
+    bool                          showRepeat_ = false;
+    glm::ivec3                    repeatCount_{5, 1, 1};
+    glm::vec3                     repeatDistance_{0.0f};
     std::vector<oryn::SavedGame>  saves_;       // as read at that time
     double                        savesRead_ = 0.0;
     NavMesh                       ground_;  // shown while editing
@@ -371,6 +406,22 @@ private:
     bool                            showAssets_  = true;
 
     std::vector<std::string>            trustedFolders_, askTrust_;
+    bool                                trustOnly_ = false, trustWaits_ = false;  // only: the question isn't part of Play
+    std::chrono::steady_clock::time_point trustSeen_{};
+
+    struct TestJob;
+    std::shared_ptr<TestJob>            testJob_;
+    TestRun                             tested_;
+    bool                                showTests_ = false;
+    std::vector<std::string>            tests_;  // files
+    double                              testsRead_ = 0.0;
+    std::string                         openTest_, newTest_;
+    nlohmann::ordered_json              test_, savedTest_;  // the open one
+
+    bool                                agentActs_ = false;
+    SceneSnapshot                       beforeAgent_;
+    std::unordered_set<EntityId>        agentChanged_;
+    std::chrono::steady_clock::time_point agentChangedAt_{};
     std::map<std::string, files::Stamp> scriptStamps_;  // of those outside of the asset folder
     double                              nextScriptCheck_ = 0.0;
     uint64_t                            errorsSeen_ = 0;

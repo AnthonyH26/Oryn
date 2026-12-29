@@ -902,7 +902,7 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& pa
     VK_CHECK(vkResetFences(ctx_.device, 1, &frame.inFlight));
     VK_CHECK(vkResetCommandBuffer(frame.cmd, 0));
     const auto start = std::chrono::steady_clock::now();
-    recordCommands(frame, imageIndex, scene, camera, particles, overlay, ui);
+    recordCommands(frame, {swapchain_.images[imageIndex], swapchain_.views[imageIndex], static_cast<int>(imageIndex)}, scene, camera, particles, overlay, ui);
     frame.stats.cpuMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
     const bool capturing = captureBuffer_.buffer != VK_NULL_HANDLE;
 
@@ -930,6 +930,46 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& pa
         vkFail(presentResult, "Failed to present swapchain image");
     }
 
+    frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
+}
+
+void Renderer::drawPicture(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, const Settings& own, std::vector<DebugLine> ownLines, CaptureCallback done) {
+    if (swapchain_.hdr) return done({}, "there are no pictures in HDR");
+    if (!swapchain_.extent.width || !swapchain_.extent.height) return done({}, "the window has not been shown yet");
+    Frame& frame = frames_[frameIndex_];
+    VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
+    gpuScene_.free(frame.garbage);
+    readStats(frame);
+
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType   = VK_IMAGE_TYPE_2D;
+    ii.format      = swapchain_.format;  // that the pipelines are for
+    ii.extent      = {swapchain_.extent.width, swapchain_.extent.height, 1};
+    ii.mipLevels   = 1;
+    ii.arrayLayers = 1;
+    ii.samples     = VK_SAMPLE_COUNT_1_BIT;
+    ii.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    GpuImage image = ctx_.createImage(ii, VK_IMAGE_ASPECT_COLOR_BIT);
+
+    std::vector<Capture> others = std::exchange(captures_, {});  // these want the next frame of the window
+    captures_.push_back({{}, std::move(done)});
+    const Settings usual = std::exchange(settings, own);
+    lines.swap(ownLines);
+    VK_CHECK(vkResetFences(ctx_.device, 1, &frame.inFlight));
+    VK_CHECK(vkResetCommandBuffer(frame.cmd, 0));
+    recordCommands(frame, {image.image, image.view, -1}, scene, camera, particles, overlay, nullptr);
+    settings = usual;
+    lines.swap(ownLines);
+
+    VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    cmdInfo.commandBuffer = frame.cmd;
+    VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submit.commandBufferInfoCount = 1;
+    submit.pCommandBufferInfos    = &cmdInfo;
+    VK_CHECK(vkQueueSubmit2(ctx_.queue, 1, &submit, frame.inFlight));
+    finishCaptures(frame);  // waits
+    ctx_.destroy(image);
+    captures_.insert(captures_.begin(), std::make_move_iterator(others.begin()), std::make_move_iterator(others.end()));
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
 }
 
@@ -1611,7 +1651,7 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, const Frame& frame, const P
     if (env.occlusion > 0.0f && post_.setup().occlusion) post_.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach);
 }
 
-void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
+void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
     VkCommandBuffer    cmd  = frame.cmd;
     const VkExtent2D   ext  = sceneExtent();
     const Environment& env  = scene.environment;
@@ -1759,16 +1799,16 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     viewport.width = static_cast<float>(window.width), viewport.height = static_cast<float>(window.height);
     scissor.extent = window;
     const auto drawInto = [&](VkImageView view, VkImageLayout layout, VkAttachmentLoadOp load) {
-        VkRenderingAttachmentInfo target{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        target.imageView   = view;
-        target.imageLayout = layout;
-        target.loadOp      = load;
-        target.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingAttachmentInfo into{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        into.imageView   = view;
+        into.imageLayout = layout;
+        into.loadOp      = load;
+        into.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
         pass.renderArea           = scissor;
         pass.layerCount           = 1;
         pass.colorAttachmentCount = 1;
-        pass.pColorAttachments    = &target;
+        pass.pColorAttachments    = &into;
         vkCmdBeginRendering(cmd, &pass);
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
@@ -1783,7 +1823,7 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
         vkCmdSetScissor(cmd, 0, 1, &scissor);
     };
     const bool apart = post_.overlay.image && hasQuads;  // HDR: mixing it into the picture takes more than blending
-    barriers.assign(1, colorBarrier(swapchain_.images[imageIndex], VK_ACCESS_2_NONE));
+    barriers.assign(1, colorBarrier(target.image, VK_ACCESS_2_NONE));
     if (apart) {
         barriers.push_back(colorBarrier(post_.overlay.image, VK_ACCESS_2_NONE));
         barriers.back().srcStageMask |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -1798,7 +1838,7 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
         vkCmdEndRendering(cmd);
         memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
-    drawInto(swapchain_.views[imageIndex], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    drawInto(target.view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     PostProcess::Look look{static_cast<int>(env.toneMapping), env.contrast, env.saturation, env.bloom, screen()};
     if (hdr_) look.white = hdr_->white, look.peak = hdr_->peak;
     post_.draw(cmd, look, apart);
@@ -1807,9 +1847,13 @@ void Renderer::recordCommands(Frame& frame, uint32_t imageIndex, const Scene& sc
     vkCmdEndRendering(cmd);
     timestamp(5);
 
-    if (!captures_.empty() && swapchain_.canCopyFrom) recordCapture(cmd, swapchain_.images[imageIndex]);
+    if (!captures_.empty() && (target.shown < 0 || swapchain_.canCopyFrom)) recordCapture(cmd, target.image);
+    if (target.shown < 0) {
+        VK_CHECK(vkEndCommandBuffer(cmd));
+        return;
+    }
 
-    const VkImageMemoryBarrier2 toPresent = swapchain_.toPresent(imageIndex);
+    const VkImageMemoryBarrier2 toPresent = swapchain_.toPresent(static_cast<uint32_t>(target.shown));
 
     VkDependencyInfo presentDep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     presentDep.imageMemoryBarrierCount = 1;

@@ -37,11 +37,11 @@ void McpPlugin::save(json& j) const {
 void McpPlugin::update() {
     tools_.update();
     if (!enabled()) return;
-    server_.pump([this](const std::string& tool, const json& args, const McpServer::Respond& respond) {
+    server_.pump([this](const std::string& tool, const json& args, const McpServer::Respond& respond, const McpServer::Progress& progress) {
         tools_.call(tool, args, [this, respond](const json& result, const std::string& summary) {
             log(summary);
             respond(result);
-        });
+        }, progress);
     });
 }
 
@@ -93,6 +93,16 @@ void McpPlugin::drawRibbon() {
     ImGui::SameLine();
     if (ImGui::Button("Activity")) ImGui::OpenPopup("activity");
     drawActivityPopup();
+    if (host_.scriptsWait()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Allow scripts...")) host_.askAboutScripts();
+        ImGui::SetItemTooltip("The scripts of this project don't run yet, and agents can't write any for it, because you have not been asked about them.");
+    }
+    if (const int steps = host_.agentSteps(); steps > 0) {
+        ImGui::SameLine();
+        if (ImGui::Button(steps == 1 ? "Undo its last step" : ("Undo its last " + std::to_string(steps) + " steps###undo").c_str())) for (int i = 0; i < steps; ++i) host_.undoEdit();
+        ImGui::SetItemTooltip("Everything that agents have changed in the scene since you last changed something.\nRedo (Ctrl+Y) brings it back step by step");
+    }
     if (enabled() && !activity_.empty()) {
         const Activity& last = activity_.front();
         ImGui::SameLine();

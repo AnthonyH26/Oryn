@@ -161,9 +161,11 @@ public:
     std::string  uniqueName(const std::string& base) const { return uniqueNames({base})[0]; }  // with a number behind it if it is taken
     entt::entity addUi(UiElement::Kind kind, entt::entity parent = entt::null);  // with a sample text, if it has one
     entt::entity addModel(int modelId, const glm::vec3& position, const std::string& name = "");  // called like the file by default
+    entt::entity addBlock(const BuildingBlock& block, const glm::vec3& position);  // standing there; static
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
     // Both include everything beneath the entity, and do nothing for null.
     entt::entity duplicate(entt::entity e);
+    bool         locked(entt::entity e) const;  // itself or something above it
     void         remove(entt::entity e);
     void         clear();
     void         startNew();  // clear() and a sun, as nothing can be seen without light

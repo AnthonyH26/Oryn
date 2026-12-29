@@ -1,6 +1,8 @@
 // The parts of the editor that deal with projects: opening and making them, their settings, and finished games.
 #include "editor/Editor.h"
 
+#include "CommandLine.h"
+
 #include "animation/Animation.h"
 #include "build/GameBuilder.h"
 #include "core/FileDialog.h"
@@ -33,15 +35,6 @@ bool exists(const std::string& path) {
 }
 
 // Debug builds of the player are slow and need libraries that may not be passed on.
-std::string playerFolder() {
-    const std::string own = files::programFolder();
-#ifdef _DEBUG
-    return files::normalized(own + "/../Release");
-#else
-    return own;
-#endif
-}
-
 std::string megabytes(uint64_t bytes) {
     char text[32];
     std::snprintf(text, sizeof(text), "%.1f MB", static_cast<double>(bytes) / 1048576.0);
@@ -277,7 +270,7 @@ bool Editor::buildGame(const std::string& output, bool server, std::string& mess
     options.project       = project_;
     options.output        = output.empty() ? project_.path("build/" + project_.name + (server ? " Server" : "")) : files::normalized(output);
     options.server        = server;
-    options.programFolder = playerFolder();
+    options.programFolder = commandLine::playerFolder();
     options.cacheFolder   = files::toUtf8(files::settingsFile("editor_cache") / "game");
 #ifdef _DEBUG
     if (!exists(options.programFolder + "/OrynPlayer.exe")) {

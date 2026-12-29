@@ -3,6 +3,7 @@
 
 #include "core/FileDialog.h"
 #include "core/Window.h"
+#include "editor/ScriptTrust.h"
 #include "editor/Theme.h"
 #include "script/Scripting.h"
 
@@ -16,18 +17,9 @@
 #include <cfloat>
 #include <fstream>
 
-#ifndef ASSET_DIR
-#define ASSET_DIR "assets"
-#endif
-
 namespace {
 
-std::filesystem::path trustFile() { return files::settingsFile("editor_trust.json"); }
-
-bool within(const std::string& path, const std::string& folder) {
-    const auto relative = files::toPath(path).lexically_relative(files::toPath(folder));
-    return !relative.empty() && *relative.begin() != "..";
-}
+using scriptTrust::within;
 
 std::string folderOf(const std::string& path) { return files::normalized(files::toUtf8(files::toPath(path).parent_path())); }
 
@@ -55,18 +47,12 @@ void errorText(const std::string& text) {
 // others, the user is asked once per folder.
 void Editor::initScripts() {
     try {
-        std::error_code ec;
-        if (std::filesystem::exists(trustFile(), ec)) {
-            std::ifstream in(trustFile(), std::ios::binary);
-            trustedFolders_ = nlohmann::json::parse(in).at("folders").get<std::vector<std::string>>();
-        }
+        trustedFolders_ = scriptTrust::read();
     } catch (const std::exception&) {
         trustedFolders_.clear();
         notify("The list of folders whose scripts may run could not be read; you will be asked again", true);
     }
-    scripting::setTrust([this, own = files::normalized(ASSET_DIR)](const std::string& path) {
-        return within(path, own) || std::any_of(trustedFolders_.begin(), trustedFolders_.end(), [&](const std::string& f) { return within(path, f); });
-    });
+    scripting::setTrust([this](const std::string& path) { return scriptTrust::allows(trustedFolders_, path); });
     scripting::install();
 }
 
@@ -84,15 +70,29 @@ std::vector<std::string> Editor::untrustedFolders() const {
 
 void Editor::trustFolders(const std::vector<std::string>& folders) {
     trustedFolders_.insert(trustedFolders_.end(), folders.begin(), folders.end());
-    std::ofstream out(trustFile(), std::ios::binary);
-    out << nlohmann::json{{"folders", trustedFolders_}}.dump(2) << '\n';
-    if (!out.flush()) notify("The choice could not be saved; you will be asked again", true);
+    if (!scriptTrust::write(trustedFolders_)) notify("The choice could not be saved; you will be asked again", true);
 }
 
 // What the Play button does: asks first if there are scripts that the user has not allowed yet.
 void Editor::playOrAsk() {
-    askTrust_ = untrustedFolders();
+    askTrust_  = untrustedFolders();
+    trustOnly_ = false;
     if (askTrust_.empty()) startPlaying();
+}
+
+// Also before there is anything to play: a project that an agent has made can only get scripts once this is decided.
+void Editor::askAboutScripts() {
+    askTrust_ = untrustedFolders();
+    if (project_ && !scriptTrust::allows(trustedFolders_, project_.path("x")) && std::ranges::find(askTrust_, project_.folder) == askTrust_.end()) askTrust_.push_back(project_.folder);
+    trustOnly_ = true;
+}
+
+bool Editor::scriptsWait() {
+    if (const auto now = std::chrono::steady_clock::now(); now - trustSeen_ > std::chrono::seconds(1)) {
+        trustSeen_ = now;
+        trustWaits_ = (project_ && !scriptTrust::allows(trustedFolders_, project_.path("x"))) || !untrustedFolders().empty();
+    }
+    return trustWaits_;
 }
 
 void Editor::drawTrustPrompt() {
@@ -101,18 +101,22 @@ void Editor::drawTrustPrompt() {
     if (!ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) return;
-    ImGui::TextUnformatted("This scene has scripts from a folder that you have not used before:");
+    ImGui::TextUnformatted(trustOnly_ ? "May the scripts of this folder run, also those that you or an agent add later?" : "This scene has scripts from a folder that you have not used before:");
     for (const std::string& folder : askTrust_) ImGui::BulletText("%s", folder.c_str());
     ImGui::Dummy(ImVec2(0, ui::px(4)));
     ImGui::TextDisabled("Scripts are programs. They can read, change and delete your files, and use the\ninternet. Only run them if you trust whoever made them.");
     ImGui::Dummy(ImVec2(0, ui::px(6)));
     const ImVec2 size(ui::px(170), ui::px(30));
     bool         done = false, play = false;
-    if (ImGui::Button("Play without scripts", size)) done = play = true;
-    ImGui::SameLine();
-    if (ImGui::Button("Trust and play", size)) {
+    if (!trustOnly_) {
+        if (ImGui::Button("Play without scripts", size)) done = play = true;
+        ImGui::SameLine();
+    }
+    if (ImGui::Button(trustOnly_ ? "Allow" : "Trust and play", size)) {
         trustFolders(askTrust_);
-        done = play = true;
+        trustSeen_ = {};
+        done       = true;
+        play       = !trustOnly_;
     }
     ImGui::SetItemTooltip("Remembered for all scripts in the folder and beneath it");
     ImGui::SameLine();

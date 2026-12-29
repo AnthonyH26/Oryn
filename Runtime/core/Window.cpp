@@ -34,7 +34,7 @@ void useDarkTitleBar([[maybe_unused]] GLFWwindow* window) {
 
 }  // namespace
 
-Window::Window(int width, int height, const char* title, bool fullscreen) {
+Window::Window(int width, int height, const char* title, bool fullscreen, bool hidden) {
     if (!glfwInit()) {
         throw std::runtime_error("Failed to initialize GLFW");
     }
@@ -90,7 +90,7 @@ Window::Window(int width, int height, const char* title, bool fullscreen) {
     useDarkTitleBar(window_);
     glfwSetWindowSizeLimits(window_, minWidth, minHeight, GLFW_DONT_CARE, GLFW_DONT_CARE);
     if (areaW > 0) glfwSetWindowPos(window_, areaX + (areaW - width) / 2, areaY + (areaH - height) / 2);
-    glfwShowWindow(window_);
+    if (!hidden) glfwShowWindow(window_);
 }
 
 Window::~Window() {
@@ -188,7 +188,7 @@ VkExtent2D Window::framebufferExtent() const {
 
 bool Window::isMinimized() const {
     VkExtent2D e = framebufferExtent();
-    return e.width == 0 || e.height == 0;
+    return e.width == 0 || e.height == 0 || !glfwGetWindowAttrib(window_, GLFW_VISIBLE);
 }
 
 float Window::contentScale() const {

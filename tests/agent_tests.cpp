@@ -41,7 +41,10 @@ public:
 
     Scene&      scene() override { return theScene; }
     Camera&     camera() override { return theCamera; }
-    void        commitEdit() override { history.commit(theScene); }
+    bool        acts = false;
+    void        agentActs(bool now) override { acts = now; }
+    int         agentSteps() const override { return history.agentSteps(); }
+    void        commitEdit() override { history.commit(theScene, acts); }
     bool        undoEdit() override { const bool can = history.canUndo(); history.undo(theScene); return can; }
     bool        redoEdit() override { const bool can = history.canRedo(); history.redo(theScene); return can; }
     std::string sceneFile() const override { return path; }
@@ -100,6 +103,15 @@ public:
         return true;
     }
     GameBuild gameBuild() const override { return made; }
+    TestRun                  tested;
+    std::vector<std::string> testedFiles;
+    bool runTests(const std::vector<std::string>& files, std::string& message) override {
+        if (tested.running) { message = "busy"; return false; }
+        tested      = {.running = true, .number = tested.number + 1, .total = 2, .results = {}, .error = ""};
+        testedFiles = files;
+        return true;
+    }
+    TestRun testRun() const override { return tested; }
 
     bool isPlaying() const override { return game != nullptr; }
     bool isPaused() const override { return paused; }
@@ -124,7 +136,9 @@ public:
     std::string character;
     std::string playerModel() const override { return character; }
     glm::vec3 freeSpot(float) const override { return {float(theScene.entities().size()) * 3.0f, 0, 0}; }
-    void      capture(bool, bool, CaptureCallback done) override {
+    PictureRequest asked;
+    void           capture(const PictureRequest& p, CaptureCallback done) override {
+        asked = p;
         CapturedImage image{200, 100, std::vector<uint8_t>(200 * 100 * 3, 128)};
         done(image, "");
     }
@@ -210,6 +224,303 @@ static void testHierarchyTools() {
     CHECK(!call.failed && r["deleted"].size() == 5 && scene.entities().empty());
     call("undo");
     CHECK(scene.entities().size() == 5 && scene.parent(named("Hub")) == named("Wheel"));
+}
+
+// Finding, placing and checking things.
+static void testSeeing() {
+    FakeHost   host;
+    AgentTools tools(host);
+    Caller     call{tools};
+    Scene&     scene = host.theScene;
+    const auto named = [&](const char* n) { for (const entt::entity e : scene.entities()) if (scene.name(e) == n) return e; return entt::entity{entt::null}; };
+    const auto at    = [&](const char* n) { return scene.world(named(n)).position; };
+    const auto is    = [&](const char* n, const glm::vec3& p) { return glm::distance(at(n), p) < 0.003f; };
+    const json fixed = {{"type", "static"}};
+    const auto shape = [&](const char* name, const char* kind, const json& more) {
+        json j = {{"name", name}, {"mesh", {{"shape", kind}}}, {"rigidBody", fixed}};
+        j.update(more);
+        return j;
+    };
+
+    // Boxes in the world, also of turned things and of whole branches.
+    json r = call("create_entities", {{"entities", {shape("Table", "Cube", {{"position", {4, 0.5, 0}}, {"scale", {2, 1, 2}}, {"rotation", {0, 45, 0}}}), shape("Ball", "Sphere", {{"position", {9, 3, 0}}, {"rotation", {30, 40, 50}}}),
+                                                    shape("Knob", "Cube", {{"parent", "Table"}, {"space", "world"}, {"position", {4, 2, 0}}, {"scale", {0.5, 0.5, 0.5}}}), {{"name", "Lamp"}, {"position", {0, 3, 0}}, {"light", json::object()}}}}});
+    CHECK(!call.failed && std::abs(r["created"][0]["box"]["max"][0].get<float>() - 5.4142f) < 0.001f && r["created"][1]["box"]["min"] == json({8.5, 2.5, -0.5}) && !r["created"][3].contains("box"));
+    CHECK(std::abs(r["created"][0]["boxWithChildren"]["max"][1].get<float>() - 2.25f) < 0.001f && !r["created"][1].contains("boxWithChildren"));
+
+    // On, onto and beside each other; each one sees those before it.
+    r = call("create_entities", {{"entities", {shape("Cup", "Cylinder", {{"scale", {0.2, 0.4, 0.2}}, {"position", {4.5, 9, 0.5}}, {"rest", true}}), shape("Book", "Cube", {{"scale", {0.3, 0.1, 0.2}}, {"position", {4.5, 9, 0.5}}, {"rest", true}}),
+                                               shape("Hat", "Cone", {{"rest", "Ball"}}), shape("Left", "Cube", {{"beside", "Table"}, {"side", "-x"}, {"gap", 0.5}}), shape("Top", "Cube", {{"beside", "Left"}, {"side", "+y"}}),
+                                               shape("Sunk", "Cube", {{"position", {20, -0.3, 0}}, {"rest", true}})}}});
+    CHECK(!call.failed && is("Cup", {4.5f, 1.2f, 0.5f}) && is("Book", {4.5f, 1.45f, 0.5f}) && is("Hat", {9, 4, 0}) && is("Sunk", {20, 0.5f, 0}));
+    CHECK(is("Left", {4.0f - 1.4142f - 1.0f, 0.5f, 0.0f}) && is("Top", {4.0f - 1.4142f - 1.0f, 1.5f, 0.0f}));
+    SceneState before = scene.state();
+    call("update_entities", {{"updates", {{{"entity", "Table"}, {"position", {4, 5, 0}}, {"rest", true}}}}});  // its own knob doesn't carry it
+    CHECK(!call.failed && is("Table", {4, 0.5f, 0}) && is("Knob", {4, 2, 0}));
+    CHECK(call("undo").is_object());
+    for (const json& bad : {json{{"entity", "Lamp"}, {"rest", true}}, json{{"entity", "Table"}, {"rest", "Knob"}}, json{{"entity", "Cup"}, {"side", "+x"}}, json{{"entity", "Cup"}, {"beside", "Table"}, {"side", "x"}}, json{{"entity", "Cup"}, {"rest", "Ball"}, {"beside", "Table"}}}) {
+        call("update_entities", {{"updates", {bad}}});
+        CHECK(call.failed);
+    }
+    CHECK(is("Table", {4, 0.5f, 0}) && scene.entities().size() == before.entities.size());
+
+    // Overviews.
+    r = call("get_scene", {{"outline", true}});
+    CHECK(!call.failed && r["entities"].size() == 10 && !r.contains("environment") && r["entities"][1] == json({{"id", scene.id(named("Knob"))}, {"name", "Knob"}, {"parent", scene.id(named("Table"))}, {"position", {4.0, 2.0, 0.0}}, {"has", {"mesh", "material", "rigidBody"}}}));
+    CHECK(call("get_scene", {{"has", {"light"}}})["entities"].size() == 1 && call("get_scene", {{"beneath", "Table"}})["entities"].size() == 2);
+    r = call("get_scene", {{"outline", true}, {"near", {9, 3, 0}}, {"radius", 0.6}, {"has", {"mesh"}}});
+    CHECK(r["entities"].size() == 2 && r["entities"][0]["name"] == "Ball" && r["entities"][1]["name"] == "Hat");
+    call("get_scene", {{"has", {"wings"}}});
+    CHECK(call.failed);
+
+    // Pictures from elsewhere leave the view of the user alone.
+    const glm::vec3 eye = host.theCamera.position();
+    call("screenshot", {{"focus", "Table"}, {"yaw", 90}, {"pitch", 30}, {"explain", {"names", "boxes"}}});
+    CHECK(!call.failed && host.asked.from && host.asked.names && host.asked.boxes && !host.asked.lights && glm::distance(host.asked.from->target, {4, 1.2f, 0}) < 1.0f && std::abs(host.asked.from->yaw - glm::radians(90.0f)) < 1e-4f);
+    call("screenshot", {{"target", {0, 0, 0}}, {"position", {0, 10, 10}}});
+    CHECK(!call.failed && glm::distance(host.asked.from->position(), {0, 10, 10}) < 0.01f && !host.asked.names && glm::distance(host.theCamera.position(), eye) < 1e-5f);
+    call("screenshot");
+    CHECK(!call.failed && !host.asked.apart());
+    for (const json& bad : {json{{"camera", "Table"}}, json{{"full_window", true}, {"focus", "Table"}}, json{{"explain", {"everything"}}}, json{{"focus", "Nobody"}}}) {
+        call("screenshot", bad);
+        CHECK(call.failed);
+    }
+
+    // Several rays.
+    r = call("raycast", {{"rays", {{{"from", {9, 9, 0}}, {"direction", {0, -1, 0}}}, {{"from", {50, 9, 0}}, {"to", {50, 5, 0}}}}}});
+    CHECK(!call.failed && r["hits"].size() == 2 && r["hits"][0]["entity"]["name"] == "Hat" && r["hits"][1]["hit"] == false);
+    call("raycast", {{"direction", {0, -1, 0}}});
+    CHECK(call.failed);
+
+    // Copies, with what is beneath them.
+    before = scene.state();
+    r      = call("duplicate_entities", {{"entity", "Table"}, {"count", {3, 1, 2}}, {"distance", {5, 0, 0}}});
+    CHECK(!call.failed && r["created"].size() == 5 && r["created"][1]["position"] == json({14.0, 0.5, 0.0}) && std::abs(r["created"][2]["position"][2].get<float>() - 2.8284f) < 0.001f && scene.entities().size() == 20);
+    call("undo");
+    CHECK(scene.state() == before);
+    r = call("duplicate_entities", {{"entity", "Ball"}, {"positions", {{4, 8, 0}, {30, 8, 0}}}, {"rest", true}});
+    CHECK(!call.failed && std::abs(r["created"][0]["position"][1].get<float>() - 2.75f) < 0.003f && std::abs(r["created"][1]["position"][1].get<float>() - 0.5f) < 0.003f);
+    call("undo");
+    for (const json& bad : {json{{"count", {100, 100, 1}}}, json{{"count", {0, 1, 1}}}, json{{"count", {2, 1}}}, json{{"count", {4000000000, 4000000000, 4000000000}}}, json{{"positions", json::array()}}}) {
+        json args = {{"entity", "Ball"}};
+        args.update(bad);
+        call("duplicate_entities", args);
+        CHECK(call.failed && scene.state() == before);
+    }
+
+    // A level with mistakes, and one without.
+    scene.clear();
+    call("create_entities", {{"entities", {{{"name", "Sun"}, {"light", {{"type", "directional"}}}}, shape("Ground", "Plane", {{"position", {0, 0.001, 0}}, {"scale", {30, 1, 30}}}), {{"name", "Hero"}, {"player", json::object()}, {"mesh", nullptr}, {"position", {0, 1, 0}}, {"rest", true}},
+                                           {{"name", "Eye"}, {"camera", {{"mode", "thirdPerson"}}}}, {{"name", "Crate"}, {"mesh", {{"shape", "Cube"}}}, {"position", {3, 9, 3}}, {"rest", true}}, {{"name", "Goal"}, {"position", {-6, 1, 0}}, {"rigidBody", {{"type", "trigger"}}}}}}});
+    CHECK(!call.failed);
+    r = call("check_scene");
+    CHECK(!call.failed && r["findings"].empty());
+    if (!r["findings"].empty()) std::cerr << r["findings"].dump(1) << "\n";
+    const auto folder = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "check";
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "bad.py", std::ios::binary) << "from oryn import Script\nclass Bad(Script):\n    def update(self dt): pass\n";
+    std::ofstream(folder / "good.py", std::ios::binary) << "from oryn import Entity, Script\nclass Good(Script):\n    speed = 1.0\n    door: Entity | None = None\n";
+    for (const char* f : {"bad.py", "good.py"}) scripting::forget(files::normalized((folder / f).string()));
+    call("create_entities", {{"entities", {{{"name", "Stuck"}, {"mesh", {{"shape", "Cube"}}}, {"position", {3, 0.5, 3.6}}}, shape("Shelf", "Cube", {{"position", {8, 0.7, 8}}}), {{"name", "Deep"}, {"mesh", {{"shape", "Cube"}}}, {"rigidBody", nullptr}, {"position", {0, -5, 0}}},
+                                           shape("Rock", "Sphere", {{"position", {8, 1, -8}}, {"scale", {2, 2, 2}}}), {{"name", "Spy"}, {"camera", {{"mode", "fixed"}}}, {"position", {8, 1, -8}}},
+                                           {{"name", "Far"}, {"position", {-6, 6, 6}}, {"rigidBody", {{"type", "trigger"}}}}, {{"name", "Rope"}, {"joint", json::object()}},
+                                           {{"name", "Under"}, {"ui", {{"kind", "button"}}}}, {{"name", "Over"}, {"ui", {{"kind", "panel"}, {"size", {600, 400}}}}}, {{"name", "Off"}, {"ui", {{"kind", "text"}, {"text", "Hi"}, {"anchor", {0, 0}}, {"offset", {-90, 0}}}}}}}});
+    CHECK(!call.failed);
+    if (call.failed) std::cerr << call.text << "\n";
+    Scripts& s = scene.registry().emplace<Scripts>(named("Shelf"));
+    s.files    = {{files::normalized((folder / "bad.py").string()), {}}, {files::normalized((folder / "good.py").string()), {{"speed", std::string("fast")}, {"size", 2.0}}}};
+    scene.find<Surface>(named("Rock"))->colorMap.path = files::normalized((folder / "gone.png").string());
+    scene.registry().emplace<Navigator>(named("Crate")).target = 9999;
+    r = call("check_scene");
+    const auto finds = [&](const char* level, const char* kind, const char* who, const char* other, const char* part) {
+        const bool found = std::ranges::any_of(r["findings"], [&](const json& f) {
+            return f["level"] == level && f["kind"] == kind && f["entity"] == scene.id(named(who)) && (!*other || f["other"] == scene.id(named(other))) && f["text"].get<std::string>().find(part) != std::string::npos;
+        });
+        if (!found) std::cerr << "not found: " << kind << " " << who << "\n";
+        return found;
+    };
+    CHECK(finds("error", "missing file", "Rock", "", "gone.png") && finds("error", "entity is gone", "Crate", "", "no longer") && finds("error", "script", "Shelf", "", "bad.py"));
+    CHECK(finds("error", "script", "Shelf", "", "\"speed\"") && finds("warning", "script", "Shelf", "", "\"size\"") && finds("hint", "script", "Shelf", "", "\"door\""));
+    CHECK(finds("warning", "below the floor", "Deep", "", "") && finds("hint", "floats", "Shelf", "Ground", "20 cm") && finds("warning", "camera", "Spy", "Rock", "inside"));
+    CHECK(finds("hint", "cannot be reached", "Far", "Hero", "") && finds("warning", "joint without effect", "Rope", "", "") && finds("warning", "menu", "Under", "Over", "covers") && finds("warning", "menu", "Off", "", "out of the screen"));
+    CHECK(std::ranges::count(r["findings"], "inside of each other", [](const json& f) { return f["kind"].get<std::string>(); }) == 1 && r["findings"][0]["level"] == "error" && r["findings"].back()["level"] == "hint");
+    scene.remove(named("Sun"));
+    CHECK(call("check_scene")["findings"].dump().find("dark") != std::string::npos);
+
+    // How long it takes in a large scene.
+    scene.clear();
+    for (int i = 0; i < 3000; ++i) scene.add(PrimitiveType::Cube, {float(i % 60) * 2.0f, 0.5f + float(i % 3) * 1.0f, float(i / 60) * 2.0f});
+    const auto start = std::chrono::steady_clock::now();
+    call("check_scene");
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    CHECK(!call.failed && seconds < 5.0);
+    if (std::getenv("TIMES")) std::cerr << "check of 3000 bodies: " << seconds << " s\n";
+}
+
+// Building blocks and prefabs over the agent interface.
+// Steps of agents that are undone together, what the user has locked, tests of the game, and progress.
+static std::filesystem::path tempDir(const char* name) { return std::filesystem::temp_directory_path() / "vulkan_engine_tests" / name; }
+
+static void testWorkingTogether() {
+    FakeHost   host;
+    AgentTools tools(host);
+    Scene&     scene = host.theScene;
+    std::string text;
+    bool        failed = false;
+    std::vector<std::pair<float, std::string>> heard;
+    const auto call = [&](const char* name, const json& args = json::object()) {
+        text.clear();
+        tools.call(name, args, [&](const json& result, const std::string&) {
+            failed = result.value("isError", false);
+            text   = result["content"][0]["text"].get<std::string>();
+        }, [&](float done, const std::string& what) { heard.push_back({done, what}); });
+        return json::parse(text, nullptr, false);
+    };
+    const auto named = [&](const char* name) { for (const entt::entity e : scene.entities()) if (scene.name(e) == name) return e; return entt::entity{entt::null}; };
+    const auto create = [&](const char* name) { call("create_entities", {{"entities", {{{"name", name}, {"mesh", {{"shape", "Cube"}}}, {"position", {0, 3, 0}}}}}}); CHECK(!failed); };
+
+    create("A");
+    create("B");
+    CHECK(host.agentSteps() == 2);
+    scene.name(named("A")) = "Mine";  // by the user, not committed yet: that is their step, and what came before stays
+    create("C");
+    CHECK(host.agentSteps() == 1);
+    create("D");
+    call("get_scene");
+    call("undo", {{"mine", true}});
+    CHECK(!failed && named("C") == entt::null && named("D") == entt::null && named("B") != entt::null && named("Mine") != entt::null && host.agentSteps() == 0);
+    call("undo", {{"mine", true}});
+    CHECK(failed && text.find("not one of an agent") != std::string::npos);
+    call("redo");
+    CHECK(!failed && named("C") != entt::null && host.agentSteps() == 1);
+
+    // Locked: the entity and what is beneath it.
+    call("create_entities", {{"entities", {{{"name", "Child"}, {"parent", "B"}, {"mesh", {{"shape", "Cube"}}}}}}});
+    call("create_entities", {{"entities", {{{"name", "Group"}}}}});
+    call("update_entities", {{"updates", {{{"entity", "B"}, {"parent", "Group"}}}}});
+    CHECK(!failed);
+    scene.registry().emplace<Locked>(named("B"));
+    host.commitEdit();
+    const SceneState before = scene.state();
+    const std::vector<std::pair<const char*, json>> refused = {
+        {"update_entities", {{"updates", {{{"entity", "B"}, {"position", {1, 1, 1}}}}}}}, {"update_entities", {{"updates", {{{"entity", "Child"}, {"name", "Other"}}}}}},
+        {"update_entities", {{"updates", {{{"entity", "Group"}, {"position", {5, 0, 0}}}}}}},  // would take it along
+        {"update_entities", {{"updates", {{{"entity", "C"}, {"position", {1, 1, 1}}}, {{"entity", "B"}, {"material", {{"color", {1, 0, 0}}}}}}}}},
+        {"delete_entities", {{"entities", {"B"}}}}, {"delete_entities", {{"entities", {"Group"}}}}, {"prefab", {{"action", "make"}, {"entity", "Group"}}}, {"undo", json::object()}};
+    for (const auto& [tool, args] : refused) {
+        call(tool, args);
+        if (!failed || text.find("locked by the user") == std::string::npos) std::cerr << tool << " " << args.dump() << ": " << text << "\n";
+        CHECK(failed && text.find("locked by the user") != std::string::npos && scene.matches(before));
+    }
+    call("update_entities", {{"updates", {{{"entity", "B"}, {"locked", nullptr}}}}});
+    CHECK(failed && scene.matches(before));
+    call("update_entities", {{"updates", {{{"entity", "C"}, {"position", {1, 1, 1}}}}}});
+    CHECK(!failed);
+    call("duplicate_entities", {{"entity", "B"}});
+    CHECK(!failed && scene.registry().view<const Locked>().size() == 1);  // the copy is free
+    // Kept in scene files.
+    const std::string file = (tempDir("locked") / "locked.scene").string();
+    std::string       message;
+    std::filesystem::create_directories(tempDir("locked"));
+    CHECK(saveScene(file, scene.state(), host.theCamera, message));
+    SceneState read;
+    Camera     camera;
+    CHECK(loadScene(file, read, camera, message));
+    Scene other;
+    other.load(std::move(read));
+    CHECK(other.registry().view<const Locked>().size() == 1);
+
+    // Tests of the game.
+    call("game_tests", {{"action", "list"}});
+    CHECK(failed && text.find("no project") != std::string::npos);
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir("agent_tests_project"), ec);
+    std::filesystem::create_directories(tempDir("agent_tests_project"));
+    CHECK(host.createProject(files::toUtf8(tempDir("agent_tests_project")), "Game", message));
+    const json test = {{"about", "Waits"}, {"scene", "scenes/A.scene"}, {"steps", {{{"seconds", 1}}}}};
+    json       r    = call("game_tests", {{"action", "write"}, {"file", "tests/Wait.test"}, {"test", test}});
+    CHECK(!failed && r["file"] == "tests/Wait.test" && r.contains("warning"));
+    CHECK(call("game_tests", {{"action", "read"}, {"file", "tests/Wait.test"}}) == test);
+    r = call("game_tests", {{"action", "list"}});
+    CHECK(r["tests"].size() == 1 && r["tests"][0]["about"] == "Waits" && !r["tests"][0].contains("problem"));
+    for (const char* bad : {"Wait.test", "tests/Wait.txt", "../tests/Wait.test", "tests/../../Wait.test"}) {
+        call("game_tests", {{"action", "write"}, {"file", bad}, {"test", test}});
+        CHECK(failed && text.find("in the folder tests/") != std::string::npos);
+    }
+    call("game_tests", {{"action", "write"}, {"file", "tests/Bad.test"}, {"test", {{"scene", "x"}, {"steps", {{{"wait", 1}}}}}}});
+    CHECK(failed && text.find("a step has no \"wait\"") != std::string::npos);
+    heard.clear();
+    call("game_tests", {{"action", "run"}, {"files", {"tests/Wait.test"}}});
+    CHECK(text.empty() && host.testedFiles == std::vector<std::string>{"tests/Wait.test"} && heard.size() == 1 && heard[0].first == 0.0f);
+    host.tested.results.push_back({"tests/Wait.test", "Waits", "", 0, 1.0f, 0.1f, {}});
+    tools.update();
+    CHECK(text.empty() && heard.size() == 1);  // not all the time
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    tools.update();
+    CHECK(heard.size() == 2 && heard[1].first == 0.5f && heard[1].second == "1 of 2 tests are done");
+    host.tested.results.push_back({"tests/B.test", "B", "step 1: no", 1, 1.0f, 0.1f, {"hello"}});
+    host.tested.running = false;
+    tools.update();
+    r = json::parse(text);
+    CHECK(!failed && r["passed"] == 1 && r["failed"] == 1 && r["tests"][1]["problem"] == "step 1: no" && !r["tests"][0].contains("problem") && r["state"] == "finished");
+}
+
+static void testBuildingTools() {
+    FakeHost   host;
+    AgentTools tools(host);
+    Caller     call{tools};
+    Scene&     scene = host.theScene;
+    const auto folder = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "agent_prefabs";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder / "assets");
+    host.assetFolder = (folder / "assets").string();
+    host.cacheFolder = (folder / "cache").string();
+    const auto named = [&](const char* n) { for (const entt::entity e : scene.entities()) if (scene.name(e) == n) return e; return entt::entity{entt::null}; };
+
+    json r = call("create_entities", {{"entities", {{{"name", "Hall"}, {"mesh", {{"block", {{"kind", "wall"}, {"size", {8, 3, 0.3}}, {"openings", {{{"at", 1}, {"width", 1.2}, {"height", 2.2}}}}}}}}, {"rest", true}, {"position", {0, 9, 0}}},
+                                                    {{"name", "Steps"}, {"mesh", {{"block", {{"kind", "stairs"}, {"size", {2, 1, 2}}, {"steps", 5}}}}}, {"parent", "Hall"}, {"space", "world"}, {"position", {0, 0.5, 3}}}}}});
+    CHECK(!call.failed && glm::distance(scene.transform(named("Hall")).position, {0, 1.5f, 0}) < 1e-4f && scene.find<RigidBody>(named("Hall"))->type == RigidBody::Type::Static);
+    if (call.failed) std::cerr << call.text << "\n";
+    call("update_entities", {{"updates", {{{"entity", "Steps"}, {"mesh", {{"block", {{"steps", 4}}}}}}}}});
+    CHECK(!call.failed && scene.find<MeshRenderer>(named("Steps"))->block->steps == 4 && scene.find<MeshRenderer>(named("Steps"))->block->size == glm::vec3(2, 1, 2));
+    call("update_entities", {{"updates", {{{"entity", "Steps"}, {"mesh", {{"block", {{"steps", 4000}}}}}}}}});
+    CHECK(call.failed && scene.find<MeshRenderer>(named("Steps"))->block->steps == 4);
+
+    r = call("prefab", {{"action", "make"}, {"entity", "Hall"}});
+    CHECK(!call.failed && std::filesystem::exists(folder / "assets" / "prefabs" / "Hall.prefab"));
+    for (const json& bad : {json{{"action", "make"}, {"entity", "Hall"}, {"file", "../out.prefab"}}, json{{"action", "make"}, {"entity", "Hall"}, {"file", "x.txt"}}, json{{"action", "place"}, {"file", "nothing.prefab"}}, json{{"action", "place"}},
+                            json{{"action", "apply"}}, json{{"action", "eat"}, {"entity", "Hall"}}, json{{"action", "place"}, {"file", "prefabs/Hall.prefab"}, {"positions", {{1, 2}}}}}) {
+        const SceneState before = scene.state();
+        call("prefab", bad);
+        CHECK(call.failed && scene.state() == before);
+    }
+    CHECK(!std::filesystem::exists(folder / "out.prefab"));
+    r = call("prefab", {{"action", "place"}, {"file", "prefabs/Hall.prefab"}, {"position", {60, 7, 0}}});
+    CHECK(!call.failed && glm::distance(scene.transform(scene.selected).position, {60, 7, 0}) < 1e-4f);
+    call("undo", json::object());
+    r = call("prefab", {{"action", "place"}, {"file", "prefabs/Hall.prefab"}, {"positions", {{20, 7, 0}, {40, 7, 0}}}, {"rest", true}});
+    CHECK(!call.failed && r["created"].size() == 2 && r["created"][1]["position"] == json({40.0, 1.5, 0.0}) && scene.entities().size() == 6);
+    const json id = r["created"][0]["id"];
+    call("update_entities", {{"updates", {{{"entity", id}, {"material", {{"color", {1, 0, 0}}}}}}}});
+    r = call("prefab", {{"action", "changes"}, {"entity", id}});
+    CHECK(!call.failed && r["changes"].size() == 1 && r["changes"][0]["changed"] == json({"material"}));
+    r = call("prefab", {{"action", "apply"}, {"entity", id}});
+    CHECK(!call.failed && r["copiesInScene"] == 3 && scene.find<Surface>(named("Hall"))->color == glm::vec3(1, 0, 0));
+    call("undo");
+    CHECK(scene.find<Surface>(named("Hall"))->color != glm::vec3(1, 0, 0));
+    call("prefab", {{"action", "revert"}, {"entity", "Hall"}});
+    CHECK(!call.failed && scene.find<Surface>(named("Hall"))->color == glm::vec3(1, 0, 0));
+    call("prefab", {{"action", "unlink"}, {"entity", "Hall"}});
+    CHECK(!call.failed && !scene.has<PrefabPart>(named("Hall")) && !scene.has<PrefabPart>(named("Steps")));
+    call("prefab", {{"action", "revert"}, {"entity", "Hall"}});
+    CHECK(call.failed);
+
+    // A script places one while the game runs.
+    call("control_play", {{"action", "play"}});
+    const oryn::Entity made = host.game->game().place((folder / "assets" / "prefabs" / "Hall.prefab").string(), {0, 50, 0});
+    CHECK(made.exists() && scene.entities().size() == 8 && !host.game->game().place("no.prefab", {}).exists());
+    call("control_play", {{"action", "stop"}});
+    CHECK(scene.entities().size() == 6);
 }
 
 // Animations over the agent interface.
@@ -655,6 +966,9 @@ void testBlockTools() {
 }
 
 void testTools() {
+    testSeeing();
+    testBuildingTools();
+    testWorkingTogether();
     testBlockTools();
     testScriptTools();
     testSoundTools();
@@ -844,7 +1158,7 @@ void testTools() {
 }
 
 void testMcp() {
-    json        tools = json::array({{{"name", "echo"}}, {{"name", "never"}}});
+    json        tools = json::array({{{"name", "echo"}}, {{"name", "never"}}, {{"name", "slow"}}});
     McpServer   server(tools, "Hello");
     std::string error;
     CHECK(server.start(0, error));
@@ -853,7 +1167,11 @@ void testMcp() {
     std::atomic<bool> quit{false};
     std::thread       editor([&] {
         while (!quit) {
-            server.pump([](const std::string& tool, const json& args, const McpServer::Respond& respond) {
+            server.pump([](const std::string& tool, const json& args, const McpServer::Respond& respond, const McpServer::Progress& progress) {
+                if (tool == "slow") {
+                    for (const float done : {0.25f, 0.25f, 0.5f}) progress(done, "Working"), std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                    respond({{"content", json::array({{{"type", "text"}, {"text", "done"}}})}});
+                }
                 if (tool == "echo") respond({{"content", json::array({{{"type", "text"}, {"text", args.dump()}}})}});
             });
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -880,6 +1198,27 @@ void testMcp() {
     CHECK(rpc("tools/list", json::object())["result"]["tools"] == tools);
     CHECK(rpc("tools/call", {{"name", "echo"}, {"arguments", {{"x", 1}}}})["result"]["content"][0]["text"] == R"({"x":1})");
     CHECK(rpc("tools/call", {{"name", "nope"}})["error"]["code"] == -32602);
+
+    // Clients that ask for it hear about the progress of what takes long; the others only get the answer, and quick calls have none.
+    {
+        const auto ask = [&](const char* tool, const json& meta, const char* accept) {
+            return post(json{{"jsonrpc", "2.0"}, {"id", 9}, {"method", "tools/call"}, {"params", {{"name", tool}, {"_meta", meta}}}}.dump(), {{"Accept", accept}});
+        };
+        const std::string both = "application/json, text/event-stream";
+        const auto [status, text] = ask("slow", {{"progressToken", "p1"}}, both.c_str());
+        std::vector<json> messages;
+        for (size_t at = text.find("data: "); at != std::string::npos; at = text.find("data: ", at + 1)) messages.push_back(json::parse(text.substr(at + 6, text.find('\n', at) - at - 6)));
+        CHECK(status == 200 && messages.size() == 3);
+        if (messages.size() == 3) {
+            CHECK(messages[0]["method"] == "notifications/progress" && messages[0]["params"]["progressToken"] == "p1" && messages[0]["params"]["progress"] == 0.25 && messages[0]["params"]["message"] == "Working");
+            CHECK(messages[1]["params"]["progress"] == 0.5 && messages[2]["id"] == 9 && messages[2]["result"]["content"][0]["text"] == "done");
+        }
+        for (const auto& [meta, accept] : {std::pair{json{{"progressToken", 5}}, "application/json"}, std::pair{json::object(), both.c_str()}}) {
+            const json plain = json::parse(ask("slow", meta, accept).second, nullptr, false);
+            CHECK(!plain.is_discarded() && plain["result"]["content"][0]["text"] == "done");
+        }
+        CHECK(!json::parse(ask("echo", {{"progressToken", 5}}, both.c_str()).second, nullptr, false).is_discarded());
+    }
     CHECK(rpc("resources/list", json::object())["error"]["code"] == -32601);
 
     // Malformed input is answered, not fatal.

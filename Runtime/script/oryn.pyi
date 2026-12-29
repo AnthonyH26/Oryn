@@ -143,6 +143,7 @@ class Component:
 class Mesh(Component):
     shape: Literal["Cube", "Sphere", "Cylinder", "Cone", "Plane", "Torus"]
     model: str | None  # file; instead of a shape
+    block: dict[str, Any] | None  # a building block instead, such as {"kind": "stairs", "size": (2, 2, 3.5), "steps": 8}; also ramp, arch, wall, outline
 
 class Material(Component):
     color: Vec3Like
@@ -614,6 +615,9 @@ class Game:
               scale: Vec3Like | float = 1, name: str = "", parent: Entity | None = None, **components: dict[str, Any] | None) -> Entity:
         """Creates an entity. With a shape such as "Sphere", it is a dynamic body unless rigid_body is given.
         spawn("Sphere", (0, 5, 0), scale=0.5, material={"color": (1, 0, 0)}, light={"intensity": 5})"""
+    def place(self, prefab: str, position: Vec3Like = (0, 0, 0), rotation: Vec3Like | None = None) -> Entity:
+        """A copy of a .prefab file with everything beneath it. The file is named relative to the script, like sounds.
+        place("../prefabs/crate.prefab", (0, 5, 0))"""
     def clone(self, entity: Entity) -> Entity | None:
         """With everything beneath it, at the same place."""
     def after(self, seconds: float, function: Callable[[], Any]) -> int:

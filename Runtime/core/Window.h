@@ -14,7 +14,8 @@ class Window {
 public:
     // Size is in 96-DPI pixels: scaled by the display's DPI and limited to the desktop work area.
     // Fullscreen covers the main display with its current resolution instead.
-    Window(int width, int height, const char* title, bool fullscreen = false);
+    // A hidden one never appears, and counts as minimized.
+    Window(int width, int height, const char* title, bool fullscreen = false, bool hidden = false);
     ~Window();
 
     Window(const Window&) = delete;

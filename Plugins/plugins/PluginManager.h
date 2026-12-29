@@ -19,6 +19,7 @@ public:
     void drawMenu();    // contents of the Plugins menu
 
     // Turns on the MCP server for this run only (command line). Port 0 keeps the configured one.
+    std::string mcpAddress() const;  // "" while it is off
     void enableMcp(int port);
 
 private:

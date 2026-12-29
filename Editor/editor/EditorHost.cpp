@@ -3,11 +3,15 @@
 
 #include "core/Window.h"
 #include "plugins/PluginManager.h"
+#include "editor/Explain.h"
 #include "render/Renderer.h"
 
 #include <algorithm>
+#include <unordered_map>
 
-void Editor::enableMcp(int port) { plugins_->enableMcp(port); }
+void        Editor::enableMcp(int port) { plugins_->enableMcp(port); }
+bool        Editor::mcpRuns() const { return !plugins_->mcpAddress().empty(); }
+std::string Editor::mcpAddress() const { return plugins_->mcpAddress(); }
 
 bool Editor::connected() const { return runtime_ && runtime_->session().state() != network::Session::State::Off; }
 
@@ -16,13 +20,60 @@ void Editor::updateInBackground(float deltaSeconds) {
     else if (connected()) runtime_->updateNetwork();
     updateAssets();
     updateBuild();
+    updateTests();
     plugins_->update();
     updateSound();
     updateRecovery();
 }
 
 void Editor::commitEdit() {
-    if (!playing()) history_.commit(scene_);
+    if (!playing()) history_.commit(scene_, agentActs_);
+}
+
+void Editor::agentActs(bool now) {
+    agentActs_ = now;
+    if (playing()) return;
+    if (now) {
+        beforeAgent_ = history_.current();
+        return;
+    }
+    // What is the same is shared by the snapshots.
+    const SceneSnapshot&                                after = history_.current();
+    std::unordered_map<EntityId, const EntityData*> were;
+    bool                                            same = beforeAgent_.size() == after.size();
+    for (size_t i = 0; same && i < after.size(); ++i) same = &beforeAgent_.entity(i) == &after.entity(i);
+    if (same || !history_.canUndo()) {  // nothing has changed, or there is another scene now
+        if (!same) agentChanged_.clear();
+        return;
+    }
+    for (size_t i = 0; i < beforeAgent_.size(); ++i) were.emplace(beforeAgent_.entity(i).id, &beforeAgent_.entity(i));
+    const auto time = std::chrono::steady_clock::now();
+    if (time - agentChangedAt_ > std::chrono::seconds(1)) agentChanged_.clear();
+    for (size_t i = 0; i < after.size(); ++i) {
+        const auto it = were.find(after.entity(i).id);
+        if (it == were.end() || (it->second != &after.entity(i) && !(*it->second == after.entity(i)))) agentChanged_.insert(after.entity(i).id), agentChangedAt_ = time;
+    }
+    beforeAgent_ = {};
+}
+
+float Editor::agentGlow(EntityId id) const {
+    constexpr float kSeconds = 5.0f;
+    const float     age      = std::chrono::duration<float>(std::chrono::steady_clock::now() - agentChangedAt_).count();
+    return age > kSeconds || !agentChanged_.contains(id) ? 0.0f : std::min((kSeconds - age) / 1.5f, 1.0f);
+}
+
+void Editor::drawAgentChanges(std::vector<DebugLine>& lines) {
+    if (playing() || agentChanged_.empty()) return;
+    size_t drawn = 0;
+    for (const EntityId id : agentChanged_) {
+        const float        glow = agentGlow(id);
+        const entt::entity e    = glow > 0.0f && drawn < 500 ? scene_.findById(id) : entt::entity{entt::null};
+        if (e == entt::null || scene_.has<UiElement>(e)) continue;
+        const auto box = placement::box(scene_, e, false);
+        if (!box) continue;
+        explain::outline(lines, *box, explain::packed({0.25f, 0.85f, 1.0f}, glow));
+        ++drawn;
+    }
 }
 
 bool Editor::undoEdit() {
@@ -99,9 +150,12 @@ void Editor::viewCamera(entt::entity camera, float blendSeconds) {
     lookThrough_ = id;
 }
 
-void Editor::capture(bool fullWindow, bool collisionShapes, CaptureCallback done) {
-    collisionOnce_ |= collisionShapes;
-    if (window_.isMinimized()) return done({}, "the editor window is minimized; ask the user to restore it");
+void Editor::capture(const PictureRequest& picture, CaptureCallback done) {
+    const bool minimized = window_.isMinimized();
+    if (picture.fullWindow && minimized) return done({}, "the editor window is minimized; ask the user to restore it, or leave out full_window");
+    if (minimized || picture.apart()) return explain::draw(renderer_, scene_, runtime_.get(), particles(), ground_, picture, camera_, std::move(done));
+    collisionOnce_ |= picture.collisionShapes;
+    const bool fullWindow = picture.fullWindow;
     VkRect2D area{};
     if (!fullWindow) {
         area.offset = {static_cast<int32_t>(viewportPos_.x), static_cast<int32_t>(viewportPos_.y)};

@@ -106,6 +106,16 @@ public:
     // How far a ball gets on the way from one point to another before it touches something that doesn't move, from 0 to 1.
     float clearance(const glm::vec3& from, const glm::vec3& to, float radius) const;
 
+    // Where a moving body is inside of another one, deeper than this; for each pair the deepest place. Not where the two pass through each other.
+    struct Overlap {
+        entt::entity a = entt::null, b = entt::null;  // `a` moves; b is null for the floor
+        float        depth = 0.0f;
+    };
+    std::vector<Overlap> overlaps(const Scene& scene, float depth) const;
+    // The body that a ball at this place touches, if any; null is the floor. And whether an entity's body has another one within a distance.
+    std::optional<entt::entity> touching(const Scene& scene, const glm::vec3& point, float radius) const;
+    bool                        touched(const Scene& scene, entt::entity e, float distance) const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

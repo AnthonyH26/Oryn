@@ -309,11 +309,30 @@ entt::entity Scene::addModel(int modelId, const glm::vec3& position, const std::
     return append(std::move(d));
 }
 
+entt::entity Scene::addBlock(const BuildingBlock& block, const glm::vec3& position) {
+    static const char* const kNames[] = {"Stairs", "Ramp", "Arch", "Wall", "Platform"};
+    EntityData d;
+    d.name               = uniqueName(kNames[static_cast<int>(block.kind)]);
+    d.transform.position = position + glm::vec3(0.0f, block.size.y * 0.5f, 0.0f);
+    d.get<MeshRenderer>().emplace().setBlock(block);
+    Surface& surface         = d.get<Surface>().emplace();
+    surface.color            = {0.62f, 0.60f, 0.57f};
+    surface.roughness        = 0.85f;
+    d.get<RigidBody>().emplace().type = RigidBody::Type::Static;
+    return append(std::move(d));
+}
+
 entt::entity Scene::addEmpty(const glm::vec3& position) {
     EntityData d;
     d.name               = uniqueName("Entity");
     d.transform.position = position;
     return append(std::move(d));
+}
+
+bool Scene::locked(entt::entity e) const {
+    if (registry_.storage<Locked>() == nullptr || registry_.view<const Locked>().empty()) return false;
+    for (; e != entt::null; e = parent(e)) if (has<Locked>(e)) return true;
+    return false;
 }
 
 entt::entity Scene::duplicate(entt::entity e) {
@@ -325,6 +344,7 @@ entt::entity Scene::duplicate(entt::entity e) {
     std::unordered_map<EntityId, EntityId> fresh;
     for (const entt::entity x : all) {
         EntityData& copy = copies.emplace_back(data(x));
+        copy.get<Locked>().reset();
         // Strip a trailing number so that "Cube 1" becomes "Cube 2", not "Cube 1 1".
         std::string  base = copy.name;
         const size_t last = base.find_last_not_of("0123456789");

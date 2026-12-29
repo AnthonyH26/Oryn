@@ -16,13 +16,15 @@ public:
         current_ = {SceneSnapshot(scene, {}), scene.selectedId()};
     }
 
-    void commit(const Scene& scene) {
+    // `agent`: whether an agent has made the changes.
+    void commit(const Scene& scene, bool agent = false) {
         if (!current_.state.matches(scene)) {
             SceneSnapshot now(scene, current_.state);
             undo_.push_back(std::move(current_));
             if (undo_.size() > kMaxSteps) undo_.erase(undo_.begin());
             redo_.clear();
             current_.state = std::move(now);
+            current_.agent = agent;
         }
         current_.selected = scene.selectedId();
     }
@@ -31,6 +33,13 @@ public:
     void redo(Scene& scene) { step(scene, redo_, undo_); }
     const SceneSnapshot& current() const { return current_.state; }  // as of the last commit, undo or redo
     bool canUndo() const { return !undo_.empty(); }
+    // How many of the latest steps an agent has made, without one of the user in between.
+    int agentSteps() const {
+        if (undo_.empty() || !current_.agent) return 0;
+        int n = 1;
+        for (size_t i = undo_.size(); i-- > 1 && undo_[i].agent;) ++n;
+        return n;
+    }
     bool canRedo() const { return !redo_.empty(); }
 
 private:
@@ -39,6 +48,7 @@ private:
     struct Snapshot {
         SceneSnapshot state;
         EntityId   selected = 0;
+        bool       agent    = false;  // who made it out of the one before
     };
 
     void step(Scene& scene, std::vector<Snapshot>& from, std::vector<Snapshot>& to) {

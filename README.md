@@ -37,7 +37,9 @@ Debug builds enable the validation layer automatically.
 | Ctrl (while dragging) | Snap |
 | F | Focus selected (also: double-click in hierarchy) |
 | Drag a row in the hierarchy | Onto another: make it a child. Between two: put it there. Into the space below: no parent |
-| Ctrl+D / Del / Esc | Duplicate / Delete (both with children) / Deselect |
+| Ctrl+D / Del / Esc | Duplicate / Delete (both with children) / Deselect. *Edit > Duplicate Many* makes rows and grids |
+| End | Let the selected object down onto what is below it |
+| Right-click in the hierarchy | Also *Lock* (cannot be selected in the viewport, moved or deleted, also not by agents) and *Make prefab* |
 
 The Inspector edits the name, the transform and the components of the selected entity; *Add component* adds more, and
 the bin beside a component removes it. Panels are dockable; the layout and all other settings of the editor are kept in `%LOCALAPPDATA%\Oryn Editor`.
@@ -82,6 +84,9 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   Moving models collide as their convex hull in the default pose, and players with a skeleton as an upright capsule; static ones use their exact triangles.
 - **Animation**: skeletons, moving parts and morph targets of glTF files, with state machines, blending and IK; see [below](#animation).
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
+- **Levels**: *Add > Building Block* has stairs, ramps, arches, walls with doors and windows, and outlines pulled up to a height, all adjustable. Prefabs are objects with everything
+  beneath them as a file, whose copies follow its changes. *View > Check Scene* finds mistakes. See [below](#levels-prefabs-and-tests).
+- **Tests of games**: *View > Game Tests* plays scenes by itself and says whether everything happened as it should; see [below](#levels-prefabs-and-tests).
 - **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
 - **Game settings**: what players can change, such as volumes, full screen and keys, with a menu to start from; see [below](#game-settings).
 - **Playing together**: peer-to-peer or with dedicated servers, as each project decides; objects are shared with a component, and scripts send each other messages. See [below](#playing-together).
@@ -147,7 +152,7 @@ See also [TODO.md](TODO.md).
 | Component | JSON key | |
 |---|---|---|
 | `Transform` | `position`, `rotation`, `scale` | Always present, like the name |
-| `MeshRenderer` | `mesh` | A primitive or a model |
+| `MeshRenderer` | `mesh` | A primitive, a building block or a model |
 | `Surface` | `material` | Without one, a mesh uses the materials of its model, or plain grey |
 | `Light` | `light` | Point, spot or directional. The last two shine along the entity's -Z axis |
 | `RigidBody` | `rigidBody` | Shaped like the mesh, or as a box, sphere, capsule, cylinder or hull of its own size; without a mesh, an invisible box of the entity's scale. Can be kept from moving or turning along some axes |
@@ -162,6 +167,9 @@ See also [TODO.md](TODO.md).
 | `AudioSource` | `sound` | Plays a sound file |
 | `AudioListener` | `listener` | The game is heard from here instead of from the camera |
 | `Scripts` | `scripts` | Python files and their values; see [below](#scripts) |
+| `NetworkObject` | `network` | Shared by all players; see [below](#playing-together) |
+| `PrefabPart` | `prefab` | Which part of which prefab it is, and what is different about it |
+| `Locked` | `locked` | Cannot be changed by accident, with everything beneath it. Finished games leave it out |
 
 Scene files and the agent tools use the same JSON: `{"name": "Lantern", "position": [0, 2, 0], "mesh": {"shape": "Sphere"}, "light": {"intensity": 9}}`.
 
@@ -299,6 +307,30 @@ and a force at which they break. A door opens when a script changes `entity.join
 
 **Collision layers**: *View > Collision Layers* has a table of which layers touch each other. Every *Physics* component is in one of them; ray casts can be limited to some.
 
+## Levels, prefabs and tests
+
+**Building blocks** (`"mesh": {"block": {"kind": "stairs", "size": [2, 2, 3.5], "steps": 8}}`; also `ramp`, `arch`, `wall` with `openings`, and `outline`) are made from their numbers
+(`Runtime/render/Blocks.*`). The same numbers share one mesh, and bodies collide exactly as they look.
+
+**Prefabs** are `.prefab` files in the asset folder. *Make prefab* in the hierarchy makes one, and dragging it from the Assets panel places a copy. In the Inspector, *Apply* writes the changes of a copy
+into the file, and all others follow, also those in scenes that are opened later. What was changed about a copy itself stays; its name, place and rotation are always its own.
+Copies are complete in scene files, so a lost prefab breaks nothing. `game.place("../prefabs/Guard.prefab", (4, 0, -8))` places one in a script.
+
+**Check Scene** looks for missing files, bodies inside of each other, things that float or lie below the floor, goals that cannot be reached, covered buttons, a scene without light, and scripts with errors.
+
+**Tests** are `.test` files in the folder `tests/` of a project: a scene, steps (hold keys, walk, wait, click, type) and what has to be so then. The window under *View > Game Tests* edits and runs them.
+They need no window, sound or graphics card, take exact steps of 1/60 s, and are much faster than the game. The format is at the top of `Runtime/check/GameTest.h`.
+
+**From a terminal**, for scripts and automatic builds:
+
+```powershell
+VulkanEngine.exe --test "My Game.oryn"               # all tests, or name some: tests/Door.test
+VulkanEngine.exe --build "My Game.oryn"              # also: --server, --output folder
+VulkanEngine.exe "My Game.oryn" --mcp 8766 --hidden  # for agents alone, without a window; needs a graphics card
+```
+
+The exit code is 0 if everything went well, 1 if a test or the build failed, and 2 if something is wrong with the call. `--test` runs the scripts of the project without asking, unless `--only-trusted` is there.
+
 ## Scripts
 
 Games are written in Python. A script is a `.py` file with one class; objects run it by their *Scripts* component.
@@ -397,11 +429,17 @@ Agents then work in the same live scene as you: every change they make is visibl
 2. Claude Code finds the server through this folder's `.mcp.json`. Elsewhere, run
    `claude mcp add --transport http vulkan-engine http://127.0.0.1:8765/mcp` (*Connect...* has a copy button).
 
+Outlines show for a few seconds what an agent has just changed. *Undo its last steps* in the ribbon takes back all that agents did since your last own change, and *Allow scripts...* lets the scripts of
+a project run before anything is played. What you lock, agents cannot change.
+
 | Tools | |
 |---|---|
-| `get_scene`, `screenshot`, `list_assets`, `preview_asset`, `get_performance` | Look at the scene, the assets and the speed. `get_scene` returns 500 entities at a time. The only ones available in *Read-only* mode |
+| `get_scene`, `screenshot`, `list_assets`, `preview_asset`, `get_performance` | Look at the scene, the assets and the speed. `get_scene` returns 500 entities at a time. These are available in *Read-only* mode, like `check_scene`. `screenshot` can look from any place without moving your view, also while the window is minimized, and draw in names, boxes, collision shapes, walkable ground and lights |
+| `check_scene` | Finds mistakes in the scene |
 | `get_script_api`, `read_script`, `write_script` | Game code in Python. Writing needs the permission *Can edit and write scripts* |
-| `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches |
+| `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches. Things can be put on or beside others without calculating |
+| `duplicate_entities`, `prefab` | Copies in rows, grids or at places; making, placing and changing prefabs |
+| `game_tests` | Write and run tests of the game |
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
 | `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
 | `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
@@ -420,7 +458,7 @@ To add a plugin, derive from `Plugin` (`Plugins/plugins/Plugin.h`) and register 
 
 ## Tests
 
-Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, picture quality and skies, model and texture import, compressed files, the asset folder and its cache, scene files, physics, joints, navigation, particles, menus, game settings, saved games, sound, scripts, projects and finished games, the agent tools and the MCP server:
+Headless tests cover the job system, levels of detail, memory leaks (counted in Debug builds), undo, entities and components, cameras, picture quality and skies, model and texture import, compressed files, the asset folder and its cache, scene files, physics, joints, navigation, particles, building blocks, prefabs, tests of games, menus, game settings, saved games, sound, scripts, projects and finished games, the agent tools and the MCP server:
 
 ```powershell
 cmake --build build --config Debug --target engine_tests
@@ -434,6 +472,11 @@ ctest --test-dir build -C Debug -j4
 | Path | Purpose |
 |---|---|
 | `Runtime/network/Session.*`, `Packet.h` | Connections between players; reading messages that may be damaged |
+| `Runtime/check/` | Checking a scene for mistakes, and tests of games |
+| `Runtime/render/Blocks.*`, `Runtime/scene/Prefabs.*` | Stairs, walls and other building blocks; prefabs |
+| `Runtime/physics/Placement.*` | Where things are in the world, and putting them on or beside each other |
+| `Editor/CommandLine.*` | Building and testing from a terminal |
+| `Editor/editor/Explain.*`, `EditorTests.cpp` | What is drawn into pictures to explain them; the window for tests |
 | `Runtime/project/Project.*` | Project folders and their settings |
 | `Runtime/player/main.cpp` | `OrynPlayer`, which finished games are a copy of |
 | `Runtime/assets/Prepared.*` | Models and textures as they are in finished games |

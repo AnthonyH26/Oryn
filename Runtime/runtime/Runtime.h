@@ -45,6 +45,8 @@ public:
     virtual void remoteChanged(EntityId entity)             = 0;
     virtual json shared(EntityId entity)                    = 0;
     virtual void share(EntityId entity, const json& values) = 0;
+    // self.name of the entity's scripts, or game.data[name] for entity 0; null if there is none. For tests and the like.
+    virtual json value(EntityId entity, const std::string& name) = 0;
     virtual void reload()                     = 0;  // after files have changed; running scripts keep their values
 
     struct Status {
@@ -70,8 +72,8 @@ public:
     // The pointer is in pixels from the upper left corner of the game's picture; none while it is hidden or somewhere else.
     void update(float deltaSeconds, const RawInput& input, const std::optional<glm::vec2>& pointer = {});
     void setScreen(const glm::vec2& pixels) { screen_ = glm::max(pixels, glm::vec2(1.0f)); }  // the size of the game's picture
-    // Advances by an exact time in steps of 1/60 s, as if these actions were held all the time.
-    void step(float seconds, const std::map<std::string, glm::vec2>& actions = {}, const std::optional<glm::vec2>& worldMove = {});
+    // Advances by an exact time in steps of 1/60 s, as if these actions were held all the time. `done` is asked after each one whether that is enough.
+    void step(float seconds, const std::map<std::string, glm::vec2>& actions = {}, const std::optional<glm::vec2>& worldMove = {}, const std::function<bool()>& done = {});
 
     // How scripts are run from now on, in every game. Without this, they are ignored.
     static void   useScripts(std::function<std::unique_ptr<ScriptRunner>(Runtime&)> make);

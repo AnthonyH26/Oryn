@@ -270,6 +270,7 @@ add_library(assets STATIC
     Runtime/assets/ObjImporter.cpp
     Runtime/assets/Preview.cpp
     Runtime/assets/AssetDatabase.cpp
+    Runtime/render/Blocks.cpp
     Runtime/render/Mesh.cpp)
 target_include_directories(assets PUBLIC Runtime)
 target_include_directories(assets SYSTEM PRIVATE ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR})
@@ -371,12 +372,16 @@ add_library(runtime STATIC
     Runtime/scene/WorldTransforms.cpp
     Runtime/scene/Snapshot.cpp
     Runtime/scene/SceneIO.cpp
+    Runtime/scene/Prefabs.cpp
     Runtime/scene/Camera.cpp
     Runtime/scene/CameraDirector.cpp
     Runtime/physics/Character.cpp
     Runtime/physics/PhysicsWorld.cpp
     Runtime/physics/Shapes.cpp
     Runtime/physics/BodyOutlines.cpp
+    Runtime/physics/Placement.cpp
+    Runtime/check/SceneCheck.cpp
+    Runtime/check/GameTest.cpp
     Runtime/navigation/NavMesh.cpp
     Runtime/navigation/Navigators.cpp
     Runtime/particles/Particles.cpp
@@ -499,6 +504,8 @@ file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/game/*.cpp)
 add_executable(VulkanEngine
     ${GAME_SOURCES}
     Editor/main.cpp
+    Editor/CommandLine.cpp
+    Editor/core/Process.cpp
     Editor/core/FileDialog.cpp
     Editor/core/FileTypes.cpp
     Editor/core/ProcessMemory.cpp
@@ -507,11 +514,14 @@ add_executable(VulkanEngine
     Editor/editor/EditorGame.cpp
     Editor/editor/EditorAnimation.cpp
     Editor/editor/EditorHost.cpp
+    Editor/editor/Explain.cpp
     Editor/editor/EditorAssets.cpp
     Editor/editor/EditorSound.cpp
     Editor/editor/EditorBlocks.cpp
     Editor/editor/EditorScripts.cpp
     Editor/editor/EditorProject.cpp
+    Editor/editor/EditorTests.cpp
+    Editor/editor/ScriptTrust.cpp
     Editor/editor/EditorLog.cpp
     Editor/editor/Recovery.cpp
     Editor/editor/ThumbnailAtlas.cpp
@@ -549,6 +559,8 @@ enable_testing()
 add_executable(engine_tests
     tests/engine_tests.cpp
     tests/agent_tests.cpp
+    tests/building_tests.cpp
+    tests/gametest_tests.cpp
     tests/asset_tests.cpp
     tests/compression_tests.cpp
     tests/game_tests.cpp
@@ -574,6 +586,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite network picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite blocks prefabs gametests network picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

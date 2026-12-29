@@ -3,15 +3,21 @@
 #include "ui/SettingsMenu.h"
 
 #include "editor/Theme.h"
+#include "physics/PhysicsWorld.h"
+#include "physics/Placement.h"
+#include "scene/Prefabs.h"
 #include "runtime/SavedGames.h"
+#include "script/Scripting.h"
 
 #include <imgui.h>
 #include <ImGuizmo.h>
 #include <misc/cpp/imgui_stdlib.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <ctime>
+#include <string_view>
 
 namespace {
 
@@ -772,6 +778,86 @@ void Editor::drawMultiplayer() {
     ImGui::End();
 }
 
+void Editor::dropSelected() {
+    const entt::entity e = scene_.selected;
+    if (playing() || e == entt::null || scene_.has<UiElement>(e) || scene_.locked(e)) return;
+    if (!placement::box(scene_, e)) return notify(scene_.name(e) + " has no size, so it cannot stand on anything", true);
+    const PhysicsWorld world(scene_);
+    if (!placement::drop(scene_, world, e)) notify("There is nothing below " + scene_.name(e), true);
+}
+
+void Editor::drawRepeat() {
+    if (!showRepeat_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(60), viewportPos_.y + ui::px(90)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(360), 0), ImGuiCond_Always);
+    if (!ImGui::Begin("Duplicate Many", &showRepeat_, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoResize)) return ImGui::End();
+    const entt::entity e = scene_.selected;
+    const bool         can = !playing() && e != entt::null;
+    ImGui::TextDisabled("%s", can ? scene_.name(e).c_str() : "Select an object first.");
+    ImGui::BeginDisabled(!can);
+    ui::propertyLabel("Along X, Y, Z");
+    ImGui::DragInt3("##count", &repeatCount_.x, 0.05f, 1, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("How many there are then, with the one that is there already");
+    ui::propertyLabel("Distance");
+    ImGui::DragFloat3("##distance", &repeatDistance_.x, 0.05f, -1000.0f, 1000.0f, "%.2f m");
+    ImGui::SetItemTooltip("From one to the next. 0: side by side");
+    const int64_t copies = int64_t(repeatCount_.x) * repeatCount_.y * repeatCount_.z - 1;
+    const bool    many   = copies > static_cast<int64_t>(placement::kMostCopies);
+    ImGui::BeginDisabled(copies < 1 || many);
+    if (ImGui::Button(many ? "Too many" : copies == 1 ? "Add 1 copy" : ("Add " + std::to_string(copies) + " copies").c_str(), ImVec2(-FLT_MIN, 0))) {
+        placement::repeat(scene_, e, repeatCount_, repeatDistance_);
+        scene_.selected = e;
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::End();
+}
+
+void Editor::drawCheck() {
+    if (!showCheck_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(60), viewportPos_.y + ui::px(90)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(560), ui::px(320)), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Check Scene", &showCheck_, ImGuiWindowFlags_NoDocking)) return ImGui::End();
+    if (ImGui::Button("Check again") || (!checkedStructure_ && !playing())) {
+        findings_         = check::scene(scene_, scripting::describe);
+        checkedStructure_ = scene_.structure();
+    }
+    const auto count = [&](check::Level level, const std::string& what) {
+        const auto n = std::ranges::count(findings_, level, &check::Finding::level);
+        return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
+    };
+    ImGui::SameLine();
+    if (findings_.empty()) ImGui::TextDisabled("Nothing found.");
+    else ImGui::TextDisabled("%s. Click one to go there.", (count(check::Level::Error, "error") + ", " + count(check::Level::Warning, "warning") + ", " + count(check::Level::Hint, "hint")).c_str());
+    ImGui::Dummy(ImVec2(0, ui::px(2)));
+    if (ImGui::BeginChild("##findings")) {
+        for (size_t i = 0; i < findings_.size(); ++i) {
+            const check::Finding& f = findings_[i];
+            ImGui::PushID(static_cast<int>(i));
+            const ImVec2 start = ImGui::GetCursorPos();
+            const float  left  = ui::px(74), wide = ImGui::GetContentRegionAvail().x - left;
+            const float  high  = ImGui::CalcTextSize(f.text.c_str(), nullptr, false, wide).y;
+            const entt::entity e = f.entity ? scene_.findById(f.entity) : entt::entity{entt::null};
+            if (ImGui::Selectable("##finding", e != entt::null && scene_.selected == e, 0, ImVec2(0, high)) && e != entt::null) {
+                scene_.selected = e;
+                if (!playing() && !scene_.has<UiElement>(e)) focusSelected();
+            }
+            const ImVec2 next = ImGui::GetCursorPos();
+            ImGui::SetCursorPos(start);
+            const ImVec4 color = ImGui::ColorConvertU32ToFloat4(f.level == check::Level::Error ? ui::color::kDanger : f.level == check::Level::Warning ? ui::color::kAccent : ui::color::kTextDim);
+            ImGui::TextColored(color, "%s", f.level == check::Level::Error ? "Error" : f.level == check::Level::Warning ? "Warning" : "Hint");
+            ImGui::SetCursorPos(ImVec2(start.x + left, start.y));
+            ImGui::PushTextWrapPos(start.x + left + wide);
+            ImGui::TextUnformatted(f.text.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::SetCursorPos(next);
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
 void Editor::drawSavedGames() {
     if (!showSaves_) return;
     ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(60), viewportPos_.y + ui::px(90)), ImGuiCond_FirstUseEver);
@@ -911,4 +997,175 @@ void Editor::drawLayers() {
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::End();
+}
+
+// ---------------------------------------------------------------------------
+// Building blocks and prefabs
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr std::array<std::pair<BuildingBlock::Kind, const char*>, 5> kBlocks{{{BuildingBlock::Kind::Stairs, "Stairs"}, {BuildingBlock::Kind::Ramp, "Ramp"}, {BuildingBlock::Kind::Arch, "Arch"},
+                                                                              {BuildingBlock::Kind::Wall, "Wall with openings"}, {BuildingBlock::Kind::Outline, "Outline"}}};
+}
+
+void Editor::addBlock(BuildingBlock::Kind kind) { scene_.addBlock(BuildingBlock::standard(kind), freeSpot(2.0f)); }
+
+void Editor::drawAddBlockMenu() {
+    for (const auto& [kind, name] : kBlocks) if (ImGui::MenuItem(name)) addBlock(kind);
+}
+
+void Editor::drawBlock(entt::entity e) {
+    using Kind          = BuildingBlock::Kind;
+    MeshRenderer& mesh  = *scene_.find<MeshRenderer>(e);
+    BuildingBlock block = *mesh.block;
+    const float   trash = ImGui::GetFrameHeight(), gap = ui::px(4);
+    ui::propertyLabel("Kind");
+    if (ImGui::BeginCombo("##kind", kBlocks[static_cast<size_t>(block.kind)].second)) {
+        for (const auto& [kind, name] : kBlocks) if (ImGui::Selectable(name, kind == block.kind) && kind != block.kind) block = BuildingBlock::standard(kind);
+        ImGui::EndCombo();
+    }
+    if (block.kind == Kind::Outline) {
+        ui::propertyLabel("Height");
+        ImGui::DragFloat("##height", &block.size.y, 0.02f, 0.01f, 1000.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+    } else {
+        ui::propertyLabel("Size");
+        ui::dragVec3("size", &block.size.x, 0.02f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (block.kind == Kind::Stairs) {
+        ui::propertyLabel("Steps");
+        ImGui::DragInt("##steps", &block.steps, 0.1f, 1, BuildingBlock::kMaxSteps, "%d", ImGuiSliderFlags_AlwaysClamp);
+        const float high = block.size.y / static_cast<float>(block.steps), climb = scene_.environment.navigation.climb;
+        ui::propertyLabel("");
+        ImGui::TextDisabled("%.0f cm high, %.0f cm deep%s", static_cast<double>(high * 100.0f), static_cast<double>(block.size.z / static_cast<float>(block.steps) * 100.0f), high > climb ? " - too high to walk" : "");
+    }
+    if (block.kind == Kind::Arch) {
+        ui::propertyLabel("Thickness");
+        ImGui::DragFloat("##thickness", &block.thickness, 0.01f, 0.01f, 100.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+    }
+    if (block.kind == Kind::Wall) {
+        int remove = -1;
+        for (size_t i = 0; i < block.openings.size(); ++i) {
+            BuildingBlock::Opening& o = block.openings[i];
+            ImGui::PushID(static_cast<int>(i));
+            ui::propertyLabel(o.bottom <= 0.0f ? "Door" : "Window");
+            const float width = ImGui::GetContentRegionAvail().x;
+            ImGui::SetNextItemWidth(width - trash - gap);
+            ImGui::DragFloat2("##place", &o.at, 0.02f, -500.0f, 1000.0f, "%.2f");
+            ImGui::SetItemTooltip("Its middle from the middle of the wall, and how high above the ground it begins");
+            ImGui::SameLine(0.0f, gap);
+            if (ui::iconButton("##remove", ui::Icon::Trash, nullptr, ImVec2(trash, trash))) remove = static_cast<int>(i);
+            ui::propertyLabel("");
+            ImGui::SetNextItemWidth(width - trash - gap);
+            ImGui::DragFloat2("##opening", &o.width, 0.02f, 0.05f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("Width and height of the opening");
+            ImGui::PopID();
+        }
+        if (remove >= 0) block.openings.erase(block.openings.begin() + remove);
+        ui::propertyLabel("");
+        const ImVec2 half(std::floor((ImGui::GetContentRegionAvail().x - gap) * 0.5f), 0);
+        ImGui::BeginDisabled(block.openings.size() >= BuildingBlock::kMaxOpenings);
+        if (ImGui::Button("Add door", half)) block.openings.push_back({0.0f, 0.0f, 1.0f, 2.1f});
+        ImGui::SameLine(0.0f, gap);
+        if (ImGui::Button("Add window", half)) block.openings.push_back({0.0f, 0.9f, 1.2f, 1.2f});
+        ImGui::EndDisabled();
+    }
+    if (block.kind == Kind::Outline) {
+        int remove = -1, add = -1;
+        for (size_t i = 0; i < block.outline.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            ui::propertyLabel(i ? "" : "Corners");
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - (trash + gap) * 2.0f);
+            ImGui::DragFloat2("##corner", &block.outline[i].x, 0.02f, -1000.0f, 1000.0f, "%.2f");
+            ImGui::SetItemTooltip("X and Z, from the position of the entity");
+            ImGui::SameLine(0.0f, gap);
+            if (ImGui::Button("+", ImVec2(trash, trash))) add = static_cast<int>(i);
+            ImGui::SetItemTooltip("Another corner behind this one");
+            ImGui::SameLine(0.0f, gap);
+            ImGui::BeginDisabled(block.outline.size() <= 3);
+            if (ui::iconButton("##remove", ui::Icon::Trash, nullptr, ImVec2(trash, trash))) remove = static_cast<int>(i);
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        if (add >= 0) {
+            const size_t i = static_cast<size_t>(add);
+            block.outline.insert(block.outline.begin() + add + 1, (block.outline[i] + block.outline[(i + 1) % block.outline.size()]) * 0.5f);
+        }
+        if (remove >= 0) block.outline.erase(block.outline.begin() + remove);
+    }
+    if (block == *mesh.block) return;
+    // In whole centimetres while dragging, so that not every movement makes another mesh.
+    if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+        const auto round = [](float v) { return std::round(v * 100.0f) / 100.0f; };
+        for (int i = 0; i < 3; ++i) block.size[i] = std::max(round(block.size[i]), 0.01f);
+    }
+    if (!block.problem().empty()) return;
+    // What stands on the ground stays there.
+    const float higher = (block.size.y - mesh.block->size.y) * 0.5f;
+    Transform&  t      = scene_.transform(e);
+    if (block.kind == mesh.block->kind) t.position += t.orientation() * glm::vec3(0.0f, higher * t.scale.y, 0.0f);
+    mesh.setBlock(block);
+}
+
+void Editor::placePrefab(const std::string& path, const glm::vec3* position) {
+    std::string        problem;
+    const entt::entity e = prefabs::place(scene_, path, glm::vec3(0.0f), problem);
+    if (e == entt::null) return notify(problem, true);
+    scene_.transform(e).position = position ? *position : freeSpot(1.0f);
+    // The place was that of the ground; its middle may be higher.
+    if (const auto box = placement::box(scene_, e)) placement::move(scene_, e, {0.0f, scene_.world(e).position.y - box->low.y, 0.0f});
+    if (!position) focusSelected();
+    notify("Added " + files::fileName(path));
+}
+
+void Editor::makePrefab(entt::entity e) {
+    std::string name = scene_.name(e);
+    for (char& c : name) if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 32) c = '_';
+    if (name.empty()) name = "Prefab";
+    const std::string folder = assets_->folder() + "/prefabs/";
+    std::string       path   = folder + name + prefabs::kExtension;
+    std::error_code   ec;
+    for (int i = 2; std::filesystem::exists(files::toPath(path), ec); ++i) path = folder + name + " " + std::to_string(i) + prefabs::kExtension;
+    std::string problem;
+    if (prefabs::save(scene_, e, path, problem)) notify("Saved as prefabs/" + files::fileName(path) + " among the assets");
+    else notify("The prefab could not be saved: " + problem, true);
+}
+
+// Which prefab the selected entity belongs to, and what is different about it.
+void Editor::drawPrefab(entt::entity e) {
+    const entt::entity top = prefabs::root(scene_, e);
+    if (top == entt::null) return;
+    const std::string path = scene_.find<PrefabPart>(top)->file;
+    ui::propertyLabel("Prefab");
+    ImGui::TextUnformatted(files::fileName(path).c_str());
+    ImGui::SetItemTooltip("%s", path.c_str());
+    const std::vector<std::string> own = prefabs::changes(scene_, e);
+    if (!own.empty()) {
+        std::string list;
+        for (const std::string& key : own) list += (list.empty() ? "" : ", ") + key;
+        ui::propertyLabel("Changed here");
+        ImGui::TextWrapped("%s", list.c_str());
+    }
+    if (top != e) {
+        ui::propertyLabel("");
+        if (ImGui::Button("Select the whole copy", ImVec2(-FLT_MIN, 0))) scene_.selected = top;
+        return;
+    }
+    ui::propertyLabel("");
+    const float  gap = ui::px(4);
+    const ImVec2 third(std::floor((ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f), 0);
+    const bool   apply = ImGui::Button("Apply", third);
+    ImGui::SetItemTooltip("Saves this copy, with what was changed and added, as the prefab. All other copies follow,\nexcept in what was changed about them. Undo brings back the scene, but not the file");
+    ImGui::SameLine(0.0f, gap);
+    const bool revert = ImGui::Button("Revert", third);
+    ImGui::SetItemTooltip("Makes this copy like the prefab again. What was added beneath it stays");
+    ImGui::SameLine(0.0f, gap);
+    const bool unlink = ImGui::Button("Unlink", third);
+    ImGui::SetItemTooltip("Makes it an ordinary entity, which doesn't follow the prefab any more");
+    std::string problem;
+    if (apply) {
+        if (prefabs::save(scene_, e, path, problem)) notify("Saved " + files::fileName(path));
+        else notify("The prefab could not be saved: " + problem, true);
+    }
+    if (revert) prefabs::revert(scene_, e);
+    if (unlink) prefabs::unlink(scene_, e);
 }

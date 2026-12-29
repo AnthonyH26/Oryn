@@ -374,6 +374,43 @@ void testServerBuild() {
     CHECK(f.has("Test Game.exe") && f.has("game/assets/bricks.png") && !f.has("game/server.txt") && !f.has("Test Game Server.exe"));
 }
 
+// Placed copies are complete in the scene; the file is only there if a script names it, with everything it uses itself.
+void testPrefabBuild() {
+    GameFixture   f;
+    const Project p = f.options.project;
+    const auto    lamp = [&](const char* file, const char* map) {
+        writeFile(files::toPath(p.path(file)), json{{"prefab", 1}, {"version", 6}, {"next", 3}, {"entities", {{{"id", 1}, {"name", "Lamp"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"colorMap", map}}}},
+                                                                                                                 {{"id", 2}, {"name", "Knob"}, {"parent", 1}, {"mesh", {{"shape", "Sphere"}}}}}}}.dump());
+    };
+    fs::create_directories(files::toPath(p.path("assets/prefabs")));
+    lamp("assets/prefabs/lamp.prefab", "../bricks.png");
+    lamp("assets/prefabs/unused.prefab", "../unused.png");
+    writeFile(files::toPath(p.path("assets/scripts/play.py")), std::string("from oryn import Script, game\n\nclass Play(Script):\n    def start(self):\n        e = game.place('../prefabs/lamp.prefab', (1, 2, 3))\n        print(e.name, len(e.children))\n"));
+    json main = {{"version", 6}, {"entities", {{{"id", 1}, {"name", "Start"}, {"locked", json::object()}, {"scripts", {{"files", {{{"file", "../assets/scripts/play.py"}}}}}}},
+                                              {{"id", 2}, {"name", "Copy"}, {"mesh", {{"shape", "Cube"}}}, {"prefab", {{"file", "../assets/prefabs/unused.prefab"}, {"part", 1}}}}}}};
+    writeFile(files::toPath(p.path("scenes/Main.scene")), main.dump());
+    const GameBuildResult r = f.build();
+    CHECK(f.has("game/assets/prefabs/lamp.prefab") && f.has("game/assets/bricks.png") && !f.has("game/assets/prefabs/unused.prefab") && r.notes.empty());
+    for (const std::string& n : r.notes) std::cerr << "  " << n << "\n";
+    const std::string text = textOf(files::toPath(f.options.output) / "game/scenes/Main.scene");
+    CHECK(text.find("locked") == std::string::npos && text.find("prefab\"") == std::string::npos);
+    SceneState  state;
+    Camera      camera;
+    std::string message;
+    const std::string start = f.options.output + "/game/scenes/Main.scene";
+    CHECK(loadScene(start, state, camera, message) && message.empty() && state.entities.size() == 2);
+    Scene scene;
+    scene.load(std::move(state));
+    Runtime     game(scene, camera, nullptr, start);
+    std::string said;
+    for (int i = 0; i < 3; ++i) {
+        game.step(0.05f, {});
+    }
+    for (const auto& e : game.events()) if (e.type == oryn::Event::Type::Log || e.type == oryn::Event::Type::Error) said += e.text;
+    CHECK(said == "Lamp 1 1");  // its name, and that it has one child
+    if (said != "Lamp 1 1") std::cerr << said << "\n";
+}
+
 void testBuild() {
     GameFixture     f;
     const fs::path  out = files::toPath(f.options.output);
@@ -517,7 +554,7 @@ struct ProjectHost final : EngineHost {
     entt::entity viewedCamera() const override { return entt::null; }
     void         viewCamera(entt::entity, float) override {}
     glm::vec3 freeSpot(float) const override { return glm::vec3(0.0f); }
-    void      capture(bool, bool, CaptureCallback) override {}
+    void      capture(const PictureRequest&, CaptureCallback) override {}
     PerformanceStats performance() const override { return {}; }
     void      notify(const std::string&, bool) override {}
 };
@@ -620,6 +657,7 @@ void testProject() {
     testPrepared();
     testBuild();
     testServerBuild();
+    testPrefabBuild();
     testProjectTools();
 }
 

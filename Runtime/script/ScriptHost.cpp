@@ -478,6 +478,36 @@ ScriptHost::json ScriptHost::shared(EntityId entity) {
     return all;
 }
 
+ScriptHost::json ScriptHost::value(EntityId entity, const std::string& name) {
+    // Entities by their name, everything else as JSON; what has no such form as Python prints it.
+    const auto plain = [](nb::handle v) -> json {
+        if (nb::isinstance<PyEntity>(v)) {
+            const oryn::Entity e = nb::inst_ptr<PyEntity>(v)->get();
+            return e.exists() ? json(e.name()) : json();
+        }
+        try {
+            return toJson(v);
+        } catch (const std::exception&) {
+            PyErr_Clear();
+            return nb::cast<std::string>(nb::str(v));
+        }
+    };
+    if (!entity) {
+        const Call       call(this, {});
+        const nb::object data = sharedData();
+        const nb::str    key(name.c_str());
+        return PyDict_Contains(data.ptr(), key.ptr()) == 1 ? plain(data[key]) : json();
+    }
+    const auto it = byEntity_.find(entity);
+    if (it == byEntity_.end()) return nullptr;
+    for (Instance* i : it->second) {
+        if (!i->self.is_valid() || i->gone || !PyObject_HasAttrString(i->self.ptr(), name.c_str())) continue;
+        const Call call(this, i->module->folder);
+        return plain(nb::getattr(i->self, name.c_str()));
+    }
+    return nullptr;
+}
+
 void ScriptHost::share(EntityId entity, const json& values) {
     if (!byEntity_.count(entity)) changed(entity);  // created just now
     const auto it = byEntity_.find(entity);

@@ -3,6 +3,7 @@
 #include "assets/Files.h"
 #include "assets/Rig.h"
 #include "render/Material.h"
+#include "render/Blocks.h"
 #include "render/Mesh.h"
 
 #include <filesystem>
@@ -29,6 +30,7 @@ struct Asset {
 
 // Imports a .glb, .gltf or .obj file. Returns its id, or -1 with `error` set.
 int          load(const std::string& path, std::string& error);
+int          load(const BuildingBlock& block);  // makes it, if there is none like it
 // Imports several files at once on all cores, so that load() then finds them. Files that fail are left to load().
 void         preload(const std::vector<std::string>& paths);
 // Frees all models except those with these ids, all textures except theirs and `textures`, and all other clip files. Only when nothing, such

@@ -15,6 +15,8 @@
 
 class EngineHost;
 class PhysicsWorld;
+class Camera;
+struct PictureRequest;
 
 // The engine's functions as MCP tools. Main thread only.
 class AgentTools {
@@ -30,7 +32,9 @@ public:
     static const char* instructions();  // for initialize
 
     // Responds exactly once, possibly after this returns (screenshots need a rendered frame, finished games take a while).
-    void call(const std::string& name, const json& args, const Respond& respond);
+    // `progress` hears about those that take a while: how much is done, from 0 to 1, and what is being done.
+    using Progress = std::function<void(float done, const std::string& text)>;
+    void call(const std::string& name, const json& args, const Respond& respond, const Progress& progress = {});
     void update();  // regularly, for the answers that come later
 
     bool readOnly     = false;  // only looking is allowed
@@ -45,6 +49,9 @@ private:
     json setCamera(const json& args, std::string& summary);
     json stepSimulation(const json& args, std::string& summary);
     json raycast(const json& args, std::string& summary) const;
+    json duplicateEntities(const json& args, std::string& summary);
+    json prefab(const json& args, std::string& summary);
+    json checkScene(const json& args, std::string& summary) const;
     json findPath(const json& args, std::string& summary) const;
     json getUi(std::string& summary) const;
     json setInput(const json& args, std::string& summary);
@@ -54,22 +61,37 @@ private:
     json audio(size_t limit) const;  // what the running game sounds like
     json gameEvents(uint64_t since, size_t limit) const;
     json saveScene(const json& args, std::string& summary);
+    std::filesystem::path scenePath(const std::string& path) const;  // relative to the project, if there is one
     json listAssets(const json& args, std::string& summary) const;
     json readScript(const std::string& path) const;
     json writeScript(const json& args, std::string& summary);
     std::string scriptPath(const std::string& name) const;  // a name in the asset folder, or a path
     void previewAsset(const json& args, const Respond& respond);
     void screenshot(const json& args, const Respond& respond);
+    PictureRequest pictureRequest(const json& args) const;
+    Camera viewFrom(const json& args, Camera cam) const;  // moved as told by focus, target, position, yaw, pitch and distance
     json project() const;
     json setProject(const json& args, std::string& summary);
     json playerSettings(const json& args, std::string& summary);
-    void buildGame(const json& args, const Respond& respond);
+    void buildGame(const json& args, const Respond& respond, const Progress& progress);
+    void gameTests(const json& args, const Respond& respond, const Progress& progress);
 
     json state() const;
     // Adds an entity made as described; throws if something is wrong with it.
     entt::entity makeEntity(const json& description, const std::filesystem::path& dir);
     // Handles "parent", "before" and "space" of an entity's properties, and removes what is then done.
     void place(entt::entity e, json& item, bool created) const;
+    // Handles "rest", "beside", "side" and "gap": take() removes them, settle() moves the entity once it has its size.
+    struct Spot {
+        bool         drop = false;
+        entt::entity on = entt::null, beside = entt::null;
+        int          axis = 0;
+        bool         higher = true, centre = true;
+        float        gap = 0.0f;
+    };
+    Spot takeSpot(json& item) const;
+    void settle(entt::entity e, const Spot& spot);
+    std::unique_ptr<PhysicsWorld> placing_;  // while a call puts things on others; with those that it has moved
     json resolveTarget(json item) const;  // the target of a camera from name to id
     entt::entity findEntity(const json& ref) const;
     void requireEditable() const;
@@ -87,9 +109,12 @@ private:
     };
     mutable Bodies bodies_;
     struct Waiting {
-        uint64_t                              build;
+        bool                                  tests;  // or a finished game
+        uint64_t                              number;
         std::chrono::steady_clock::time_point until;
         Respond                               respond;
+        Progress                              progress;
+        std::chrono::steady_clock::time_point told{};
     };
-    std::vector<Waiting> waiting_;  // for a finished game
+    std::vector<Waiting> waiting_;
 };

@@ -10,6 +10,7 @@
 #include "render/Mesh.h"
 #include "core/Jobs.h"
 #include "core/ProcessMemory.h"
+#include "physics/Placement.h"
 #include "render/MeshLibrary.h"
 #include "render/Renderer.h"
 #include "render/VulkanContext.h"
@@ -115,6 +116,8 @@ Editor::Editor(VulkanContext& ctx, Window& window, Renderer& renderer, Scene& sc
 Editor::~Editor() {
     plugins_.reset();  // stops background threads first
     buildJob_.reset();
+    saveTest();
+    testJob_.reset();
     output_.detach(preview_);
     assets_.reset();
     vkDeviceWaitIdle(ctx_.device);
@@ -138,6 +141,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     updatePerformance(deltaSeconds);
     updateAssets();
     updateBuild();
+    updateTests();
     plugins_->update();  // before anything holds on to scene objects
     updatePlay(deltaSeconds);
     updateSound();
@@ -165,6 +169,9 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawMixer();
     drawLayers();
     drawSavedGames();
+    drawCheck();
+    drawTests();
+    drawRepeat();
     drawMultiplayer();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
@@ -263,7 +270,11 @@ void Editor::drawMenuBar() {
         ImGui::Separator();
         const bool hasSel = !playing() && scene_.selected != entt::null;
         if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, hasSel)) scene_.duplicate(scene_.selected);
-        if (ImGui::MenuItem("Delete", "Del", false, hasSel)) scene_.remove(scene_.selected);
+        if (ImGui::MenuItem("Duplicate Many...", nullptr, false, hasSel)) showRepeat_ = true;
+        ImGui::SetItemTooltip("In a row or grid");
+        if (ImGui::MenuItem("Drop", "End", false, hasSel)) dropSelected();
+        ImGui::SetItemTooltip("Lets it down onto what is below it");
+        if (ImGui::MenuItem("Delete", "Del", false, hasSel)) removeSelected();
         if (ImGui::MenuItem("Deselect", "Esc", false, hasSel)) scene_.selected = entt::null;
         ImGui::EndMenu();
     }
@@ -273,6 +284,10 @@ void Editor::drawMenuBar() {
             if (ImGui::MenuItem(primitiveName(type))) addPrimitive(type);
         }
         ImGui::Separator();
+        if (ImGui::BeginMenu("Building Block")) {
+            drawAddBlockMenu();
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu("Light")) {
             drawAddLightMenu();
             ImGui::EndMenu();
@@ -301,6 +316,10 @@ void Editor::drawMenuBar() {
         ImGui::MenuItem("Project", nullptr, &showProject_, static_cast<bool>(project_));
         ImGui::MenuItem("Game Settings", nullptr, &showGameSettings_, static_cast<bool>(project_));
         ImGui::SetItemTooltip("What the players can change, such as volumes and keys, and what it is at first");
+        if (ImGui::MenuItem("Check Scene", nullptr, &showCheck_)) checkedStructure_ = 0;
+        ImGui::SetItemTooltip("Finds missing files, things inside of each other, places that nobody can walk to, and other mistakes");
+        ImGui::MenuItem("Game Tests", nullptr, &showTests_, static_cast<bool>(project_));
+        ImGui::SetItemTooltip("Play scenes by themselves, and say whether everything happened as it should");
         ImGui::MenuItem("Performance", nullptr, &showPerformance_);
         ImGui::MenuItem("Animation", nullptr, &showAnimation_);
         ImGui::SetItemTooltip("States, transitions, layers and more of the selected object");
@@ -398,7 +417,7 @@ void Editor::drawHierarchy() {
     ImGui::Dummy(ImVec2(0, ui::px(4)));
     ui::sectionHeader("Scene", std::to_string(scene_.entities().size()).c_str());
 
-    entt::entity pendingDelete = entt::null, pendingDuplicate = entt::null, pendingRoot = entt::null, pendingChild = entt::null;
+    entt::entity pendingDelete = entt::null, pendingDuplicate = entt::null, pendingRoot = entt::null, pendingChild = entt::null, pendingPrefab = entt::null;
     if (!ImGui::GetDragDropPayload()) dragged_ = 0;
     const float rowHeight = ui::px(28) + ui::px(2);
     // Something that was selected elsewhere is brought into view.
@@ -446,6 +465,13 @@ void Editor::drawHierarchy() {
                 if (ImGui::MenuItem("Add empty child", nullptr, false, !playing())) pendingChild = e;
                 if (ImGui::MenuItem("Detach from parent", nullptr, false, !playing() && scene_.parent(e) != entt::null)) pendingRoot = e;
                 if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !playing())) pendingDuplicate = e;
+                if (ImGui::MenuItem("Make prefab", nullptr, false, !playing())) pendingPrefab = e;
+                ImGui::SetItemTooltip("Saves it with everything beneath it as a file among the assets, which can be placed many times.\nWhen the file changes, all copies follow");
+                if (const bool own = scene_.has<Locked>(e); ImGui::MenuItem(own ? "Unlock" : "Lock", nullptr, false, !playing())) {
+                    if (own) scene_.registry().remove<Locked>(e);
+                    else scene_.registry().emplace<Locked>(e);
+                }
+                ImGui::SetItemTooltip("Locked things, with everything beneath them, cannot be clicked in the viewport, changed or deleted, by agents either");
                 if (ImGui::MenuItem("Delete", "Del", false, !playing())) pendingDelete = e;
                 ImGui::EndPopup();
             }
@@ -462,8 +488,9 @@ void Editor::drawHierarchy() {
         scene_.setParent(child, pendingChild, entt::null, false);
     }
 
+    if (pendingPrefab != entt::null) makePrefab(pendingPrefab);
     scene_.duplicate(pendingDuplicate);
-    scene_.remove(pendingDelete);
+    if (pendingDelete != entt::null) scene_.selected = pendingDelete, removeSelected();
 
     ImGui::End();
 }
@@ -488,7 +515,7 @@ void Editor::updateRows() {
 void Editor::dropOnRow(entt::entity e) {
     if (playing() || !ImGui::BeginDragDropTarget()) return;
     const entt::entity dragged = dragged_ ? scene_.findById(dragged_) : entt::entity{entt::null};
-    if (dragged != entt::null && !scene_.isWithin(e, dragged)) {
+    if (dragged != entt::null && !scene_.isWithin(e, dragged) && !scene_.locked(dragged)) {
         const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
         const float  at     = (ImGui::GetMousePos().y - low.y) / std::max(high.y - low.y, 1.0f);
         const float  indent = ui::px(14) * static_cast<float>(scene_.depth(e));
@@ -535,7 +562,7 @@ void Editor::dropBelowRows() {
     if (ImGui::AcceptDragDropPayload("ENTITY", ImGuiDragDropFlags_AcceptNoDrawDefaultRect | ImGuiDragDropFlags_AcceptBeforeDelivery)) {
         const ImVec2 low = ImGui::GetItemRectMin();
         ImGui::GetWindowDrawList()->AddLine(ImVec2(low.x + ui::px(4), low.y), ImVec2(ImGui::GetItemRectMax().x, low.y), ui::color::kAccent, ui::px(2));
-        if (ImGui::GetDragDropPayload()->IsDelivery()) scene_.setParent(scene_.findById(dragged_), entt::null);
+        if (ImGui::GetDragDropPayload()->IsDelivery() && !scene_.locked(scene_.findById(dragged_))) scene_.setParent(scene_.findById(dragged_), entt::null);
     }
     ImGui::EndDragDropTarget();
 }
@@ -606,10 +633,16 @@ void Editor::drawEntityRow(entt::entity e, bool hasChildren) {
     else ui::drawIcon(dl, icon, iconCenter, ui::px(16), ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, 1.0f)));
 
     const char*  name  = scene_.name(e).empty() ? "(unnamed)" : scene_.name(e).c_str();
-    const float  right = q.x - ui::px(6);
+    const bool   locked = scene_.locked(e);
+    const float  right  = q.x - ui::px(locked ? 24.0f : 6.0f);
+    if (locked) ui::drawIcon(dl, ui::Icon::Lock, ImVec2(q.x - ui::px(13), iconCenter.y), ui::px(12), scene_.has<Locked>(e) ? ui::color::kText : ui::color::kTextDim);
+    if (const float glow = agentGlow(id); glow > 0.0f) dl->AddRectFilled(ImVec2(rowLeft, p.y + ui::px(3)), ImVec2(rowLeft + ui::px(3), q.y - ui::px(3)), ImGui::GetColorU32(ImVec4(0.25f, 0.85f, 1.0f, glow)), ui::px(1.5f));
     const ImVec2 textPos(p.x + ui::px(44), std::round(p.y + (size.y - ImGui::GetFontSize()) * 0.5f));
     if (right > textPos.x) {
+        const bool part = scene_.has<PrefabPart>(e);  // of a copy of a prefab
+        if (part) ImGui::PushStyleColor(ImGuiCol_Text, ui::color::kAccent);
         ImGui::RenderTextEllipsis(dl, textPos, ImVec2(right, q.y), right, right, name, nullptr, nullptr);
+        if (part) ImGui::PopStyleColor();
     }
 }
 
@@ -638,7 +671,15 @@ void Editor::drawInspector() {
         ImGui::End();
         return;
     }
-    ImGui::BeginDisabled(playing());  // changes would be lost when play mode stops
+    const bool locked = scene_.locked(e);
+    if (locked && !playing()) {
+        entt::entity by = e;
+        while (!scene_.has<Locked>(by)) by = scene_.parent(by);
+        if (ui::iconButton("##unlock", ui::Icon::Lock, by == e ? "Unlock" : ("Unlock " + scene_.name(by)).c_str(), ImVec2(-FLT_MIN, 0))) scene_.registry().remove<Locked>(by);
+        ImGui::SetItemTooltip("It is locked: neither you nor agents can change it by accident");
+        ImGui::Dummy(ImVec2(0, ui::px(4)));
+    }
+    ImGui::BeginDisabled(playing() || locked);  // changes would be lost when play mode stops
 
     ui::sectionHeader("Object");
     ui::propertyLabel("Name");
@@ -656,10 +697,16 @@ void Editor::drawInspector() {
         if (detach) scene_.setParent(e, entt::null);
         if (select) scene_.selected = parent;
     }
+    drawPrefab(e);
+    if (scene_.selected != e) {  // it was updated, which gives it another handle
+        ImGui::EndDisabled();
+        ImGui::End();
+        return;
+    }
     if (!scene_.has<UiElement>(e) || scene_.has<MeshRenderer>(e)) drawTransform(e);
     if (componentSection<UiElement>(e, "User Interface")) drawUi(e);
 
-    if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(*scene_.find<MeshRenderer>(e));
+    if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(e);
     if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
     if (componentSection<Animator>(e, "Animation")) drawAnimation(e);
     if (componentSection<BoneAttachment>(e, "Bone")) drawAttachment(e);
@@ -691,7 +738,7 @@ void Editor::drawInspector() {
     if (ui::iconButton("##duplicate", ui::Icon::Duplicate, "Duplicate", size)) scene_.duplicate(e);
     ImGui::SetItemTooltip("Duplicate (Ctrl+D)");
     ImGui::SameLine(0.0f, gap);
-    if (ui::iconButton("##delete", ui::Icon::Trash, "Delete", size, false, ui::color::kDanger)) scene_.remove(e);
+    if (ui::iconButton("##delete", ui::Icon::Trash, "Delete", size, false, ui::color::kDanger)) removeSelected();
     ImGui::SetItemTooltip("Delete (Del)");
 
     ImGui::EndDisabled();
@@ -774,16 +821,19 @@ void Editor::drawAddComponent(entt::entity e) {
     ImGui::EndPopup();
 }
 
-void Editor::drawMesh(MeshRenderer& mesh) {
+void Editor::drawMesh(entt::entity e) {
+    MeshRenderer& mesh = *scene_.find<MeshRenderer>(e);
     ui::propertyLabel("Shape");
     const std::string model = mesh.modelPath.empty() ? std::string() : files::fileName(mesh.modelPath);
-    if (ImGui::BeginCombo("##shape", model.empty() ? primitiveName(mesh.shape) : model.c_str())) {
+    if (ImGui::BeginCombo("##shape", mesh.block ? "Building block" : model.empty() ? primitiveName(mesh.shape) : model.c_str())) {
         for (int i = 0; i < kPrimitiveCount; ++i) {
             const auto type = static_cast<PrimitiveType>(i);
-            if (ImGui::Selectable(primitiveName(type), model.empty() && mesh.shape == type)) mesh.setShape(type);
+            if (ImGui::Selectable(primitiveName(type), model.empty() && !mesh.block && mesh.shape == type)) mesh.setShape(type);
         }
+        if (ImGui::Selectable("Building block", mesh.block.has_value()) && !mesh.block) mesh.setBlock(BuildingBlock::standard(BuildingBlock::Kind::Stairs));
         ImGui::EndCombo();
     }
+    if (mesh.block) drawBlock(e);
 }
 
 void Editor::drawLight(Light& light) {
@@ -1011,6 +1061,7 @@ void Editor::drawCollisionShapes() {
             if (e == selected ? !mesh || own : !mesh && body.type == RigidBody::Type::Trigger) outlines_.collect(scene_, nullptr, viewProj, lines, e);
         }
     }
+    drawAgentChanges(lines);
     for (DebugLine& l : lines) l.width = ui::px(1.5f);
 }
 
@@ -1527,7 +1578,7 @@ bool Editor::hasDirection(entt::entity e) const {
 }
 
 void Editor::drawGizmo() {
-    if (scene_.selected == entt::null || playing() || lookThrough_ || scene_.has<UiElement>(scene_.selected)) return;
+    if (scene_.selected == entt::null || playing() || lookThrough_ || scene_.has<UiElement>(scene_.selected) || scene_.locked(scene_.selected)) return;
     Transform&           transform = scene_.transform(scene_.selected);
     const bool           child     = scene_.parent(scene_.selected) != entt::null;
     const WorldTransform world     = scene_.world(scene_.selected);
@@ -1602,7 +1653,17 @@ void Editor::handleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmoOp_ = GizmoOp::Rotate;
     if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmoOp_ = GizmoOp::Scale;
     if (ImGui::IsKeyPressed(ImGuiKey_L, false)) gizmoLocal_ = !gizmoLocal_;
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) scene_.remove(scene_.selected);
+    if (ImGui::IsKeyPressed(ImGuiKey_End, false)) dropSelected();
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) removeSelected();
+}
+
+void Editor::removeSelected() {
+    const entt::entity e = scene_.selected;
+    if (e == entt::null) return;
+    // Something beneath it may be locked, too.
+    const auto all = scene_.subtree(e);
+    if (std::ranges::any_of(all, [&](entt::entity x) { return scene_.locked(x); })) return notify("\"" + scene_.name(e) + "\" is locked, or something beneath it; unlock it in the hierarchy first", true);
+    scene_.remove(e);
 }
 
 void Editor::stopNavigating() {
@@ -1701,7 +1762,7 @@ entt::entity Editor::pick(const glm::vec2& mousePos) const {
         entt::entity found = entt::null;  // the last one drawn is on top
         auto check = [&](entt::entity e) {
             glm::vec2 p;
-            if (projectToScreen(scene_.world(e).position, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
+            if (!scene_.locked(e) && projectToScreen(scene_.world(e).position, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
         };
         for (const entt::entity e : scene_.registry().view<const AudioSource>()) if (!scene_.has<MeshRenderer>(e)) check(e);
         for (const entt::entity e : scene_.registry().view<const GameCamera>()) check(e);
@@ -1734,7 +1795,7 @@ entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const 
         const float     nearest = glm::dot(to, ray.direction) / length2;
         const glm::vec3 miss    = to - ray.direction * nearest;
         const float     inside  = radius * radius - glm::dot(miss, miss);
-        if (inside < 0.0f) continue;
+        if (inside < 0.0f || (!playing() && scene_.locked(e))) continue;
         const float reach = std::sqrt(inside / length2);
         if (nearest + reach > 0.0f) candidates.push_back({e, nearest - reach});
     }
@@ -1842,6 +1903,6 @@ void Editor::addPlayer() {
 
 void Editor::focusSelected() {
     if (scene_.selected == entt::null) return;
-    const glm::vec4 sphere = scene_.bounds(scene_.selected);
+    const glm::vec4 sphere = placement::sphere(scene_, scene_.selected);
     camera_.focus(glm::vec3(sphere), sphere.w);
 }

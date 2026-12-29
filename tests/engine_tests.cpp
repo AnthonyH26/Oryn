@@ -33,6 +33,9 @@ void testAnimation();
 void benchAnimation();  // animation_bench.cpp
 void testRecovery();  // recovery_tests.cpp
 void testTools();  // agent_tests.cpp
+void testBuildingBlocks();
+void testGameTests();     // gametest_tests.cpp
+void testPrefabs();
 void testMcp();
 void testGltf();
 void testAssets();
@@ -816,6 +819,9 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "scripts") testScripts();
         if (only == "benchScripts") benchScripts();
         if (only.empty() || only == "tools") testTools();
+    if (only.empty() || only == "blocks") testBuildingBlocks();
+    if (only.empty() || only == "prefabs") testPrefabs();
+    if (only.empty() || only == "gametests") testGameTests();
         if (only.empty() || only == "mcp") testMcp();
         if (only.empty() || only == "gltf") testGltf();
         if (only.empty() || only == "assets") testAssets();

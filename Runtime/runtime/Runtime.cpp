@@ -3,6 +3,7 @@
 #include "audio/SoundLibrary.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
+#include "scene/Prefabs.h"
 #include "render/SkyLibrary.h"
 #include "runtime/SavedGames.h"
 #include "scene/Scene.h"
@@ -549,13 +550,14 @@ void Runtime::report(const std::vector<GameUi::Action>& actions) {
     }
 }
 
-void Runtime::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
+void Runtime::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove, const std::function<bool()>& done) {
     constexpr float kStep = 1.0f / 60.0f;
     const int       steps = std::max(1, static_cast<int>(seconds / kStep + 0.5f));
     audio_->setSimulated(simulated_ = true);
     for (int i = 0; i < steps; ++i) {
         input_.update(scene_.environment.input, {}, actions);
         advance(kStep, worldMove);
+        if (done && done()) break;
     }
     audio_->setSimulated(simulated_ = false);
     input_.update(scene_.environment.input, {});  // let go
@@ -988,6 +990,8 @@ ORYN_COMPONENT(UiElement);
 ORYN_COMPONENT(ParticleEmitter);
 ORYN_COMPONENT(Scripts);
 ORYN_COMPONENT(NetworkObject);
+ORYN_COMPONENT(PrefabPart);
+ORYN_COMPONENT(Locked);
 #undef ORYN_COMPONENT
 
 glm::vec3 Entity::velocity() const {
@@ -1108,6 +1112,20 @@ Entity Game::spawn(PrimitiveType shape, const glm::vec3& position) {
     runtime_.scene_.find<RigidBody>(e)->type = RigidBody::Type::Dynamic;
     runtime_.added(e);
     return entity(runtime_.scene_.id(e));
+}
+Entity Game::place(const std::string& prefab, const glm::vec3& position) {
+    Scene&              scene = runtime_.scene_;
+    const KeepSelection keep{scene};
+    std::string         problem;
+    const entt::entity  e = prefabs::place(scene, prefab, position, problem);
+    if (e == entt::null) {
+        log(problem);
+        return {};
+    }
+    // Copies made while the game runs don't follow the file.
+    prefabs::unlink(scene, e);
+    runtime_.added(e);
+    return entity(scene.id(e));
 }
 Entity Game::clone(const Entity& original) {
     if (!original.exists()) return {};

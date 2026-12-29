@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
 #include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -44,6 +45,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -1258,6 +1260,65 @@ float PhysicsWorld::clearance(const glm::vec3& from, const glm::vec3& to, float 
     JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
     impl_->system->physics.GetNarrowPhaseQuery().CastShape(cast, {}, cast.mCenterOfMassStart.GetTranslation(), hit, JPH::SpecifiedBroadPhaseLayerFilter(kStaticBroad), StaticOnly());
     return hit.HadHit() ? std::clamp(hit.mHit.mFraction, 0.0f, 1.0f) : 1.0f;
+}
+
+std::vector<PhysicsWorld::Overlap> PhysicsWorld::overlaps(const Scene& scene, float depth) const {
+    const Impl& w       = *impl_;
+    const auto& bodies  = w.system->physics.GetBodyInterface();
+    std::set<std::pair<EntityId, EntityId>> joined;  // those of joints can be inside of each other
+    for (const auto& [e, l] : w.links) {
+        if (l.a == entt::null || l.b == entt::null || l.joint.collide) continue;
+        joined.insert(std::minmax(scene.id(l.a), scene.id(l.b)));
+    }
+    std::map<std::pair<EntityId, EntityId>, Overlap> found;
+    for (const Impl::Body& b : w.moving) {
+        if (b.entity == entt::null) continue;
+        JPH::CollideShapeSettings settings;
+        settings.mActiveEdgeMode = JPH::EActiveEdgeMode::CollideWithAll;
+        JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+        const JPH::ObjectLayer layer = bodies.GetObjectLayer(b.id);
+        w.system->physics.GetNarrowPhaseQuery().CollideShape(bodies.GetShape(b.id), JPH::Vec3::sReplicate(1.0f), bodies.GetCenterOfMassTransform(b.id), settings, JPH::RVec3::sZero(), hits,
+                                                             w.system->physics.GetDefaultBroadPhaseLayerFilter(layer), w.system->physics.GetDefaultLayerFilter(layer), SolidFilter(b.id));
+        for (const JPH::CollideShapeResult& h : hits.mHits) {
+            if (h.mPenetrationDepth < depth) continue;
+            const auto owner = w.owners.find(h.mBodyID2.GetIndexAndSequenceNumber());
+            if (owner == w.owners.end()) continue;
+            const EntityId     mine = scene.id(b.entity), its = owner->second;
+            const entt::entity other = its ? scene.findById(its) : entt::entity{entt::null};
+            if ((its && other == entt::null) || mine == its) continue;
+            const entt::entity mover = other == entt::null ? other : moverOf(scene, other);
+            if (joined.contains(std::minmax(mine, mover == entt::null ? its : scene.id(mover)))) continue;
+            Overlap& o = found[std::minmax(mine, its)];
+            if (o.a == entt::null || h.mPenetrationDepth > o.depth) o = {b.entity, other, h.mPenetrationDepth};
+        }
+    }
+    std::vector<Overlap> list;
+    for (const auto& [ids, o] : found) list.push_back(o);
+    return list;
+}
+
+std::optional<entt::entity> PhysicsWorld::touching(const Scene& scene, const glm::vec3& point, float radius) const {
+    const Impl&            w = *impl_;
+    const JPH::SphereShape shape(radius);
+    shape.SetEmbedded();
+    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> hit;
+    w.system->physics.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(toJoltPosition(point)), {}, JPH::RVec3::sZero(), hit, {}, {}, SolidFilter({}));
+    if (!hit.HadHit()) return std::nullopt;
+    const auto owner = w.owners.find(hit.mHit.mBodyID2.GetIndexAndSequenceNumber());
+    return owner != w.owners.end() && owner->second ? scene.findById(owner->second) : entt::entity{entt::null};
+}
+
+bool PhysicsWorld::touched(const Scene& scene, entt::entity e, float distance) const {
+    const Impl& w  = *impl_;
+    JPH::BodyID id = w.bodyOf(scene, e);
+    if (const auto it = w.bodies.find(e); id.IsInvalid() && it != w.bodies.end()) id = it->second.id;
+    if (id.IsInvalid()) return false;
+    const auto&               bodies = w.system->physics.GetBodyInterface();
+    JPH::CollideShapeSettings settings;
+    settings.mMaxSeparationDistance = distance;
+    JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> hit;
+    w.system->physics.GetNarrowPhaseQuery().CollideShape(bodies.GetShape(id), JPH::Vec3::sReplicate(1.0f), bodies.GetCenterOfMassTransform(id), settings, JPH::RVec3::sZero(), hit, {}, {}, SolidFilter(id));
+    return hit.HadHit();
 }
 
 void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves) {

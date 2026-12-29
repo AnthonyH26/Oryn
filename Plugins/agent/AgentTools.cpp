@@ -4,8 +4,12 @@
 #include "animation/Animation.h"
 #include "assets/Sound.h"
 #include "assets/AssetDatabase.h"
+#include "check/GameTest.h"
+#include "check/SceneCheck.h"
+#include "physics/Placement.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
+#include "scene/Prefabs.h"
 #include "runtime/Runtime.h"
 #include "runtime/SavedGames.h"
 #include "scene/Camera.h"
@@ -80,6 +84,8 @@ std::filesystem::path baseDir(const std::string& sceneFile) {
     return sceneFile.empty() ? std::filesystem::current_path() : MeshLibrary::toPath(sceneFile).parent_path();
 }
 
+json boxJson(const WorldBox& b) { return {{"min", SceneJson::toJson(b.low)}, {"max", SceneJson::toJson(b.high)}}; }
+
 json entityJson(const Scene& scene, entt::entity e, const std::filesystem::path& dir) {
     json j = {{"id", scene.id(e)}};
     j.update(SceneJson::toJson(scene.data(e), dir));
@@ -87,6 +93,8 @@ json entityJson(const Scene& scene, entt::entity e, const std::filesystem::path&
         const Transform world = scene.world(e).asTransform();
         j["world"]            = {{"position", SceneJson::toJson(world.position)}, {"rotation", SceneJson::toJson(world.rotation)}, {"scale", SceneJson::toJson(world.scale)}};
     }
+    if (const auto own = placement::box(scene, e, false)) j["box"] = boxJson(*own);
+    if (scene.hasChildren(e)) if (const auto whole = placement::box(scene, e)) j["boxWithChildren"] = boxJson(*whole);
     if (const MeshRenderer* mesh = scene.find<MeshRenderer>(e); mesh && mesh->modelId >= 0) {
         const MeshLibrary::Asset& asset = MeshLibrary::get(mesh->modelId);
         j["size"]                       = SceneJson::toJson(asset.halfExtents * 2.0f * scene.world(e).scale);
@@ -105,6 +113,15 @@ json entityJson(const Scene& scene, entt::entity e, const std::filesystem::path&
         }
         if (const std::string playing = animation::current(scene, e); !playing.empty()) j["animationState"] = playing;
     }
+    return j;
+}
+
+// In short, for an overview.
+json outlineJson(const Scene& scene, entt::entity e) {
+    json j = {{"id", scene.id(e)}, {"name", scene.name(e)}};
+    if (scene.parent(e) != entt::null) j["parent"] = scene.id(scene.parent(e));
+    if (!scene.has<UiElement>(e)) j["position"] = SceneJson::toJson(scene.world(e).position);
+    j["has"] = SceneJson::keys(scene, e);
     return j;
 }
 
@@ -211,9 +228,24 @@ json makeEntityProperties() {
             {"space", choice("What the given position, rotation and scale are relative to: local (default) = the parent, if any; world", {"local", "world"})},
             {"position", vector3("Centre in metres. An object of height h rests on the ground at y = h/2")},
             {"rotation", vector3("Euler angles in degrees")},
+            {"rest", {{"type", {"boolean", "string", "integer"}}, {"description", "Instead of calculating the height: true lets it down (or lifts it) onto what is below it; a name or id puts it on top of that entity, in the middle unless position is given. Uses the boxes and bodies of everything beneath it, too"}}},
+            {"beside", {{"type", {"string", "integer"}}, {"description", "Name or id of an entity to put it flush with, on the given side; standing equally low and centred along that side, unless position is given. Can be combined with rest: true"}}},
+            {"side", choice("Of the world, for beside. Default +x", {"+x", "-x", "+y", "-y", "+z", "-z"})},
+            {"gap", number("Metres to leave between them, for beside", -1000, 1000)},
             {"scale", vector3("Size in metres along each axis: primitives are 1 m, except Torus, which is 0.3 m high. Omit it for models to keep the file's size")},
             {"mesh", component("What it looks like: a shape or a model",
                 {{"shape", choice("Primitive", std::move(shapes))},
+                 {"block", {{"type", "object"}, {"additionalProperties", false}, {"description", "Instead of a shape: a part of a building, made from numbers in metres. Can be adjusted later by giving only what changes. Its position is its middle, so use rest: true to stand it on the ground"},
+                    {"properties", {{"kind", choice("stairs and ramp lead up towards -Z; an arch is open along Z; a wall runs along X and can have openings; an outline is drawn on the ground and raised, for floors, platforms, roofs and rooms of any form", {"stairs", "ramp", "arch", "wall", "outline"})},
+                                    {"size", vector3("Width, height and depth. Of a wall: length, height and thickness. Not for outlines")},
+                                    {"steps", {{"type", "integer"}, {"minimum", 1}, {"maximum", BuildingBlock::kMaxSteps}, {"description", "Of stairs. Up to 0.35 m high each can be walked"}}},
+                                    {"thickness", number("Of an arch, beside and above its opening", 0.01, 500)},
+                                    {"height", number("Of an outline", 0.01, 1000)},
+                                    {"openings", {{"type", "array"}, {"maxItems", BuildingBlock::kMaxOpenings}, {"description", "Doors (bottom 0) and windows of a wall. Replaces all of them"},
+                                                  {"items", {{"type", "object"}, {"additionalProperties", false}, {"properties", {{"at", number("Its middle, along the wall from the middle of the wall", -500, 500)}, {"bottom", number("Above the foot of the wall", -100, 1000)},
+                                                             {"width", number("", 0.01, 1000)}, {"height", number("", 0.01, 1000)}}}}}}},
+                                    {"outline", {{"type", "array"}, {"minItems", 3}, {"maxItems", BuildingBlock::kMaxPoints}, {"description", "Corners [x, z] one after another, from the position of the entity. They may not cross"},
+                                                 {"items", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2}}}}}}}}},
                  {"model", text("Path of a .glb, .gltf (preferred) or .obj file to use instead of a shape, absolute or relative to the scene file; see list_assets")}})},
             {"material", component("Material of the mesh",
                 {{"color", vector3("sRGB, 0 to 1")},
@@ -362,7 +394,7 @@ json gameItem(bool existing) {
     json properties = entityProperties();
     if (existing) {
         properties["entity"] = entityRef();
-        properties.erase("before");
+        for (const char* key : {"before", "rest", "beside", "side", "gap"}) properties.erase(key);
     }
     properties["velocity"]        = vector3("m/s in world directions");
     properties["angularVelocity"] = vector3("Radians per second around the world axes");
@@ -421,16 +453,26 @@ json makeDefinitions() {
     const json none   = json::array();
 
     return json::array({
-        tool("get_scene", "Get scene", "Returns the entities with their properties, each directly followed by its children, the environment, the camera, and the play and file state.",
-             {{"search", text("Only entities whose name contains this")}, {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Skip this many"}}},
+        tool("get_scene", "Get scene", "Returns the entities with their properties, each directly followed by its children, the environment, the camera, and the play and file state. box is the space that an entity takes up in the world, for example to put something beside it. In large scenes, begin with outline, or use the filters; they can be combined.",
+             {{"outline", flag("Only id, name, parent, position in the world and the names of the components, and no environment")}, {"search", text("Only entities whose name contains this")},
+              {"has", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", SceneJson::keys()}}}, {"description", "Only entities with all of these components"}}},
+              {"beneath", {{"type", {"string", "integer"}}, {"description", "Only this entity and everything beneath it"}}},
+              {"near", {{"type", {"array", "string", "integer"}}, {"items", {{"type", "number"}}}, {"description", "Only entities that reach within `radius` of this place or entity"}}}, {"radius", number("Metres, default 5", 0, 100000)}, {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Skip this many"}}},
               {"limit", {{"type", "integer"}, {"minimum", 0}, {"maximum", 5000}, {"description", "Default 500; \"omitted\" tells how many more there are"}}}},
              none, true),
         tool("get_performance", "Get performance",
              "Returns frame rate, CPU and GPU time per frame in milliseconds, how much is drawn, and memory use. Averages and counts of the last half second.", {}, none, true),
         tool("set_quality", "Set picture quality", "Chooses how well the user's viewport is drawn, for example to see what a game looks like on weak computers, or how much time it takes; see get_performance. It is not saved in the scene or game: what players can choose is the setting quality in set_project.",
              {{"quality", choice("Automatic suits the graphics card", {"Automatic", "Low", "Medium", "High", "Very high"})}}, {"quality"}),
-        tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it.",
-             {{"full_window", flag("Include the editor's panels")}, {"collision_shapes", flag("Also draw what bodies collide as: green = static, orange = dynamic, yellow = trigger, blue = players; faint behind other things")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
+        tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it, or of the scene from anywhere else, without moving the view of the user. Also while the window is minimized. Look at your work from several sides.",
+             {{"full_window", flag("Include the editor's panels; not together with another view")},
+              {"camera", {{"type", {"string", "integer"}}, {"description", "Another view: what this camera of the scene sees"}}},
+              {"focus", {{"type", {"string", "integer"}}, {"description", "Another view: this entity with everything beneath it, as large as it fits, from yaw and pitch"}}},
+              {"target", vector3("Another view: towards this place, from position, or from yaw, pitch and distance")}, {"position", vector3("Where to look from")},
+              {"yaw", number("Compass direction in degrees; 0 looks along -Z. Default that of the user", -36000, 36000)}, {"pitch", number("Degrees downwards; 89 is a map from above", -89, 89)},
+              {"distance", number("Metres from the target", 0.2, 10000)},
+              {"explain", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", {"names", "boxes", "collision", "walkable", "lights"}}}},
+                           {"description", "Draw into it: names with ids, the boxes of entities, what bodies collide as, the ground that characters can walk on, how far lights reach"}}}, {"collision_shapes", flag("Also draw what bodies collide as: green = static, orange = dynamic, yellow = trigger, blue = players; faint behind other things")}, {"max_width", {{"type", "integer"}, {"minimum", 64}, {"maximum", 1920}, {"description", "Default 1024"}}}},
              none, true),
         tool("list_assets", "List assets",
              "Returns the models, textures, sounds and scripts in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
@@ -480,9 +522,19 @@ json makeDefinitions() {
               {"reset", flag("First sets everything back to how the game starts")}}, none),
         tool("build_game", "Build game",
              "Makes a finished game from the open project: a folder with a program that runs without the editor, and only the assets that are used, prepared for fast loading. Only what has been saved is in it. "
-             "Answers when it is done or after 40 seconds; then ask get_project for the rest.",
-             {{"server", {{"type", "boolean"}, {"description", "Make a dedicated server instead: a program without a window that others can join. The project's multiplayer kind has to be dedicated or both"}}},
+             "Answers when it is done, or after `wait` seconds; then ask get_project for the rest.",
+             {{"wait", {{"type", "integer"}, {"minimum", 1}, {"maximum", 600}, {"description", "Seconds after which it answers even if it isn't done, default 40"}}}, {"server", {{"type", "boolean"}, {"description", "Make a dedicated server instead: a program without a window that others can join. The project's multiplayer kind has to be dedicated or both"}}},
               {"folder", text("Relative to the project folder; default build/<name>, or build/<name> Server. Has to be new, empty, or an earlier build, which is replaced")}}, none),
+        tool("game_tests", "Tests of the game",
+             "Files in tests/ of the project that say what to do in a scene and what has to happen then, to prove that a game works and still does after later changes. list; read; write one; run them, in exact steps without a window, much "
+             "faster than the game itself. Only what has been saved counts, and the editor's scene stays as it is. A test: {\"about\": \"The door opens\", \"scene\": \"scenes/Level.scene\", \"steps\": [...]}. Steps, one after another: "
+             "{\"hold\": {\"Move\": [0, 1], \"Jump\": true}, \"seconds\": 2} plays with actions of the input mapping, {\"move\": [x, z], \"seconds\": 2} walks in the world, {\"seconds\": 1} waits, {\"until\": expectation, \"seconds\": 5} (with hold or move, too) goes on until it "
+             "is so and fails if it takes longer, {\"click\": \"Play button\"}, {\"type\": \"text\"}, {\"expect\": expectation}. Expectations: {\"entity\": name, \"exists\": false}, {\"entity\", \"near\": name or [x, y, z], \"within\": 1}, "
+             "{\"entity\", \"property\": \"position\" (rotation, velocity, speed, animation, or of a component like ui.text), COMPARE}, {\"entity\", \"script\": \"gems\" (self.gems of its scripts), COMPARE}, "
+             "{\"value\": \"level\" (game.data), COMPARE}, {\"event\": \"triggerEnter\", \"entity\", \"text\", \"count\": 1} (since the start; count 0: never), {\"scene\": \"Level 2\"}, {\"quit\": true}. COMPARE: is, isNot, atLeast, atMost, contains. "
+             "Errors in scripts fail a test, unless it has \"allowErrors\": true.",
+             {{"action", choice("", {"list", "read", "write", "run"})}, {"file", text("For read and write, such as tests/Door.test")}, {"test", {{"type", "object"}, {"description", "For write; replaces the file"}}},
+              {"files", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "For run; default all"}}}, {"wait", {{"type", "integer"}, {"minimum", 1}, {"maximum", 600}, {"description", "Seconds after which it answers even if it isn't done, default 40"}}}}, {"action"}),
         tool("create_entities", "Create entities",
              "Adds entities made of the given components; {} adds one with defaults. Omitted properties get defaults; without a position, a free spot on the ground is used. "
              "Anything with a mesh also gets a material and a rigidBody (dynamic, but static for Plane) unless that is null. A player without a mesh gets a human "
@@ -490,6 +542,22 @@ json makeDefinitions() {
              {{"entities", {{"type", "array"}, {"items", createItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
         tool("update_entities", "Update entities", "Changes the given properties of existing entities and leaves the others alone. Giving a component that an entity lacks adds it; null removes it.",
              {{"updates", {{"type", "array"}, {"items", updateItem}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"updates"}),
+        tool("duplicate_entities", "Duplicate entities", "Copies an entity with everything beneath it, also many times in a row, grid or at given places. References within it lead to the copies. The copies get names with a number.",
+             {{"entity", entityRef()}, {"count", {{"type", "array"}, {"items", {{"type", "integer"}, {"minimum", 1}, {"maximum", placement::kMostCopies}}}, {"minItems", 3}, {"maxItems", 3}, {"description", "How many there are then along x, y and z of the world, with the original as the first: [10, 1, 1] is a row of ten"}}},
+              {"distance", vector3("From one to the next along each axis, in metres. Omitted or 0: side by side")},
+              {"positions", {{"type", "array"}, {"items", vector3("Position in the world")}, {"maxItems", placement::kMostCopies}, {"description", "Instead of count: one copy at each"}}},
+              {"rest", flag("Lets each copy down onto what is below it, such as uneven ground")}}, {"entity"}),
+        tool("prefab", "Prefabs", "An entity with everything beneath it as a file, which can be placed many times: a house, a lamp, an enemy with its scripts. All copies follow when the file changes, except in what was changed about a copy itself; its name and place are always its own. "
+             "make: saves an entity as a new prefab and turns it into the first copy. place: adds copies. apply: saves a copy, with what you changed and added, as its prefab, so that all copies in all scenes follow. revert: makes a copy like the file again. unlink: makes a copy ordinary entities. changes: what differs from the file in each part of a copy. "
+             "To change a prefab, change one copy and apply it. Undo brings back the scene, but not the file. Scripts place them with game.place().",
+             {{"action", choice("", {"make", "place", "apply", "revert", "unlink", "changes"})}, {"entity", {{"type", {"string", "integer"}}, {"description", "For all but place: name or id of the entity, or of any part of a copy"}}},
+              {"file", text("For make (optional) and place: a .prefab in the asset folder, such as \"prefabs/house.prefab\"")},
+              {"positions", {{"type", "array"}, {"items", vector3("Position in the world")}, {"minItems", 1}, {"maxItems", placement::kMostCopies}, {"description", "For place: one copy at each. Default: one at a free spot"}}},
+              {"position", vector3("For place: instead of positions, for a single copy")},
+              {"rest", flag("For place: lets each copy down onto what is below it")}}, {"action"}),
+        tool("check_scene", "Check scene",
+             "Looks for mistakes: missing files, references to entities that are gone, scripts with errors or values that don't fit, bodies inside of each other, things that float a little or lie below the floor, cameras inside of something, no light, areas and goals that nobody can walk to, parts of menus that cannot be clicked or reach out of the screen. Call it after building a level. A hint may be intended.",
+             nullptr, none, true),
         tool("delete_entities", "Delete entities", "Removes entities with everything beneath them in the hierarchy. Can be undone.",
              {{"entities", {{"type", "array"}, {"items", entityRef()}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
         tool("set_environment", "Set environment", "Changes the sky, gravity, floor, fog, exposure, collision layers, walkable ground and sound volumes. The sun is an entity: the oldest directional light, \"Sun\" in new scenes. Change it with update_entities; its rotation is [-degrees above the horizon, compass direction, 0]. Without any light, a scene is dark.",
@@ -556,10 +624,11 @@ json makeDefinitions() {
              {{"action", choice("Default status", {"status", "host", "join", "leave"})}, {"name", text("Of the player here")}, {"address", text("join: such as 192.168.1.20 or example.com:7777; 127.0.0.1 is this computer")},
               {"dedicated", flag("host: nobody plays here, as with --server")}, {"everybody", flag("host: true lets other computers join, about which the firewall may ask the user. Default false: only this computer")}}, none),
         tool("raycast", "Cast ray",
-             "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers.",
-             {{"from", vector3("Start in the world")}, {"direction", vector3("Of any length")}, {"to", vector3("Instead of direction: end in the world")},
+             "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers. To put something on the ground, `rest` of create_entities is easier.",
+             {{"rays", {{"type", "array"}, {"maxItems", kMaxBatch}, {"items", {{"type", "object"}, {"additionalProperties", false}, {"properties", {{"from", vector3("")}, {"direction", vector3("")}, {"to", vector3("")}, {"distance", {{"type", "number"}}}}}}}, {"description", "Several at once instead of from, direction and to; the answer has them in the same order"}}},
+              {"from", vector3("Start in the world")}, {"direction", vector3("Of any length")}, {"to", vector3("Instead of direction: end in the world")},
               {"distance", number("Default 1000, or as far as `to`", 0.001, 100000)}, {"ignore", entityRef()},
-              {"layers", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Only bodies in these collision layers"}}}}, {"from"}, true),
+              {"layers", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Only bodies in these collision layers"}}}}, none, true),
         tool("find_path", "Find path",
              "Tells whether and how a character can walk from one place to another, around walls, up stairs and slopes; also to check that a level can be completed. Works while editing, too. Only static bodies and the floor count as ground.",
              {{"from", {{"type", {"array", "string", "integer"}}, {"items", {{"type", "number"}}}, {"description", "Position in the world, or an entity"}}},
@@ -581,15 +650,15 @@ json makeDefinitions() {
              {{"actions", {{"type", "array"}, {"items", inputAction()}, {"maxItems", kMaxBatch}, {"description", "Adds these, or changes those that exist"}}},
               {"remove", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Names"}}},
               {"reset", flag("Start from the defaults")}}, none),
-        tool("undo", "Undo", "Reverts the last edit, whether made by you or by the user.", {}, none),
+        tool("undo", "Undo", "Reverts the last edit, whether made by you or by the user.", {{"mine", flag("Instead, all the latest edits that agents have made since the user last changed something, together")}}, none),
         tool("redo", "Redo", "Repeats the last undone edit.", {}, none),
         tool("new_scene", "New scene", "Replaces the scene with one that contains only a sun.", {{"discard_changes", discard()}}, none),
         tool("recover_scene", "Recover scene", "Opens the unsaved changes that were kept when the editor crashed, if get_scene tells of a `recoverable` scene. The user is asked about them, too; leave the decision to them unless they want you to go on with that scene. It stays unsaved until save_scene.",
              {{"discard_changes", flag("Allow losing unsaved changes of the current scene")}}, none),
         tool("open_scene", "Open scene", "Opens a .scene file.",
-             {{"path", text("Absolute, or relative to the engine's working directory")}, {"discard_changes", discard()}}, {"path"}),
+             {{"path", text("Relative to the folder of the project, such as \"scenes/Main.scene\", or absolute")}, {"discard_changes", discard()}}, {"path"}),
         tool("save_scene", "Save scene", "Saves the scene to its file, or to a new one.",
-             {{"path", text("Only for the first save or to save a copy under a new name; must end in .scene")},
+             {{"path", text("Only for the first save or to save a copy under a new name, such as \"scenes/Level 2.scene\" in the folder of the project; must end in .scene")},
               {"overwrite", flag("Required to replace a different existing file")}}, none),
     });
 }
@@ -617,9 +686,16 @@ const PhysicsWorld& AgentTools::bodies() const {
     return *bodies_.world;
 }
 
-void AgentTools::call(const std::string& name, const json& args, const Respond& respond) {
+void AgentTools::call(const std::string& name, const json& args, const Respond& respond, const Progress& progress) {
     std::string summary;
     json        result;
+    struct Acting {  // so that the user can tell the steps of agents from their own
+        EngineHost& host;
+        bool        on = false;
+        ~Acting() { end(); }
+        void begin() { host.commitEdit(), host.agentActs(on = true); }
+        void end() { if (std::exchange(on, false)) host.commitEdit(), host.agentActs(false); }
+    } acting{host_};
     try {
         const json& tools = definitions();
         const auto def   = std::find_if(tools.begin(), tools.end(), [&](const json& t) { return t["name"] == name; });
@@ -628,17 +704,49 @@ void AgentTools::call(const std::string& name, const json& args, const Respond& 
             throw std::runtime_error("the user has set agent access to read-only, so only the tools that look at things are available");
         }
         checkKeys(args, (*def)["inputSchema"]);
+        if (!(*def)["annotations"]["readOnlyHint"].get<bool>()) acting.begin();
 
         if (name == "screenshot") return screenshot(args, respond);
         if (name == "preview_asset") return previewAsset(args, respond);
-        if (name == "build_game") return buildGame(args, respond);
+        if (name == "build_game") return buildGame(args, respond, progress);
+        if (name == "game_tests") return gameTests(args, respond, progress);
         result = textResult(run(name, args, summary));
     } catch (const std::exception& e) {
         summary = std::string("failed: ") + e.what();
         result  = textResult(std::string("Error: ") + e.what(), true);
     }
+    placing_.reset();
+    acting.end();
     respond(result, summary);
 }
+
+namespace {
+
+// What the user has locked is as it was, or the edit doesn't count. Moving what it belongs to would move it, too.
+class Locks {
+public:
+    explicit Locks(const Scene& scene) {
+        if (scene.registry().view<const Locked>().empty()) return;
+        for (const entt::entity e : scene.entities()) if (scene.locked(e)) all_.push_back({scene.data(e), scene.world(e)});
+    }
+    std::string problem(const Scene& scene) const {
+        for (const auto& [was, place] : all_) {
+            const entt::entity e = scene.findById(was.id);
+            bool               same = e != entt::null && scene.data(e) == was;
+            if (same) {
+                const WorldTransform now = scene.world(e);
+                same = glm::distance(now.position, place.position) < 1e-3f && std::abs(glm::dot(now.rotation, place.rotation)) > 0.99999f && glm::distance(now.scale, place.scale) < 1e-3f;
+            }
+            if (!same) return "\"" + was.name + "\" is locked by the user, so it cannot be changed, moved or deleted; ask them to unlock it in the hierarchy, or leave it as it is";
+        }
+        return "";
+    }
+
+private:
+    std::vector<std::pair<EntityData, WorldTransform>> all_;
+};
+
+}  // namespace
 
 json AgentTools::run(const std::string& name, const json& args, std::string& summary) {
     if (name == "get_scene") { summary = "read the scene"; return getScene(args); }
@@ -707,6 +815,9 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     }
     if (name == "create_entities") return createEntities(args, summary);
     if (name == "update_entities") return updateEntities(args, summary);
+    if (name == "duplicate_entities") return duplicateEntities(args, summary);
+    if (name == "prefab") return prefab(args, summary);
+    if (name == "check_scene") return checkScene(args, summary);
     if (name == "delete_entities") return deleteEntities(args, summary);
     if (name == "set_camera") return setCamera(args, summary);
     if (name == "step_simulation") return stepSimulation(args, summary);
@@ -824,8 +935,17 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     }
     if (name == "undo" || name == "redo") {
         requireEditable();
-        if (!(name == "undo" ? host_.undoEdit() : host_.redoEdit())) throw std::runtime_error("nothing to " + name);
-        summary = name == "undo" ? "undid an edit" : "redid an edit";
+        int steps = 1;
+        if (args.value("mine", false) && (steps = host_.agentSteps()) == 0) throw std::runtime_error("the last edit is not one of an agent");
+        for (int i = 0; i < steps; ++i) {
+            const Locks locks(host_.scene());
+            if (!(name == "undo" ? host_.undoEdit() : host_.redoEdit())) throw std::runtime_error("nothing to " + name);
+            if (const std::string problem = locks.problem(host_.scene()); !problem.empty()) {
+                name == "undo" ? host_.redoEdit() : host_.undoEdit();
+                throw std::runtime_error(problem);
+            }
+        }
+        summary = steps > 1 ? "undid " + std::to_string(steps) + " edits" : name == "undo" ? "undid an edit" : "redid an edit";
         return state();
     }
     if (name == "new_scene") {
@@ -847,7 +967,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         const std::string path = args.at("path").get<std::string>();
         requireNoUnsavedChanges(args);
         std::string message;
-        if (!host_.openSceneFile(MeshLibrary::toUtf8(std::filesystem::absolute(MeshLibrary::toPath(path))), message)) {
+        if (!host_.openSceneFile(MeshLibrary::toUtf8(scenePath(path)), message)) {
             throw std::runtime_error("the scene could not be opened: " + message);
         }
         summary = "opened " + path;
@@ -878,19 +998,40 @@ json AgentTools::getScene(const json& args) const {
     const entt::entity viewed = host_.viewedCamera();
     j["viewedCamera"]   = viewed != entt::null ? json(scene.name(viewed)) : json();
     j["camera"]         = cameraJson(cam);
-    j["environment"]    = SceneJson::toJson(scene.environment, baseDir(host_.sceneFile()));
-    json actions        = json::array();
-    for (const InputAction& a : scene.environment.input.actions) actions.push_back(a.name);
-    j["inputActions"]   = std::move(actions);
+    const bool outline = args.value("outline", false);
+    if (!outline) {
+        j["environment"] = SceneJson::toJson(scene.environment, baseDir(host_.sceneFile()));
+        json actions     = json::array();
+        for (const InputAction& a : scene.environment.input.actions) actions.push_back(a.name);
+        j["inputActions"] = std::move(actions);
+    }
     j["entities"]       = json::array();
     const int         offset = std::max(args.value("offset", 0), 0), limit = std::clamp(args.value("limit", 500), 0, 5000);
     const std::string search = lowerCase(args.value("search", ""));
     const auto        base   = baseDir(host_.sceneFile());
     int               total  = 0;
-    for (const entt::entity e : scene.entities()) {
+    const auto        has    = args.value("has", std::vector<std::string>{});
+    const auto        known  = SceneJson::keys();
+    for (const std::string& key : has) if (std::ranges::find(known, key) == known.end()) throw std::runtime_error("there is no component \"" + key + "\"");
+    const entt::entity beneath = args.contains("beneath") ? findEntity(args["beneath"]) : entt::entity{entt::null};
+    std::optional<glm::vec3> near_;
+    if (args.contains("near")) {
+        if (args["near"].is_array()) SceneJson::read(args, "near", near_.emplace(0.0f));
+        else near_ = scene.world(findEntity(args["near"])).position;
+    }
+    float radius = 5.0f;
+    SceneJson::read(args, "radius", radius, 0.0f, 100000.0f);
+    const std::vector<entt::entity> all(scene.entities());
+    for (const entt::entity e : all) {
+        if (beneath != entt::null && !scene.isWithin(e, beneath)) continue;
+        if (!std::ranges::all_of(has, [&](const std::string& key) { return SceneJson::has(scene, e, key); })) continue;
+        if (near_) {
+            const auto own = placement::box(scene, e, false);
+            if (scene.has<UiElement>(e) || (own ? own->distance(*near_) : glm::distance(scene.world(e).position, *near_)) > radius) continue;
+        }
         if (!search.empty() && lowerCase(scene.name(e)).find(search) == std::string::npos) continue;
         const int index = total++;
-        if (index >= offset && index - offset < limit) j["entities"].push_back(entityJson(scene, e, base));
+        if (index >= offset && index - offset < limit) j["entities"].push_back(outline ? outlineJson(scene, e) : entityJson(scene, e, base));
     }
     if (total - offset > limit) j["omitted"] = total - offset - limit;
     return j;
@@ -968,6 +1109,39 @@ void AgentTools::place(entt::entity e, json& item, bool created) const {
     for (const char* key : {"parent", "before", "space"}) item.erase(key);
 }
 
+AgentTools::Spot AgentTools::takeSpot(json& item) const {
+    Spot       spot;
+    const bool placed = item.contains("position");
+    if (const auto rest = item.find("rest"); rest != item.end()) {
+        if (rest->is_boolean()) spot.drop = rest->get<bool>();
+        else spot.on = findEntity(*rest);
+    }
+    if (item.contains("beside")) spot.beside = findEntity(item["beside"]);
+    if (spot.on != entt::null && spot.beside != entt::null) throw std::runtime_error("with \"beside\", \"rest\" can only be true");
+    if ((item.contains("side") || item.contains("gap")) && spot.beside == entt::null) throw std::runtime_error("\"side\" and \"gap\" are for \"beside\"");
+    const std::string side = item.value("side", "+x");
+    if (side.size() != 2 || (side[0] != '+' && side[0] != '-') || side[1] < 'x' || side[1] > 'z') throw std::runtime_error("\"side\" must be +x, -x, +y, -y, +z or -z");
+    spot.axis   = side[1] - 'x';
+    spot.higher = side[0] == '+';
+    spot.centre = !placed;
+    SceneJson::read(item, "gap", spot.gap, -1000.0f, 1000.0f);
+    for (const char* key : {"rest", "beside", "side", "gap"}) item.erase(key);
+    return spot;
+}
+
+void AgentTools::settle(entt::entity e, const Spot& spot) {
+    Scene& scene = host_.scene();
+    for (const entt::entity other : {spot.on, spot.beside}) if (other != entt::null && scene.isWithin(other, e)) throw std::runtime_error("an entity cannot be placed relative to itself");
+    if (spot.on != entt::null) placement::beside(scene, e, spot.on, 1, true, 0.0f, spot.centre);
+    if (spot.beside != entt::null) placement::beside(scene, e, spot.beside, spot.axis, spot.higher, spot.gap, spot.centre);
+    if (spot.drop && !placing_) placing_ = std::make_unique<PhysicsWorld>(scene);
+    else if (placing_) placing_->refresh(scene, e);
+    if (!spot.drop) return;
+    if (!placement::box(scene, e)) throw std::runtime_error("\"" + scene.name(e) + "\" has no size, so it cannot rest on something");
+    if (!placement::drop(scene, *placing_, e)) throw std::runtime_error("there is nothing below \"" + scene.name(e) + "\" that it could rest on");
+    placing_->refresh(scene, e);
+}
+
 void AgentTools::requireEditable() const {
     if (host_.isPlaying()) throw std::runtime_error("the scene cannot be changed while the game is running; use control_play with \"stop\" first");
 }
@@ -995,8 +1169,10 @@ void transaction(EngineHost& host, Edit edit) {
     Scene&           scene    = host.scene();
     const SceneState before   = scene.state();
     const EntityId   selected = scene.selectedId();
+    const Locks      locks(scene);
     try {
         edit(scene);
+        if (const std::string problem = locks.problem(scene); !problem.empty()) throw std::runtime_error(problem);
     } catch (...) {
         scene.setState(before, selected);
         throw;
@@ -1061,6 +1237,7 @@ entt::entity AgentTools::makeEntity(const json& description, const std::filesyst
     static const json schema = {{"properties", entityProperties()}};
     checkKeys(description, schema);
     json       item  = resolveTarget(description);
+    const Spot spot  = takeSpot(item);
     auto       given = [&](const char* key) { return item.contains(key) && !item[key].is_null(); };
 
     EntityData  parsed;  // to know which defaults to start from
@@ -1076,7 +1253,8 @@ entt::entity AgentTools::makeEntity(const json& description, const std::filesyst
     }
     if (const auto& mesh = parsed.get<MeshRenderer>()) {
         const bool plane = mesh->shape == PrimitiveType::Plane;
-        if (mesh->modelId >= 0) e = scene.addModel(mesh->modelId, host_.freeSpot(0.92f));
+        if (mesh->block) e = scene.addBlock(*mesh->block, host_.freeSpot(2.0f));
+        else if (mesh->modelId >= 0) e = scene.addModel(mesh->modelId, host_.freeSpot(0.92f));
         else e = scene.add(mesh->shape, host_.freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0, plane ? 0.001f : 0.5f, 0));
     } else if (human >= 0) {
         e = scene.addModel(human, host_.freeSpot(0.6f), "Player");
@@ -1109,6 +1287,7 @@ entt::entity AgentTools::makeEntity(const json& description, const std::filesyst
     // Explicit values win over those that suit the clips.
     if (character && !item.contains("animation") && animation::setUpPlayer(scene, e)) change(scene, e, {{"player", item["player"]}}, dir);
     if (given("navigator") && !given("player") && !item.contains("animation") && animation::setUpNavigator(scene, e)) change(scene, e, {{"navigator", item["navigator"]}}, dir);
+    settle(e, spot);
     checkName(scene, e);
     return e;
 }
@@ -1152,9 +1331,11 @@ json AgentTools::updateEntities(const json& args, std::string& summary) {
                 checkKeys(items[i], schema);
                 json item = resolveTarget(items[i]);
                 if (!item.contains("entity")) throw std::runtime_error("\"entity\" is missing");
-                const entt::entity e = findEntity(item["entity"]);
+                const entt::entity e    = findEntity(item["entity"]);
+                const Spot         spot = takeSpot(item);
                 place(e, item, false);
                 apply(scene, e, item, dir);
+                settle(e, spot);
                 if (item.contains("name")) checkName(scene, e);
                 if (std::find(changed.begin(), changed.end(), e) == changed.end()) changed.push_back(e);
             } catch (const std::exception& e) {
@@ -1167,6 +1348,164 @@ json AgentTools::updateEntities(const json& args, std::string& summary) {
     for (const entt::entity e : changed) updated.push_back(entityJson(host_.scene(), e, dir));
     summary = "changed " + (changed.size() == 1 ? host_.scene().name(changed[0]) : plural(changed.size(), "object"));
     return {{"updated", updated}};
+}
+
+json AgentTools::duplicateEntities(const json& args, std::string& summary) {
+    requireEditable();
+    const entt::entity        e = findEntity(args.at("entity"));
+    std::vector<entt::entity> made;
+    transaction(host_, [&](Scene& scene) {
+        const entt::entity selected = scene.selected;
+        if (args.contains("positions")) {
+            if (args.contains("count") || args.contains("distance")) throw std::runtime_error("give either \"positions\" or \"count\"");
+            const json& list = args["positions"];
+            if (!list.is_array() || list.empty() || list.size() > placement::kMostCopies) throw std::runtime_error("\"positions\" must be a list of 1 to " + std::to_string(placement::kMostCopies) + " places");
+            for (const json& at : list) {
+                glm::vec3 to(0.0f);
+                SceneJson::read({{"positions", at}}, "positions", to);
+                const entt::entity copy = scene.duplicate(e);
+                placement::move(scene, copy, to - scene.world(copy).position);
+                made.push_back(copy);
+            }
+        } else if (args.contains("count")) {
+            const auto n = args["count"].get<std::vector<int64_t>>();
+            const auto most = static_cast<int64_t>(placement::kMostCopies);
+            if (n.size() != 3 || std::ranges::any_of(n, [&](int64_t v) { return v < 1 || v > most; }) || n[0] * n[1] > most || n[0] * n[1] * n[2] > most) throw std::runtime_error("\"count\" must be 3 numbers from 1, for at most " + std::to_string(most) + " in all");
+            glm::vec3 distance(0.0f);
+            SceneJson::read(args, "distance", distance);
+            made = placement::repeat(scene, e, {n[0], n[1], n[2]}, distance);
+        } else {
+            glm::vec3 distance(0.0f);
+            SceneJson::read(args, "distance", distance);
+            made.push_back(scene.duplicate(e));
+            if (args.contains("distance")) placement::move(scene, made[0], scene.world(e).position + distance - scene.world(made[0]).position);
+        }
+        if (args.value("rest", false)) for (const entt::entity copy : made) settle(copy, {.drop = true});
+        scene.selected = selected;
+    });
+    json list = json::array();
+    for (const entt::entity copy : made) list.push_back({{"id", host_.scene().id(copy)}, {"name", host_.scene().name(copy)}, {"position", SceneJson::toJson(host_.scene().world(copy).position)}});
+    summary = "duplicated " + host_.scene().name(e) + (made.size() == 1 ? "" : " " + std::to_string(made.size()) + " times");
+    return {{"created", std::move(list)}};
+}
+
+json AgentTools::prefab(const json& args, std::string& summary) {
+    requireEditable();
+    const std::string action = args.at("action").get<std::string>();
+    std::string       file   = args.value("file", ""), problem;
+    // Before the file is written, which nothing could take back.
+    const auto requireUnlocked = [&](entt::entity e, const std::string& path) {
+        const Scene& scene = host_.scene();
+        auto         all   = scene.registry().view<const PrefabPart>();
+        const auto   refuse = [&](entt::entity x) { if (scene.locked(x)) throw std::runtime_error("\"" + scene.name(x) + "\" is locked by the user, and would change, too"); };
+        for (const entt::entity x : scene.subtree(e)) refuse(x);
+        for (const entt::entity x : all) if (all.get<const PrefabPart>(x).file == path) refuse(x);
+    };
+    if (action == "place") {
+        if (file.empty()) throw std::runtime_error("\"file\" is missing");
+        const AssetInfo* asset = host_.assets().find(file);
+        const std::string path = asset ? asset->path : files::normalized(files::toUtf8(files::toPath(host_.assets().folder()) / files::toPath(file)));
+        if (!prefabs::isPrefabFile(path)) throw std::runtime_error("a prefab is a .prefab file");
+        if (!prefabs::load(path, problem)) throw std::runtime_error(problem);
+        std::vector<EntityId> made;
+        transaction(host_, [&](Scene& scene) {
+            const auto add = [&](const std::optional<glm::vec3>& at) {
+                const entt::entity e = prefabs::place(scene, path, at.value_or(glm::vec3(0.0f)), problem);
+                if (e == entt::null) throw std::runtime_error(problem);
+                if (!at) {
+                    scene.transform(e).position = host_.freeSpot(1.0f);
+                    if (const auto box = placement::box(scene, e)) placement::move(scene, e, {0.0f, -box->low.y, 0.0f});
+                }
+                if (args.value("rest", false)) settle(e, {.drop = true});
+                made.push_back(scene.id(e));
+            };
+            if (args.contains("position")) {
+                if (args.contains("positions")) throw std::runtime_error("give either \"position\" or \"positions\"");
+                glm::vec3 at(0.0f);
+                SceneJson::read(args, "position", at);
+                return add(at);
+            }
+            if (!args.contains("positions")) return add(std::nullopt);
+            const json& list = args["positions"];
+            if (!list.is_array() || list.empty() || list.size() > placement::kMostCopies) throw std::runtime_error("\"positions\" must be a list of 1 to " + std::to_string(placement::kMostCopies) + " places");
+            for (const json& p : list) {
+                glm::vec3 at(0.0f);
+                SceneJson::read({{"positions", p}}, "positions", at);
+                add(at);
+            }
+        });
+        const Scene& scene = host_.scene();
+        json         list  = json::array();
+        for (const EntityId id : made) {
+            const entt::entity e = scene.findById(id);
+            list.push_back({{"id", id}, {"name", scene.name(e)}, {"position", SceneJson::toJson(scene.world(e).position)}});
+        }
+        summary = "placed " + files::fileName(path) + (made.size() == 1 ? "" : " " + std::to_string(made.size()) + " times");
+        return {{"created", std::move(list)}};
+    }
+    if (!args.contains("entity")) throw std::runtime_error("\"entity\" is missing");
+    const entt::entity e  = findEntity(args["entity"]);
+    const std::string  of = host_.scene().name(e);
+    if (action == "make") {
+        if (file.empty()) {
+            file = of.empty() ? "prefab" : of;
+            for (char& c : file) if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 32) c = '_';
+            file = "prefabs/" + file + prefabs::kExtension;
+        }
+        const std::filesystem::path folder = files::toPath(files::normalized(host_.assets().folder()));
+        const std::string           path   = files::normalized(files::toUtf8(folder / files::toPath(file)));
+        const auto                  inside = files::toPath(path).lexically_relative(folder);
+        if (!prefabs::isPrefabFile(path) || inside.empty() || *inside.begin() == "..") throw std::runtime_error("a prefab is a .prefab file in the asset folder");
+        requireUnlocked(e, path);
+        transaction(host_, [&](Scene& scene) { if (!prefabs::save(scene, e, path, problem)) throw std::runtime_error(problem); });
+        summary = "made a prefab of " + of;
+        return {{"file", path}, {"entity", host_.scene().id(findEntity(args["entity"]))}};
+    }
+    const entt::entity top = prefabs::root(host_.scene(), e);
+    if (top == entt::null) throw std::runtime_error("\"" + of + "\" is not part of a copy of a prefab");
+    const EntityId    id   = host_.scene().id(top);
+    const std::string path = host_.scene().find<PrefabPart>(top)->file;
+    if (action == "apply") {
+        requireUnlocked(top, path);
+        transaction(host_, [&](Scene& scene) { if (!prefabs::save(scene, top, path, problem)) throw std::runtime_error(problem); });
+        int copies = 0;
+        for (const auto [x, link] : host_.scene().registry().view<const PrefabPart>().each()) copies += link.file == path;
+        summary = "changed the prefab " + files::fileName(path);
+        return {{"file", path}, {"copiesInScene", copies}};
+    }
+    if (action == "revert") {
+        transaction(host_, [&](Scene& scene) { prefabs::revert(scene, top); });
+        summary = "reverted " + of;
+        return {{"entity", id}};
+    }
+    if (action == "unlink") {
+        transaction(host_, [&](Scene& scene) { prefabs::unlink(scene, top); });
+        summary = "unlinked " + of;
+        return {{"entity", id}};
+    }
+    if (action != "changes") throw std::runtime_error("\"action\" must be make, place, apply, revert, unlink or changes");
+    const Scene& scene = host_.scene();
+    json         list  = json::array();
+    for (const entt::entity x : scene.subtree(top)) {
+        const bool part = prefabs::root(scene, x) == top;
+        const auto own  = part ? prefabs::changes(scene, x) : std::vector<std::string>{};
+        if (!part) list.push_back({{"id", scene.id(x)}, {"name", scene.name(x)}, {"added", true}});
+        else if (!own.empty()) list.push_back({{"id", scene.id(x)}, {"name", scene.name(x)}, {"changed", own}});
+    }
+    summary = "looked at what is different about " + of;
+    return {{"file", path}, {"changes", std::move(list)}};
+}
+
+json AgentTools::checkScene(const json&, std::string& summary) const {
+    json list = json::array();
+    for (const check::Finding& f : check::scene(host_.scene(), scripting::describe)) {
+        json j = {{"level", check::levelName(f.level)}, {"kind", f.kind}, {"text", f.text}};
+        if (f.entity) j["entity"] = f.entity;
+        if (f.other) j["other"] = f.other;
+        list.push_back(std::move(j));
+    }
+    summary = "checked the scene: " + (list.empty() ? std::string("nothing found") : plural(list.size(), "finding"));
+    return {{"findings", std::move(list)}};
 }
 
 json AgentTools::deleteEntities(const json& args, std::string& summary) {
@@ -1201,13 +1540,19 @@ json AgentTools::setCamera(const json& args, std::string& summary) {
         if (!look) throw std::runtime_error("the view belongs to the camera \"" + host_.scene().name(viewed) + "\"; change that entity, or call view_camera without a camera first");
         for (const char* key : {"focus", "target", "position", "distance"}) if (args.contains(key)) throw std::runtime_error("only yaw and pitch can be set while the player's camera is in use");
     }
-    Camera cam = host_.camera();
+    const Camera cam = viewFrom(args, host_.camera());
+    host_.camera()   = cam;
+    summary          = "moved the camera";
+    return cameraJson(cam);
+}
+
+Camera AgentTools::viewFrom(const json& args, Camera cam) const {
     if (args.contains("focus")) {
-        const glm::vec4 sphere = host_.scene().bounds(findEntity(args["focus"]));
+        const glm::vec4 sphere = placement::sphere(host_.scene(), findEntity(args["focus"]));
         cam.focus(glm::vec3(sphere), sphere.w);
     }
     SceneJson::read(args, "target", cam.target);
-    SceneJson::read(args, "distance", cam.distance, 0.2f, 200.0f);
+    SceneJson::read(args, "distance", cam.distance, 0.2f, 10000.0f);
     float yaw = glm::degrees(cam.yaw), pitch = glm::degrees(cam.pitch);
     SceneJson::read(args, "yaw", yaw, -36000.0f, 36000.0f);
     SceneJson::read(args, "pitch", pitch, -89.0f, 89.0f);
@@ -1222,9 +1567,7 @@ json AgentTools::setCamera(const json& args, std::string& summary) {
         if (aimed) cam.lookFrom(position, cam.target);
         else cam.moveTo(position);
     }
-    host_.camera() = cam;
-    summary        = "moved the camera";
-    return cameraJson(cam);
+    return cam;
 }
 
 json AgentTools::stepSimulation(const json& args, std::string& summary) {
@@ -1446,6 +1789,19 @@ json AgentTools::findPath(const json& args, std::string& summary) const {
 }
 
 json AgentTools::raycast(const json& args, std::string& summary) const {
+    if (args.contains("rays")) {
+        for (const char* key : {"from", "to", "direction"}) if (args.contains(key)) throw std::runtime_error(std::string("with \"rays\", \"") + key + "\" belongs to each ray");
+        json hits = json::array();
+        for (const json& ray : batch(args, "rays")) {
+            json one = args;
+            one.erase("rays");
+            one.update(ray);
+            hits.push_back(raycast(one, summary));
+        }
+        summary = "cast " + plural(hits.size(), "ray");
+        return {{"hits", std::move(hits)}};
+    }
+    if (!args.contains("from")) throw std::runtime_error("\"from\" is needed");
     glm::vec3 from(0.0f), direction(0.0f);
     SceneJson::read(args, "from", from);
     SceneJson::read(args, "direction", direction);
@@ -1728,11 +2084,16 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
     return result;
 }
 
+std::filesystem::path AgentTools::scenePath(const std::string& path) const {
+    const Project* project = host_.project();
+    return std::filesystem::absolute(MeshLibrary::toPath(project && MeshLibrary::toPath(path).is_relative() ? project->path(path) : path)).lexically_normal();
+}
+
 json AgentTools::saveScene(const json& args, std::string& summary) {
     requireEditable();
     std::string path = host_.sceneFile();
     if (args.contains("path")) {
-        std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(args["path"].get<std::string>())).lexically_normal();
+        std::filesystem::path file = scenePath(args["path"].get<std::string>());
         if (file.extension().empty()) file += ".scene";
         if (file.extension() != ".scene") throw std::runtime_error("the file name must end in .scene");
         std::error_code ec;
@@ -1754,12 +2115,12 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
     const std::string    type   = args.value("type", "");
     const int            limit  = std::clamp(args.value("limit", 200), 1, 1000);
     const std::string    search = lowerCase(args.value("search", ""));
-    if (!type.empty() && type != "model" && type != "texture" && type != "sound" && type != "script") throw std::runtime_error("\"type\" must be model, texture, sound or script");
+    if (!type.empty() && type != "model" && type != "texture" && type != "sound" && type != "script" && type != "prefab") throw std::runtime_error("\"type\" must be model, texture, sound, script or prefab");
 
     json list  = json::array();
     int  total = 0;
     for (const AssetInfo& a : db.assets()) {
-        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : a.type == AssetType::Script ? "script" : "texture";
+        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : a.type == AssetType::Script ? "script" : a.type == AssetType::Prefab ? "prefab" : "texture";
         if (!type.empty() && type != kind) continue;
         if (!search.empty() && lowerCase(a.name).find(search) == std::string::npos) continue;
         if (++total > limit) continue;
@@ -1776,6 +2137,7 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
             if (!info.error.empty()) j["error"] = info.error;
             else j["class"] = info.className;
             if (!info.description.empty()) j["description"] = info.description;
+        } else if (a.type == AssetType::Prefab) {
         } else if (a.type == AssetType::Texture) j["pixels"] = {a.preview.width, a.preview.height};
         else {
             j["size"]      = SceneJson::toJson(a.preview.size);
@@ -1816,7 +2178,7 @@ json AgentTools::readScript(const std::string& path) const {
         j["properties"].push_back(std::move(item));
     }
     if (!info.error.empty()) j["error"] = info.error;
-    if (!scripting::trusted(path)) j["note"] = "it does not run until the user has allowed the scripts of its folder, which the editor asks when they press Play";
+    if (!scripting::trusted(path)) j["note"] = "it does not run until the user has allowed the scripts of its folder, which the editor asks when they press Play, or \"Allow scripts\" in the agent bar";
     j["source"] = std::string(data.begin(), data.end());
     return j;
 }
@@ -1829,7 +2191,7 @@ json AgentTools::writeScript(const json& args, std::string& summary) {
     const std::string path     = scriptPath(args.at("file").get<std::string>());
     const auto        relative = files::toPath(path).lexically_relative(files::toPath(host_.assets().folder()));
     if (relative.empty() || *relative.begin() == "..") throw std::runtime_error("scripts can only be written in the asset folder, " + host_.assets().folder());
-    if (!scripting::trusted(path)) throw std::runtime_error("the user has not allowed the scripts of this folder to run; the editor asks them when they press Play in a scene that has some");
+    if (!scripting::trusted(path)) throw std::runtime_error("the user has not allowed the scripts of this folder to run; ask them to press \"Allow scripts\" in the agent bar");
     const std::string source = args.at("source").get<std::string>();
     if (source.size() > 1000000) throw std::runtime_error("the text is too long");
     std::error_code ec;
@@ -1969,7 +2331,7 @@ json AgentTools::playerSettings(const json& args, std::string& summary) {
     return j;
 }
 
-void AgentTools::buildGame(const json& args, const Respond& respond) {
+void AgentTools::buildGame(const json& args, const Respond& respond, const Progress& progress) {
     if (!host_.project()) throw std::runtime_error("no project is open; use open_project or create_project");
     std::string output;
     if (args.contains("folder")) {
@@ -1978,21 +2340,93 @@ void AgentTools::buildGame(const json& args, const Respond& respond) {
     }
     std::string message;
     if (!host_.buildGame(output, args.value("server", false), message)) throw std::runtime_error(message);
-    waiting_.push_back({host_.gameBuild().number, std::chrono::steady_clock::now() + std::chrono::seconds(40), respond});
+    waiting_.push_back({false, host_.gameBuild().number, std::chrono::steady_clock::now() + std::chrono::seconds(std::clamp(args.value("wait", 40), 1, 600)), respond, progress});
     update();
+}
+
+void AgentTools::gameTests(const json& args, const Respond& respond, const Progress& progress) {
+    if (!host_.project()) throw std::runtime_error("no project is open; use open_project or create_project");
+    const Project&    project = *host_.project();
+    const std::string action  = args.at("action").get<std::string>();
+    if (action == "list") {
+        json list = json::array();
+        for (const std::string& file : gametest::find(project)) {
+            std::ifstream     in(files::toPath(project.path(file)), std::ios::binary);
+            const std::string text(std::istreambuf_iterator<char>(in), {});
+            const json        test    = SceneJson::harmless(text) ? json::parse(text) : json();
+            const std::string problem = gametest::problem(test);
+            json              j       = {{"file", file}, {"about", problem.empty() ? test.value("about", "") : ""}};
+            if (!problem.empty()) j["problem"] = problem;
+            list.push_back(std::move(j));
+        }
+        return respond(textResult({{"tests", std::move(list)}}), "looked at the tests");
+    }
+    if (action == "run") {
+        std::vector<std::string> wanted;
+        if (args.contains("files")) for (const json& f : args["files"]) wanted.push_back(f.get<std::string>());
+        std::string message;
+        if (!host_.runTests(wanted, message)) throw std::runtime_error(message);
+        waiting_.push_back({true, host_.testRun().number, std::chrono::steady_clock::now() + std::chrono::seconds(std::clamp(args.value("wait", 40), 1, 600)), respond, progress});
+        return update();
+    }
+    if (action != "read" && action != "write") throw std::runtime_error("\"action\" must be list, read, write or run");
+    if (!args.contains("file")) throw std::runtime_error("\"file\" is missing");
+    const std::string path = project.path(args["file"].get<std::string>());
+    if (files::extension(path) != gametest::kExtension || !project.relative(path).starts_with(std::string(gametest::kFolder) + "/")) throw std::runtime_error("tests are .test files in the folder tests/ of the project");
+    if (action == "read") {
+        std::ifstream in(files::toPath(path), std::ios::binary);
+        if (!in) throw std::runtime_error("there is no file " + project.relative(path));
+        const std::string text(std::istreambuf_iterator<char>(in), {});
+        return respond(textResult(SceneJson::harmless(text) ? json::parse(text) : json(text)), "read " + files::fileName(path));
+    }
+    if (!args.contains("test")) throw std::runtime_error("\"test\" is missing");
+    if (const std::string problem = gametest::problem(args["test"]); !problem.empty()) throw std::runtime_error(problem);
+    std::error_code ec;
+    std::filesystem::create_directories(files::toPath(path).parent_path(), ec);
+    std::ofstream out(files::toPath(path), std::ios::binary);
+    out << args["test"].dump(2) << '\n';
+    if (!out.flush()) throw std::runtime_error("the file could not be written");
+    json result = {{"file", project.relative(path)}};
+    if (!std::filesystem::exists(files::toPath(project.path(args["test"]["scene"].get<std::string>())), ec)) result["warning"] = "there is no such scene yet";
+    respond(textResult(result), "wrote the test " + files::fileName(path));
 }
 
 void AgentTools::update() {
     if (bodies_.world && (host_.isPlaying() || std::chrono::steady_clock::now() - bodies_.used > std::chrono::seconds(10))) bodies_ = {};
     if (waiting_.empty()) return;
-    const GameBuild      b = host_.gameBuild();
+    const GameBuild      b    = host_.gameBuild();
+    const TestRun        t    = host_.testRun();
+    const auto           time = std::chrono::steady_clock::now();
     std::vector<Waiting> now;
     std::erase_if(waiting_, [&](Waiting& w) {
-        if (b.running && b.number == w.build && std::chrono::steady_clock::now() < w.until) return false;
+        if ((w.tests ? t.running && t.number == w.number : b.running && b.number == w.number) && time < w.until) {
+            if (w.progress && time - w.told > std::chrono::milliseconds(500)) {
+                w.told = time;
+                if (w.tests) w.progress(static_cast<float>(t.results.size()) / static_cast<float>(std::max(t.total, 1)), std::to_string(t.results.size()) + " of " + std::to_string(t.total) + " tests are done");
+                else w.progress(b.progress, b.doing);
+            }
+            return false;
+        }
         now.push_back(std::move(w));
         return true;
     });
     for (const Waiting& w : now) {
+        if (w.tests) {
+            json      list   = json::array();
+            const int failed = static_cast<int>(std::ranges::count_if(t.results, [](const gametest::Result& r) { return !r.problem.empty(); }));
+            for (const gametest::Result& r : t.results) {
+                json j = gametest::toJson(r);
+                if (r.problem.empty()) j.erase("problem"), j.erase("step");
+                if (r.log.empty()) j.erase("log");
+                list.push_back(std::move(j));
+            }
+            json result = {{"state", t.running ? "running" : "finished"}, {"passed", static_cast<int>(t.results.size()) - failed}, {"failed", failed}, {"total", t.total}, {"tests", std::move(list)}};
+            if (!t.error.empty()) result["error"] = t.error;
+            if (host_.hasUnsavedChanges()) result["unsaved"] = "the open scene has changes that are not saved, and so were not tested";
+            const std::string of = std::to_string(t.total) + (t.total == 1 ? " test" : " tests");
+            w.respond(textResult(result), t.running ? "is testing the game" : !t.error.empty() ? "failed: " + t.error : failed ? "ran " + of + ", " + std::to_string(failed) + " failed" : "ran " + of + ", all passed");
+            continue;
+        }
         json result = buildJson(b);
         if (host_.hasUnsavedChanges()) result["unsaved"] = "the open scene has changes that are not saved, and so not in the game";
         w.respond(textResult(result, !b.running && !b.error.empty()), b.running ? "is making a game" : b.error.empty() ? "made a finished game" : "failed: " + b.error);
@@ -2006,14 +2440,50 @@ void AgentTools::previewAsset(const json& args, const Respond& respond) {
     if (a->state == AssetInfo::State::Failed) throw std::runtime_error("the asset cannot be used: " + a->error);
     if (a->state == AssetInfo::State::Pending) throw std::runtime_error("the preview is not ready yet; try again in a moment");
     if (a->type == AssetType::Script) throw std::runtime_error("scripts have no picture; use read_script");
+    if (a->type == AssetType::Prefab) throw std::runtime_error("prefabs have no picture; place a copy and take a screenshot with focus");
     if (a->preview.onlyClips()) throw std::runtime_error("the file has no mesh to look at, only animations for `clipFiles`");
     const std::vector<uint8_t> png = encodePng(host_.assets().thumbnail(*a));
     respond({{"content", json::array({{{"type", "image"}, {"data", base64(png)}, {"mimeType", "image/png"}}})}}, "looked at " + a->name);
 }
 
+PictureRequest AgentTools::pictureRequest(const json& args) const {
+    PictureRequest p;
+    p.fullWindow      = args.value("full_window", false);
+    p.collisionShapes = args.value("collision_shapes", false);
+    for (const std::string& what : args.value("explain", std::vector<std::string>{})) {
+        if (what == "names") p.names = true;
+        else if (what == "boxes") p.boxes = true;
+        else if (what == "collision") p.collisionShapes = true;
+        else if (what == "walkable") p.walkable = true;
+        else if (what == "lights") p.lights = true;
+        else throw std::runtime_error("\"explain\" can have names, boxes, collision, walkable and lights");
+    }
+    bool own = false;
+    for (const char* key : {"focus", "target", "position", "yaw", "pitch", "distance"}) own |= args.contains(key);
+    if (args.contains("camera")) {
+        if (own) throw std::runtime_error("give either a camera or a view of your own");
+        p.through = findEntity(args["camera"]);
+        if (!host_.scene().has<GameCamera>(p.through)) throw std::runtime_error("\"" + host_.scene().name(p.through) + "\" has no camera component");
+    } else if (own) {
+        // The direction in which the user looks, but not what a camera of the scene has changed about it.
+        Camera cam;
+        cam.target = host_.camera().target, cam.yaw = host_.camera().yaw, cam.pitch = host_.camera().pitch, cam.distance = host_.camera().distance;
+        p.from     = viewFrom(args, cam);
+        p.from->farPlane = std::max(p.from->farPlane, p.from->distance * 2.0f);
+    }
+    if (p.fullWindow && p.apart()) throw std::runtime_error("\"full_window\" only shows what the user sees");
+    return p;
+}
+
 void AgentTools::screenshot(const json& args, const Respond& respond) {
-    const int maxWidth = std::clamp(args.value("max_width", 1024), 64, 1920);
-    host_.capture(args.value("full_window", false), args.value("collision_shapes", false), [respond, maxWidth](const CapturedImage& image, const std::string& error) {
+    const int      maxWidth = std::clamp(args.value("max_width", 1024), 64, 1920);
+    PictureRequest picture;
+    try {
+        picture = pictureRequest(args);
+    } catch (const std::exception& e) {
+        return respond(textResult(std::string("Error: ") + e.what(), true), std::string("failed: ") + e.what());
+    }
+    host_.capture(picture, [respond, maxWidth](const CapturedImage& image, const std::string& error) {
         if (!error.empty()) return respond(textResult("Error: " + error, true), "failed: " + error);
         const CapturedImage  small = shrink(image, maxWidth);
         std::vector<uint8_t> jpeg;

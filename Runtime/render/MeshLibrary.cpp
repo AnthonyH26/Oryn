@@ -117,6 +117,16 @@ int add(const std::string& path, ImportedModel model) {
 
 }  // namespace
 
+int load(const BuildingBlock& block) {
+    const std::string key = block.key();
+    if (const auto it = known().find(key); it != known().end() && get(it->second).loaded) return it->second;
+    ImportedModel model;
+    model.data        = buildMesh(block);
+    model.halfExtents = glm::vec3(0.0f);
+    for (const Vertex& v : model.data.vertices) model.halfExtents = glm::max(model.halfExtents, glm::abs(v.position));
+    return known()[key] = add(key, std::move(model));
+}
+
 void preload(const std::vector<std::string>& requested) {
     std::vector<std::string> paths;
     for (const std::string& r : requested) {

@@ -158,6 +158,7 @@ public:
     std::vector<Entity> entities() const;
     Entity              spawn(EntityData data);  // the id is chosen; the parent has to exist
     Entity              spawn(PrimitiveType shape, const glm::vec3& position);  // with a material and a dynamic body
+    Entity              place(const std::string& prefab, const glm::vec3& position);  // a copy of a .prefab file; one that does not exist if it cannot be read
     Entity              clone(const Entity& original);  // with everything beneath it, at the same place
 
     // Time, in seconds since the start of the game. Nothing passes while it is paused.
