@@ -573,7 +573,9 @@ json makeDefinitions() {
               {"positions", {{"type", "array"}, {"items", vector3("Position in the world")}, {"maxItems", placement::kMostCopies}, {"description", "Instead of count: one copy at each"}}},
               {"rest", flag("Lets each copy down onto what is below it, such as uneven ground")}}, {"entity"}),
         tool("split_into_areas", "Split into areas", "For large worlds: puts what stands around by itself into new entities with an `area`, by squares, so that games only load what is near. Players, cameras, suns, terrains, menus, shared and locked entities, very large ones and those that others refer to stay as they are.",
-             {{"size", number("Side of a square in metres, default 100", 5, 10000)}, {"distance", number("Of each area, default 150", 1, 100000)}}, none),
+             {{"size", number("Side of a square in metres, default 100", 5, 10000)}, {"distance", number("Of each area, default 150", 1, 100000)},
+              {"large", number("Things that are at least so long in metres, such as houses, get areas of their own that are seen from farther away. Default 5; 0 = all alike", 0, 10000)},
+              {"far_distance", number("Of the areas with large things, default 600", 1, 100000)}}, none),
         tool("prefab", "Prefabs", "An entity with everything beneath it as a file, which can be placed many times: a house, a lamp, an enemy with its scripts. All copies follow when the file changes, except in what was changed about a copy itself; its name and place are always its own. "
              "make: saves an entity as a new prefab and turns it into the first copy. place: adds copies. apply: saves a copy, with what you changed and added, as its prefab, so that all copies in all scenes follow. revert: makes a copy like the file again. unlink: makes a copy ordinary entities. changes: what differs from the file in each part of a copy. "
              "To change a prefab, change one copy and apply it. Undo brings back the scene, but not the file. Scripts place them with game.place().",
@@ -820,7 +822,8 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
                 {"picture", {{"quality", p.quality}, {"width", p.width}, {"height", p.height}, {"antiAliasing", p.samples}}},
                 {"objects", r.objects}, {"objectsDrawn", r.drawn}, {"trianglesDrawn", r.triangles}, {"drawCalls", r.drawCalls},
                 {"particles", r.particles}, {"lightsInView", r.lights}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
-                {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations}}}};
+                {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations},
+                               {"textures", mb(r.textureMemory)}, {"texturesInFullSize", mb(r.textureMemoryWhole)}}}};
     }
     if (name == "list_assets") return listAssets(args, summary);
     if (name == "get_script_api") {
@@ -1449,7 +1452,8 @@ json AgentTools::duplicateEntities(const json& args, std::string& summary) {
 json AgentTools::splitIntoAreas(const json& args, std::string& summary) {
     requireEditable();
     areas::Split s;
-    transaction(host_, [&](Scene& scene) { s = areas::split(scene, std::clamp(args.value("size", 100.0f), 5.0f, 10000.0f), std::clamp(args.value("distance", 150.0f), 1.0f, 100000.0f)); });
+    transaction(host_, [&](Scene& scene) { s = areas::split(scene, std::clamp(args.value("size", 100.0f), 5.0f, 10000.0f), std::clamp(args.value("distance", 150.0f), 1.0f, 100000.0f),
+                                                                std::clamp(args.value("large", 5.0f), 0.0f, 10000.0f), std::clamp(args.value("far_distance", 600.0f), 1.0f, 100000.0f)); });
     summary = "split the scene into " + std::to_string(s.areas) + " areas";
     return {{"areas", s.areas}, {"entities", s.objects}};
 }

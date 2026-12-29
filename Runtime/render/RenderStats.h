@@ -20,6 +20,7 @@ struct RenderStats {
     uint64_t triangles = 0;
     uint64_t gpuMemoryUsed = 0, gpuMemoryReserved = 0;
     uint32_t gpuAllocations = 0;
+    uint64_t textureMemory = 0, textureMemoryWhole = 0;  // on the GPU, and if all of them were there in full size
 };
 
 struct CapturedImage {

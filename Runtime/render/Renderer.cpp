@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 #include <vector>
 
 // Compiled by CMake from shaders/, and part of the program, so that games need no files for them.
@@ -1029,7 +1030,6 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const entt::entity sun      = scene.sun();
     const Light*       sunLight = sun != entt::null ? scene.find<Light>(sun) : nullptr;
     if (sunLight && sunLight->intensity <= 0.0f) sunLight = nullptr;
-    world_.update(scene);
     const glm::vec3 toSun      = sunLight ? -world_[sun].forward() : glm::vec3(0.0f, 1.0f, 0.0f);
     const bool      sunShadows = sunLight && sunLight->shadows;
 
@@ -1921,7 +1921,11 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     auto timestamp = [&](uint32_t i) { if (frame.timestamps) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frame.timestamps, i); };
 
     // A picture for an agent or a file should be complete.
-    gpuScene_.update(cmd, frame.garbage, !captures_.empty());
+    world_.update(scene);
+    const float pixels = 0.5f * static_cast<float>(ext.height) * std::abs(camera.projection(float(ext.width) / float(ext.height))[1][1]);
+    textureSizes_.look(scene, world_, {camera.position(), pixels, std::max(camera.nearPlane, 0.01f)}, !captures_.empty() || gpuScene_.newTextures());
+    gpuScene_.update(cmd, frame.garbage, textureSizes_, !captures_.empty());
+    std::tie(frame.stats.textureMemory, frame.stats.textureMemoryWhole) = gpuScene_.textureMemory();
     gpuTerrains_.update(cmd, frame.garbage, scene);
     if (sky_.update(cmd, frame.garbage, env.skyId)) ++pictures_;
     Prepared p         = prepare(frame, scene, camera);

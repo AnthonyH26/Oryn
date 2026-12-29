@@ -1,18 +1,26 @@
 #include "render/GpuScene.h"
 
+#include "assets/Files.h"
 #include "assets/Lods.h"
 #include "render/GpuTerrains.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <fstream>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
 constexpr VkDeviceSize kTextureBudget = 64u << 20;  // per frame
+constexpr VkDeviceSize kResizeBudget  = 24u << 20;  // the same for textures that come in another size
+constexpr auto         kPatience      = std::chrono::seconds(5);  // until a texture that is too large becomes smaller
 
 template <typename F>
 void withStaging(VulkanContext& ctx, GpuGarbage& garbage, VkDeviceSize size, F&& fill) {
@@ -22,6 +30,61 @@ void withStaging(VulkanContext& ctx, GpuGarbage& garbage, VkDeviceSize size, F&&
 }
 
 }  // namespace
+
+// Reads textures in other sizes from their files right into memory that the GPU can copy from.
+struct GpuScene::SizeReader {
+    struct Job {
+        int          id, version, skip;
+        std::string  file;
+        uint64_t     end;
+        VkDeviceSize bytes;
+        GpuBuffer    staging;  // empty if that failed
+    };
+    VulkanContext&          ctx;
+    std::mutex              mutex;
+    std::condition_variable wake;
+    std::deque<Job>         todo, done;
+    bool                    stop = false;
+    std::thread             thread;
+
+    explicit SizeReader(VulkanContext& c) : ctx(c), thread([this] { work(); }) {}
+    ~SizeReader() {
+        {
+            const std::lock_guard lock(mutex);
+            stop = true;
+        }
+        wake.notify_all();
+        thread.join();
+        for (Job& j : done) ctx.destroy(j.staging);
+    }
+
+    static void read(VulkanContext& ctx, Job& j) {
+        std::ifstream file(files::toPath(j.file), std::ios::binary | std::ios::ate);
+        if (!file || static_cast<uint64_t>(file.tellg()) < j.end || j.end < j.bytes) return;
+        file.seekg(static_cast<std::streamoff>(j.end - j.bytes));
+        GpuBuffer staging = ctx.createBuffer(j.bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging);
+        file.read(reinterpret_cast<char*>(staging.mapped), static_cast<std::streamsize>(j.bytes));
+        if (static_cast<VkDeviceSize>(file.gcount()) == j.bytes) j.staging = staging;
+        else ctx.destroy(staging);
+    }
+    void work() {
+        std::unique_lock lock(mutex);
+        while (true) {
+            wake.wait(lock, [&] { return stop || !todo.empty(); });
+            if (stop) return;
+            Job job = std::move(todo.front());
+            todo.pop_front();
+            lock.unlock();
+            try {
+                read(ctx, job);
+            } catch (const std::exception&) {
+                // Such as too little memory. The texture stays as it is.
+            }
+            lock.lock();
+            done.push_back(std::move(job));
+        }
+    }
+};
 
 GpuScene::GpuScene(VulkanContext& ctx) : ctx_(ctx), uploader_(ctx) {
     // Built-in meshes.
@@ -88,6 +151,7 @@ GpuScene::GpuScene(VulkanContext& ctx) : ctx_(ctx), uploader_(ctx) {
 }
 
 GpuScene::~GpuScene() {
+    reader_.reset();
     for (VmaVirtualBlock b : {vertexSpace_, indexSpace_}) {
         if (!b) continue;
         vmaClearVirtualBlock(b);
@@ -105,9 +169,16 @@ GpuScene::~GpuScene() {
     vkDestroyDescriptorSetLayout(ctx_.device, layout_, nullptr);
 }
 
-void GpuScene::update(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything) {
+bool GpuScene::newTextures() const {
+    if (textures_.size() != static_cast<size_t>(TextureLibrary::count())) return true;
+    for (size_t id = 0; id < textures_.size(); ++id) if (textures_[id].version != TextureLibrary::get(static_cast<int>(id)).version) return true;
+    return false;
+}
+
+void GpuScene::update(VkCommandBuffer cmd, GpuGarbage& garbage, const TextureSizes& sizes, bool everything) {
     updateMeshes(cmd, garbage);
-    updateTextures(cmd, garbage, everything);
+    updateTextures(cmd, garbage, sizes, everything);
+    resizeTextures(cmd, garbage, sizes, everything);
 }
 
 void GpuScene::free(GpuGarbage& g) {
@@ -333,7 +404,83 @@ void GpuScene::listDrawables() {
 // Textures
 // ---------------------------------------------------------------------------
 
-void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything) {
+int GpuScene::skipFor(int width, int height, float wanted) const {
+    const int longest = std::max(width, height);
+    int       skip    = 0;
+    while ((longest >> skip) > maxTexture) ++skip;
+    while ((longest >> (skip + 1)) >= TextureSizes::kSmallest && static_cast<float>(longest >> (skip + 1)) >= wanted) ++skip;
+    return skip;
+}
+
+void GpuScene::drop(Texture& t, GpuGarbage& garbage) {
+    if (t.image.image) garbage.images.push_back(t.image);
+    if (t.slot) garbage.textureSlots.push_back(t.slot);
+    textureBytes_ -= t.bytes;
+    textureBytesWhole_ -= t.whole;
+    t = {};
+}
+
+// What is there already, but larger or smaller than it should be.
+void GpuScene::resizeTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const TextureSizes& sizes, bool everything) {
+    const auto now  = std::chrono::steady_clock::now();
+    const auto take = [&](SizeReader::Job& j) {
+        Texture& t = textures_[static_cast<size_t>(j.id)];
+        if (!j.staging.buffer) {
+            if (t.version == j.version) t.file.clear();
+            return;
+        }
+        garbage.buffers.push_back(j.staging);
+        if (t.version != j.version || t.asked != j.skip) return;  // changed meanwhile
+        const TextureLibrary::Texture& source = TextureLibrary::get(j.id);
+        garbage.images.push_back(t.image);
+        if (t.slot) garbage.textureSlots.push_back(t.slot);
+        t.image = uploader_.recordBlocks(cmd, std::max(t.width >> j.skip, 1), std::max(t.height >> j.skip, 1), source.srgb, j.staging.buffer, 0);
+        t.slot  = addTexture(t.image, source.sampler);
+        t.skip  = j.skip;
+        t.asked = -1;
+        t.fits  = now;
+        textureBytes_ += j.bytes - t.bytes;
+        t.bytes = j.bytes;
+    };
+    std::vector<SizeReader::Job> jobs;
+    for (size_t id = 0; id < textures_.size(); ++id) {
+        Texture& t = textures_[id];
+        if (t.file.empty() || !t.image.image) continue;
+        const int skip = skipFor(t.width, t.height, sizes.wanted(static_cast<int>(id)));
+        if (skip <= t.skip) t.fits = now;
+        if (skip == t.skip || (skip > t.skip && now - t.fits < kPatience)) {
+            t.asked = -1;
+            continue;
+        }
+        if (t.asked == skip && !everything) continue;
+        t.asked = skip;
+        jobs.push_back({static_cast<int>(id), t.version, skip, t.file, t.blocksEnd, Image::blockBytes(std::max(t.width >> skip, 1), std::max(t.height >> skip, 1)), {}});
+    }
+    if (everything) {
+        for (SizeReader::Job& j : jobs) {
+            SizeReader::read(ctx_, j);
+            take(j);
+        }
+        return;
+    }
+    if (!jobs.empty() && !reader_) reader_ = std::make_unique<SizeReader>(ctx_);
+    if (!reader_) return;
+    std::vector<SizeReader::Job> done;
+    {
+        const std::lock_guard lock(reader_->mutex);
+        for (SizeReader::Job& j : jobs) reader_->todo.push_back(std::move(j));
+        VkDeviceSize bytes = 0;
+        while (!reader_->done.empty() && (done.empty() || bytes + reader_->done.front().bytes <= kResizeBudget)) {
+            bytes += reader_->done.front().bytes;
+            done.push_back(std::move(reader_->done.front()));
+            reader_->done.pop_front();
+        }
+    }
+    if (!jobs.empty()) reader_->wake.notify_one();
+    for (SizeReader::Job& j : done) take(j);
+}
+
+void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const TextureSizes& sizes, bool everything) {
     textures_.resize(static_cast<size_t>(TextureLibrary::count()));
     std::vector<int> fresh;
     VkDeviceSize     size    = 0;
@@ -348,9 +495,7 @@ void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, bool eve
             size += bytes;
             fresh.push_back(id);
         }
-        if (texture.image.image) garbage.images.push_back(texture.image);
-        if (texture.slot) garbage.textureSlots.push_back(texture.slot);
-        texture         = {};
+        drop(texture, garbage);
         texture.version = source.version;
     }
     if (fresh.empty()) return;
@@ -360,21 +505,32 @@ void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, bool eve
             const TextureLibrary::Texture& source  = TextureLibrary::get(id);
             Texture&                       texture = textures_[static_cast<size_t>(id)];
             const int longest = std::max(source.image.width, source.image.height);
+            texture.width     = source.image.width;
+            texture.height    = source.image.height;
             if (!source.image.blocks.empty()) {  // they have all smaller sizes already
-                int skip = 0;
-                while ((longest >> skip) > maxTexture) ++skip;
+                // Without a file it could not become larger again.
+                const int skip = skipFor(source.image.width, source.image.height, source.image.file.empty() ? TextureSizes::kWhole : sizes.wanted(id));
                 const int    w = std::max(source.image.width >> skip, 1), h = std::max(source.image.height >> skip, 1);
                 const size_t rest = Image::blockBytes(w, h);
                 std::memcpy(staging.mapped + at, source.image.blocks.data() + (source.image.blocks.size() - rest), rest);
                 texture.image = uploader_.recordBlocks(cmd, w, h, source.srgb, staging.buffer, at);
+                texture.skip      = skip;
+                texture.file      = source.image.file;
+                texture.blocksEnd = source.image.blocksEnd;
+                texture.fits      = std::chrono::steady_clock::now();
+                texture.bytes     = rest;
+                texture.whole     = source.image.blocks.size();
             } else {
                 const bool   large = longest > maxTexture && !source.path.starts_with(TextureLibrary::kOwn);
                 const Image  smaller = large ? shrinkImage(source.image, maxTexture) : Image{};
                 const Image& image   = large ? smaller : source.image;
                 std::memcpy(staging.mapped + at, image.rgba.data(), image.rgba.size());
                 texture.image = uploader_.record(cmd, image.width, image.height, source.srgb, staging.buffer, at);
+                texture.bytes = texture.whole = image.rgba.size() * 4 / 3;
             }
             texture.slot  = addTexture(texture.image, source.sampler);
+            textureBytes_ += texture.bytes;
+            textureBytesWhole_ += texture.whole;
             at += aligned(source.image.bytes().size());
             TextureLibrary::releasePixels(id);
         }

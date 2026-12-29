@@ -11,6 +11,8 @@ struct Image {
     // Instead of that, in finished games: compressed for the GPU as BC7, all sizes down to 1 x 1 one after another.
     std::vector<uint8_t> blocks;
     std::string          key;  // of the TextureCache, if it can go there
+    std::string          file;           // that has the blocks as they are, so that some of them can be read again later; "" = none
+    uint64_t             blocksEnd = 0;  // in that file
 
     const std::vector<uint8_t>& bytes() const { return blocks.empty() ? rgba : blocks; }
     static size_t               levels(int width, int height);

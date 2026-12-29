@@ -245,3 +245,28 @@ void testGame() {
     Runtime a(p.scene, p.camera), b(p.scene, p.camera);
     CHECK(starts == 2 && a.events().size() == 1 && a.events()[0].text == "hello");
 }
+
+// Very many bodies that fall onto one pile: how long a step takes, while they fall, collide and come to rest.
+void benchPile() {
+    constexpr int kSide = 20, kHigh = 25;
+    Scene s;
+    for (int i = 0; i < kSide * kSide * kHigh; ++i) {
+        const int          x = i % kSide, z = i / kSide % kSide, y = i / (kSide * kSide);
+        const entt::entity e = s.add(i % 3 ? PrimitiveType::Cube : PrimitiveType::Sphere, {float(x) * 1.1f + 0.07f * float(y % 5), 1.0f + float(y) * 1.2f, float(z) * 1.1f + 0.05f * float(y % 3)});
+        s.registry().get_or_emplace<RigidBody>(e).type = RigidBody::Type::Dynamic;
+    }
+    PhysicsWorld world(s);
+    for (int second = 1; second <= 12; ++second) {
+        double sum = 0.0, worst = 0.0;
+        for (int i = 0; i < 60; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            world.update(s, 1.0f / 60.0f, {});
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            sum += ms;
+            worst = std::max(worst, ms);
+        }
+        float top = 0, low = 1; int under = 0; for (const entt::entity e : s.entities()) { const float y = s.world(e).position.y; top += y; low = std::min(low, y); under += y < 0.42f; }
+        CHECK(second < 12 || (under == 0 && top > 30000.0f));  // nothing was squeezed into something else
+        std::cout << "second " << second << ": " << sum / 60.0 << " ms per step, at worst " << worst << "\n";
+    }
+}

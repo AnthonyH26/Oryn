@@ -16,7 +16,7 @@ bool isOpen();
 Image decode(const uint8_t* data, size_t size, bool srgb);
 Image load(const std::string& path, bool srgb);
 
-void store(const std::string& key, const Image& image);  // with Image::blocks. Nothing happens if that fails
+void store(const std::string& key, Image& image);  // with Image::blocks; sets Image::file. Nothing happens if that fails
 void tidy(uint64_t mostBytes);                           // removes those that were not used for the longest time
 
 }  // namespace texturecache

@@ -61,6 +61,7 @@ namespace {
 
 constexpr float kStep     = 1.0f / 60.0f;
 constexpr int   kMaxSteps = 5;  // per frame; slower than real time beyond this
+constexpr uint32_t kVeryMany = 3000;  // moving bodies; from there on, the last digits may depend on the threads, which saves a fifth of the time
 constexpr auto  kMaxCatchUp = std::chrono::milliseconds(8);  // no further step in this frame after this time
 
 // Jolt's layers: each kind of body in each CollisionLayer, and the floor, which holds everything.
@@ -1429,6 +1430,11 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         }
         w.follow(scene);
         w.jumpQueued = false;
+        const bool exact = w.system->physics.GetNumActiveBodies(JPH::EBodyType::RigidBody) < kVeryMany;
+        if (JPH::PhysicsSettings s = w.system->physics.GetPhysicsSettings(); s.mDeterministicSimulation != exact) {
+            s.mDeterministicSimulation = exact;
+            w.system->physics.SetPhysicsSettings(s);
+        }
         w.system->physics.Update(kStep, 1, w.system->tempAllocator.get(), &w.jobs);
         w.sortContacts(scene);
         w.breakJoints(scene);

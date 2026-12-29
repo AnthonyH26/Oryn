@@ -60,6 +60,7 @@ Image decode(const uint8_t* data, size_t size, bool srgb) {
     if (fs::exists(file, ec)) {
         try {
             Image image = prepared::readImage(files::read(files::toUtf8(file)));
+            image.file  = files::toUtf8(file);
             fs::last_write_time(file, fs::file_time_type::clock::now(), ec);  // for tidy()
             return image;
         } catch (const std::exception&) {
@@ -74,14 +75,19 @@ Image decode(const uint8_t* data, size_t size, bool srgb) {
 Image load(const std::string& path, bool srgb) {
     if (!isOpen()) return loadImage(path);
     const std::vector<uint8_t> bytes = files::read(path);
-    return prepared::is(bytes.data(), bytes.size()) ? prepared::readImage(bytes) : decode(bytes.data(), bytes.size(), srgb);
+    if (!prepared::is(bytes.data(), bytes.size())) return decode(bytes.data(), bytes.size(), srgb);
+    Image image = prepared::readImage(bytes);
+    image.file  = path;
+    return image;
 }
 
-void store(const std::string& key, const Image& image) {
+void store(const std::string& key, Image& image) {
     if (!isOpen() || key.empty() || image.blocks.empty()) return;
     try {
         const std::vector<uint8_t> data = prepared::write(image);
         files::write(files::toUtf8(fileOf(key)), std::string(data.begin(), data.end()));
+        image.file      = files::toUtf8(fileOf(key));
+        image.blocksEnd = data.size();
     } catch (const std::exception&) {
         // Such as a full disk. Then it is compressed again next time.
     }

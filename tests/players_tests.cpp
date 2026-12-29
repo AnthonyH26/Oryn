@@ -437,6 +437,46 @@ void testParty() {
     CHECK(r.problem.find("Multiplayer is off") != std::string::npos);
 }
 
+// Everybody has the areas around themselves, and the server those around all players.
+void testAreasTogether() {
+    {
+        SceneState  state;
+        Camera      camera;
+        std::string message;
+        CHECK(loadScene(path("players.scene"), state, camera, message));
+        Scene s;
+        s.load(std::move(state));
+        const auto place = [&](const char* name, float x, bool shared) {
+            const entt::entity e = s.addEmpty({x, 0, 0}), post = s.add(PrimitiveType::Cube, {x, 0.5f, -6});
+            s.name(e) = name;
+            s.name(post) = std::string(name) + " Post";
+            s.registry().get<RigidBody>(post).type = RigidBody::Type::Static;
+            s.registry().emplace<Area>(e, Area{80.0f});
+            s.setParent(post, e);
+            if (shared) s.registry().emplace<NetworkObject>(post);
+        };
+        place("Here", 0, false), place("There", 400, false), place("Shared", -400, true);
+        CHECK(saveScene(path("areas.scene"), s.state(), camera, message));
+    }
+    const Party p(path("areas.scene"), 2);
+    Game &      a = p.a(), &b = p.b();
+    CHECK(p.play([&] { return b.find("Eye 2").exists() && a.find("Eye 2").exists(); }));
+    p.run(0.3f);
+    for (const Game* g : {&a, &b}) CHECK(g->find("Here Post").exists() && !g->find("There Post").exists() && g->find("Shared Post").exists());
+    // Ben goes there. The server needs to have it as well, as Ben collides with what is in it.
+    a.find("Hero 2").setPosition({400, 1, 0});
+    CHECK(p.play([&] { return a.find("There Post").exists() && b.find("There Post").exists(); }));
+    p.run(0.3f);
+    CHECK(a.find("Here Post").exists() && glm::distance(b.find("Hero 2").position(), glm::vec3(400, 1, 0)) < 1.0f);
+    b.hold(InputSource::W);  // against the post
+    p.run(2.0f);
+    CHECK(b.find("Hero 2").position().z > -5.5f && b.find("Hero 2").position().z < -4.0f && away(a.find("Hero 2"), b.find("Hero 2")) < 0.1f);
+    b.hold(InputSource::W, false);
+    // Ben leaves, and nobody needs it any more.
+    b.runtime->leave();
+    CHECK(p.play([&] { return !a.find("There Post").exists(); }) && a.find("Here Post").exists() && a.find("Shared Post").exists());
+}
+
 }  // namespace
 
 void testMultiplayerTools(const std::string& scene);  // agent_tests.cpp
@@ -447,7 +487,7 @@ void testPlayers(const char* suite) {
     const std::string s = suite;
     if (s == "players") testOwn();
     if (s == "calls") testCalls(), testPlatform(), testGround();
-    if (s == "cheats") testCheats();
+    if (s == "cheats") testCheats(), testAreasTogether();
     if (s == "party") testMultiplayerTools(path("players.scene")), testParty();
     Runtime::keepSaves("", "");
     Runtime::keepMultiplayer({}, "");

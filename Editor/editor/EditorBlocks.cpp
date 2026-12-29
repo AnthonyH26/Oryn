@@ -863,8 +863,15 @@ void Editor::drawSplit() {
     ui::propertyLabel("Loaded within");
     ImGui::DragFloat("##distance", &splitDistance_, 1.0f, 1.0f, 100000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SetItemTooltip("So far from the outermost objects of an area");
+    ui::propertyLabel("Large things");
+    ImGui::DragFloat("##large", &splitLarge_, 0.1f, 0.0f, 10000.0f, splitLarge_ > 0.0f ? "from %.1f m" : "Like the others", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Things that are at least so long, such as houses, get areas of their own and are seen from farther away.\n0: all alike");
+    if (splitLarge_ > 0.0f) {
+        ui::propertyLabel("  seen up to");
+        ImGui::DragFloat("##far", &splitFar_, 5.0f, 1.0f, 100000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+    }
     if (ImGui::Button("Split", ImVec2(-FLT_MIN, 0))) {
-        const areas::Split s = areas::split(scene_, splitSize_, splitDistance_);
+        const areas::Split s = areas::split(scene_, splitSize_, splitDistance_, splitLarge_, splitFar_);
         splitDone_ = s.areas ? std::to_string(s.objects) + " objects are in " + std::to_string(s.areas) + (s.areas == 1 ? " new area." : " new areas.") : "There is nothing to put into areas.";
     }
     ImGui::EndDisabled();

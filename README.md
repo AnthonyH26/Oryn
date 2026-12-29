@@ -151,9 +151,14 @@ used, but a build points them out, because they get lost when the folder is move
 
 - **Compressed textures** in the editor, too: a new texture is shown at once as it is, and compressed to BC7 in the background. The result is kept in `%LOCALAPPDATA%\Oryn Editor\editor_cache\textures`,
   by the contents of the picture. Twelve textures of 4096 x 4096 need 742 instead of 1,384 MB of GPU memory with everything else, and the project opens in 0.8 instead of 1.5 s the next time.
+- **Textures in the size that is needed**: compressed textures are only on the graphics card as large as what they are on needs them, in any direction, and are read again in another size on a background
+  thread when somebody comes near. Twelve textures of 4096 x 4096 on cubes take 7 instead of 256 MB when one stands in front of them, and 1 MB from 200 m away. Those of terrains, plants, particles and menus are
+  always in full size. The performance panel and `get_performance` show both numbers.
+- **Very many bodies**: from 3,000 moving bodies on, physics no longer gives exactly the same result each time, which saves a fifth of the time: about 11 instead of 14 ms per step for 10,000 bodies in one pile
+  (`engine_tests benchPile`).
 - **An even pace**: with vertical sync, the engine waits until earlier pictures are on the screen (`VK_KHR_present_wait`). Otherwise, frames could come in pairs, which looks like stutter.
 
-Not there yet: textures are always loaded in full size, also for what is far away. When physics cannot keep up, as with 10,000 bodies in one pile, the game runs in slow motion.
+When physics cannot keep up, as with many more than 10,000 bodies in one pile, the game runs in slow motion.
 See also [TODO.md](TODO.md).
 
 ## Entities and components
@@ -209,9 +214,11 @@ An entity with an `Area` component holds a piece of the world: everything beneat
 (150 m unless changed) of the outermost things in it. The editor always shows everything.
 
 - **Making them**: *Edit > Split into Areas* sorts a whole scene by squares, and so does the tool `split_into_areas` for agents. Or add the component to an object and drag others onto it. Areas can be in areas.
+- **Seen from afar**: large things, such as houses, can get areas of their own with a larger distance (*Large things* in the dialog, `large` and `far_distance` for the tool), so that a town in the distance is
+  there without what stands in its rooms.
 - **Without hitches**: models, textures, sounds and collision shapes are prepared on background threads, and at most one area changes per frame. Whoever is suddenly within 10 m, such as after
   teleporting, gets it at once. `engine_tests benchAreas`: running at 50 m/s through 7,500 objects with 25 different models of 7 MB, the slowest frame of the game takes 2.3 ms, and at most 4 of the models are in memory.
-- **What comes back** is where it was, also if it was moved, and its scripts go on with their values. Meanwhile they are paused. Moving bodies start from rest.
+- **What comes back** is where it was, also if it was moved, and its scripts go on with their values. Meanwhile they are paused. Moving bodies keep their speed.
 - **Finished games** and `OrynPlayer` don't even read the files of areas that are far away, and free them afterwards. The editor keeps them.
 - **Always there** are areas in which a player is, and in multiplayer games those with shared entities. A dynamic body or a walking character that is still near keeps its area there.
 - **Scripts** only find what is there. `entity.area_loaded` tells whether an area is. Saved games contain everything.

@@ -395,7 +395,7 @@ private:
     uint64_t                      checkedStructure_ = 0;
     bool                          showRepeat_ = false;
     bool                          showSplit_  = false;
-    float                         splitSize_ = 100.0f, splitDistance_ = 150.0f;
+    float                         splitSize_ = 100.0f, splitDistance_ = 150.0f, splitLarge_ = 5.0f, splitFar_ = 600.0f;
     std::string                   splitDone_;
     glm::ivec3                    repeatCount_{5, 1, 1};
     glm::vec3                     repeatDistance_{0.0f};

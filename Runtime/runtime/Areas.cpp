@@ -260,7 +260,14 @@ void Areas::putAway(entt::entity e, Entry& entry) {
         if (scene.parent(x) == e) children.push_back(x);
     }
     if (entry.contents.empty()) entry.away = false;
+    entry.motions.clear();
     if (running_) {
+        for (const entt::entity x : all.subspan(1)) {
+            const RigidBody* body = scene.find<RigidBody>(x);
+            if (!body || body->type != RigidBody::Type::Dynamic) continue;
+            const Motion m{scene.id(x), runtime_.physics_->velocity(scene, x), runtime_.physics_->angularVelocity(scene, x)};
+            if (glm::length(m.velocity) > 0.05f || glm::length(m.angular) > 0.05f) entry.motions.push_back(m);
+        }
         if (runtime_.scripts_) for (const EntityData& d : entry.contents) if (d.get<Scripts>()) runtime_.scripts_->away(d.id, true);
         for (const entt::entity x : children) if (const entt::entity carrier = runtime_.physics_->remove(scene, x); carrier != entt::null) runtime_.physics_->refresh(scene, carrier);
         runtime_.navigators_->sceneChanged();
@@ -288,6 +295,11 @@ void Areas::bringBack(EntityId id, Entry& entry) {
     if (!warning.empty()) runtime_.game_.log(warning);
     if (!running_) return;
     runtime_.physics_->refresh(scene, e);
+    for (const Motion& m : std::exchange(entry.motions, {})) {
+        const entt::entity x = scene.findById(m.id);
+        runtime_.physics_->setVelocity(scene, x, m.velocity);
+        runtime_.physics_->setAngularVelocity(scene, x, m.angular);
+    }
     runtime_.navigators_->sceneChanged();
     if (!runtime_.scripts_) return;
     // All are there before the first one starts.

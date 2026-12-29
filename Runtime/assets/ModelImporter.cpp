@@ -93,6 +93,7 @@ ImportedModel importClips(const std::string& path) {
 ImportedModel importModel(const std::string& path) {
     if (prepared::isFile(path)) {
         ImportedModel model = prepared::readModel(files::read(path));
+        for (ImportedTexture& t : model.textures) t.image.file = path;
         model.sources       = {files::stamp(path)};
         return model;
     }

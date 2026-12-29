@@ -232,6 +232,7 @@ private:
     glm::mat4      lastViewProj_{1.0f};
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     WorldTransforms world_;
+    TextureSizes    textureSizes_;
     PostProcess    post_;
     SkyMap         sky_;
     uint32_t       pictures_ = 1;  // goes up when shadow maps or the pictures of post_ are replaced

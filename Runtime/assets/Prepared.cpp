@@ -76,7 +76,9 @@ public:
 
 class Reader {
 public:
-    explicit Reader(const std::vector<uint8_t>& data) : at_(data.data()), left_(data.size()) {}
+    explicit Reader(const std::vector<uint8_t>& data) : begin_(data.data()), at_(data.data()), left_(data.size()) {}
+
+    size_t position() const { return static_cast<size_t>(at_ - begin_); }
 
     const uint8_t* take(size_t size) {
         if (size > left_) damaged();
@@ -128,6 +130,7 @@ public:
     }
 
 private:
+    const uint8_t* begin_;
     const uint8_t* at_;
     size_t         left_;
 };
@@ -154,6 +157,7 @@ template <typename A> void image(A& a, Image& i) {
         if (i.width <= 0 || i.height <= 0 || i.width > kMaxTextureSize || i.height > kMaxTextureSize) damaged();
         a.array(i.blocks);
         if (i.blocks.size() != Image::blockBytes(i.width, i.height)) damaged();
+        i.blocksEnd = a.position();
     } else a.array(i.blocks, 1);
 }
 

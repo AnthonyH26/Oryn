@@ -3,11 +3,12 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 
 namespace areas {
 
-Split split(Scene& scene, float size, float distance) {
+Split split(Scene& scene, float size, float distance, float large, float farDistance) {
     size = std::max(size, 1.0f);
     const SceneState   before = scene.state();
     const EntityId     selected = scene.selectedId();
@@ -21,7 +22,7 @@ Split split(Scene& scene, float size, float distance) {
             if (other && other != top) wanted.insert(other);
         });
     }
-    std::map<std::pair<int, int>, std::vector<size_t>> cells;  // the first of each branch
+    std::map<std::tuple<int, int, bool>, std::vector<size_t>> cells;  // the first of each branch
     std::vector<size_t>                                last(before.entities.size());
     std::vector<bool>                                  taken(before.entities.size());
     for (size_t i = 0; i < before.entities.size();) {
@@ -37,7 +38,7 @@ Split split(Scene& scene, float size, float distance) {
         }
         const glm::vec4 around = scene.bounds(e);
         if (!stays && around.w <= size) {
-            cells[{static_cast<int>(std::floor(around.x / size)), static_cast<int>(std::floor(around.z / size))}].push_back(i);
+            cells[{static_cast<int>(std::floor(around.x / size)), static_cast<int>(std::floor(around.z / size)), large > 0.0f && 2.0f * around.w >= large}].push_back(i);
             for (size_t k = i; k < end; ++k) taken[k] = true;
         }
         i = end;
@@ -53,11 +54,12 @@ Split split(Scene& scene, float size, float distance) {
     for (const EntityData& e : before.entities) names.insert(e.name);
     int number = 0;
     for (const auto& [cell, list] : cells) {
+        const auto& [x, z, seenFar] = cell;
         EntityData area;
         area.id = next++;
-        do area.name = "Area " + std::to_string(++number); while (names.count(area.name));
-        area.transform.position = {(static_cast<float>(cell.first) + 0.5f) * size, 0.0f, (static_cast<float>(cell.second) + 0.5f) * size};
-        area.get<Area>()        = Area{distance};
+        do area.name = "Area " + std::to_string(++number) + (seenFar ? " large" : ""); while (names.count(area.name));
+        area.transform.position = {(static_cast<float>(x) + 0.5f) * size, 0.0f, (static_cast<float>(z) + 0.5f) * size};
+        area.get<Area>()        = Area{seenFar ? std::max(farDistance, distance) : distance};
         const glm::vec3 middle  = area.transform.position;
         const EntityId  id      = area.id;
         after.entities.push_back(std::move(area));

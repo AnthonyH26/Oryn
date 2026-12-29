@@ -5,28 +5,16 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Larger worlds](#1-larger-worlds) | **Next.** Textures in the size that is needed, and very many bodies. Loading in pieces is done, as are [terrain and plants](#terrain-and-plants) |
-| 2 | [More for the picture](#2-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
-| 3 | [Editor](#3-editor) | Working faster, and visual tools |
-| 4 | [Automatic builds and tests](#4-automatic-builds-and-tests) | Comes last |
+| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Decals, water and glass, mirrors, materials as files |
+| 2 | [Editor](#2-editor) | Working faster, and visual tools |
+| 3 | [Automatic builds and tests](#3-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer. Refinements are listed there |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, larger worlds, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
 
-## 1. Larger worlds
-
-- [x] **Worlds in pieces**: objects with an *Area* component are loaded and freed while the game runs, without hitches.
-- [x] **Compressed textures** in the editor, too, made in the background and kept.
-- [x] **Transparent objects** of the same shape that follow each other are drawn together. 4,000 glass cubes: 4 instead of 2,384 draw calls, but only about 10 % less work for the CPU.
-- [x] **RAM in small scenes**: the number was misleading. Windows adds the memory on the graphics card to what a program has reserved. About 150 MB are really in RAM; that is shown now.
-- [ ] **RAM shared with the graphics card**: about 126 MB more, even in a small scene, which the editor doesn't show. Whether that can be less has not been looked into.
-- [ ] **Textures in the size that is needed**: always in full size today, also far away. Small sizes first, the full one when something is near.
-- [ ] **Areas**: moving bodies start from rest when they come back; those with shared entities are always there; the terrain itself isn't in pieces; what is far away is missing instead of simpler.
-- [ ] **Slow motion when physics cannot keep up**: about 10,000 bodies in one pile take around 15 ms per step.
-
-## 2. More for the picture
+## 1. More for the picture
 
 What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 
@@ -44,7 +32,7 @@ What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 - [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. `Runtime/core/Noise.h` has it for landscapes already; scripts could use it, too.
 - [ ] **A sky without a picture**: sun, blue sky and clouds by the time of day.
 
-## 3. Editor
+## 2. Editor
 
 - [ ] **Selecting several entities**, to move, change and delete them together.
 - [ ] **Copy and paste**, also between scenes, and searching the hierarchy.
@@ -69,7 +57,7 @@ Later:
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
 
-## 4. Automatic builds and tests
+## 3. Automatic builds and tests
 
 The last thing to do, once everything else is in place.
 
@@ -89,6 +77,18 @@ and go during a game.
 - [ ] **More ways to look around**: spheres and boxes that are swept through the world, and everything within a radius. There are only ray casts.
 - [ ] **Vibration** of gamepads. GLFW cannot do it, so it needs another library or the functions of Windows.
 
+### Larger worlds
+
+Done: worlds in pieces that load and free while the game runs, with large things seen from farther away; compressed textures in the editor, on the graphics card only in the size that is needed; transparent
+objects drawn together; and faster physics for very many bodies. RAM shared with the graphics card is left as it is: on a laptop with two graphics chips, both of them have some (43 MB
+for the Intel chip and 180 MB for the NVIDIA card in one measurement). What the latter consists of was not looked into.
+
+- [ ] **Simpler versions of whole places** far away, such as a town as one mesh. Now, large things are seen from afar and small ones are not.
+- [ ] **Shared entities in areas**: in multiplayer games, areas with them are always there.
+- [ ] **The terrain in pieces**, for landscapes that don't fit into memory. It already has levels of detail.
+- [ ] **More than 10,000 bodies** in one pile take longer than there is time, and the game runs in slow motion.
+- [ ] **Textures of terrains and plants** are always in full size, and each texture is still read as a whole when it is loaded.
+
 ### Terrain and plants
 
 Done: terrain with brushes, landscapes from a seed or a picture, materials by paint or by rule, plants that grow on them and move in the wind, collisions, walkable ground, scripts, saved games, multiplayer and
@@ -99,7 +99,7 @@ agents; and objects hidden behind others are no longer drawn.
 - [ ] **Plants that can be cut down**, or placed and removed one by one. Today they only follow the paint and the rules.
 - [ ] **Leaves and distant trees**: crowns are closed shapes without single leaves, and far trees are simpler models instead of pictures.
 - [ ] **Hidden grass** behind hills is still drawn, and shadow maps draw what is hidden.
-- [ ] **Water** for lakes and rivers; see step 2.
+- [ ] **Water** for lakes and rivers; see step 1.
 
 ### Multiplayer
 

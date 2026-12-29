@@ -54,7 +54,11 @@ Image decodeImage(const uint8_t* data, size_t size) {
 
 Image loadImage(const std::string& path) {
     const std::vector<uint8_t> bytes = files::read(path);
-    if (prepared::is(bytes.data(), bytes.size())) return prepared::readImage(bytes);
+    if (prepared::is(bytes.data(), bytes.size())) {
+        Image image = prepared::readImage(bytes);
+        image.file  = path;
+        return image;
+    }
     return decodeImage(bytes.data(), bytes.size());
 }
 

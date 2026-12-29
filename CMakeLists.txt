@@ -370,6 +370,7 @@ add_library(runtime STATIC
     Runtime/project/Project.cpp
     Runtime/render/MeshLibrary.cpp
     Runtime/render/TextureLibrary.cpp
+    Runtime/render/TextureSizes.cpp
     Runtime/render/Quality.cpp
     Runtime/terrain/TerrainData.cpp
     Runtime/terrain/TerrainEdit.cpp

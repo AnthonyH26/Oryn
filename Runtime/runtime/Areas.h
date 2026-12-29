@@ -62,11 +62,16 @@ private:
         glm::vec3 min{1e30f}, max{-1e30f};
         float     distance(const glm::vec3& p) const { return min.x > max.x ? 1e30f : glm::distance(p, glm::clamp(p, min, max)); }
     };
+    struct Motion {
+        EntityId  id;
+        glm::vec3 velocity, angular;
+    };
     struct Entry {
         Box                        box;
         bool                       away = false, always = false;
         std::vector<EntityData>    contents;   // while it is away
         assets::Files              files;      // of these, once they are wanted
+        std::vector<Motion>        motions;  // while it is away
         bool                       requested = false, shaped = false;
         std::set<AssetLoader::Key> pending;    // files that are still being read
         int                        settle = 0;  // frames until new textures are on the GPU

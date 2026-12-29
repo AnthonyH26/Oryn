@@ -1423,6 +1423,8 @@ void Editor::drawPerformance() {
             if (r.particles) row("Particles", grouped(r.particles), "Moved and drawn by the graphics card");
             row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
             row("GPU memory", number("%.0f MB", static_cast<double>(r.gpuMemoryUsed) / 1048576.0), "Used by meshes, textures and buffers");
+            row("Textures", number("%.0f MB", static_cast<double>(r.textureMemory) / 1048576.0) + number(" of %.0f MB", static_cast<double>(r.textureMemoryWhole) / 1048576.0),
+                "Of the GPU memory. Textures that are only seen from afar are there in a smaller size");
             row("RAM", number("%.0f MB", static_cast<double>(perf_.processMemory) / 1048576.0), "Used by the engine alone, without the memory of the graphics card");
             row("CPU threads", std::to_string(perf_.threads), "That share large tasks");
             ImGui::EndTable();

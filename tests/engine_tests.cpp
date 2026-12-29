@@ -768,6 +768,7 @@ void benchParticles();
 void testGameUi();  // ui_tests.cpp
 void testNetwork();       // network_tests.cpp
 void benchAreas();
+void benchPile();
 void testAreas();                      // area_tests.cpp
 void testTerrain();                    // terrain_tests.cpp
 void testPlayers(const char* suite);  // players_tests.cpp
@@ -827,6 +828,7 @@ int main(int argc, char** argv) {
     if (only.empty() || only == "terrain") testTerrain();
     if (only.empty() || only == "areas") testAreas();
     if (only == "benchAreas") benchAreas();
+    if (only == "benchPile") benchPile();
     if (only.empty() || only == "blocks") testBuildingBlocks();
     if (only.empty() || only == "prefabs") testPrefabs();
     if (only.empty() || only == "gametests") testGameTests();

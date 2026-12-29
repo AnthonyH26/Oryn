@@ -227,6 +227,35 @@ void testAlways() {
     w.game.reset();
 }
 
+// What was moving goes on moving.
+void testMoving() {
+    Scene s;
+    s.addSun();
+    s.name(s.addPlayer({0, 1, 0})) = "Player";
+    const entt::entity far = area(s, "Far", 500), ball = s.add(PrimitiveType::Sphere, {500, 200, 0}), stone = s.add(PrimitiveType::Cube, {500, 0.5f, 5});
+    s.name(ball) = "Ball", s.name(stone) = "Stone";
+    for (const entt::entity e : {ball, stone}) {
+        s.registry().get_or_emplace<RigidBody>(e).type = RigidBody::Type::Dynamic;
+        s.setParent(e, far);
+    }
+    World w;
+    w.scene.load(s.state());
+    w.start("");
+    w.go(480.0f);
+    CHECK(w.has("Ball"));
+    w.game->game().find("Ball").setVelocity({1, 0, 0});
+    w.game->step(0.5f);
+    const float speed = w.game->game().find("Ball").velocity().y;
+    CHECK(speed < -4.0f);
+    w.game->game().find("Player").setPosition({-100, 1, 0});
+    CHECK(w.until([&] { return !w.has("Ball"); }));
+    w.game->step(1.0f);
+    w.go(480.0f);
+    const glm::vec3 after = w.game->game().find("Ball").velocity();
+    CHECK(after.y <= speed && after.y > speed - 2.0f && std::abs(after.x - 1.0f) < 0.1f && glm::length(w.game->game().find("Stone").velocity()) < 0.1f);
+    w.game.reset();
+}
+
 void testSplit() {
     Scene s;
     s.addSun();
@@ -243,6 +272,16 @@ void testSplit() {
     int alone = 0;
     for (const entt::entity e : s.entities()) alone += s.parent(e) == entt::null && !s.has<Area>(e);
     CHECK(alone == 3 && areas::split(s, 100.0f, 80.0f).areas == 0);
+    // Houses are seen from farther away than what is in them.
+    Scene town;
+    for (int i = 0; i < 4; ++i) town.transform(town.add(PrimitiveType::Cube, {10.0f + float(i) * 8.0f, 1, 10})).scale = glm::vec3(i ? 1.0f : 6.0f);
+    CHECK(areas::split(town, 100.0f, 80.0f, 5.0f, 500.0f).areas == 2);
+    float far = 0.0f, near_ = 1e9f;
+    for (const auto [e, a] : town.registry().view<const Area>().each()) {
+        (a.distance > 100.0f ? far : near_) = a.distance;
+        CHECK(town.subtree(e).size() == (a.distance > 100.0f ? 2u : 4u));
+    }
+    CHECK(far == 500.0f && near_ == 80.0f);
 }
 
 }  // namespace
@@ -320,4 +359,5 @@ void testAreas() {
     testSaved();
     testAlways();
     testSplit();
+    testMoving();
 }

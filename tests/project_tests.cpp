@@ -11,11 +11,13 @@
 #include "build/TextureCompressor.h"
 #include "assets/TextureCache.h"
 #include "render/TextureLibrary.h"
+#include "render/TextureSizes.h"
 #include "render/MeshLibrary.h"
 #include "runtime/Runtime.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
 #include "scene/SceneJson.h"
+#include "scene/WorldTransforms.h"
 #include "script/Scripting.h"
 
 #include "core/FileTypes.h"
@@ -228,6 +230,41 @@ bool sameRig(const Rig& a, const Rig& b) {
     return ok;
 }
 
+// Textures are only as large as what they are on needs them.
+void testTextureSizes() {
+    const MeshData& cube = primitiveMesh(PrimitiveType::Cube);
+    const glm::vec2 once = TextureSizes::stretch(cube, 0, static_cast<uint32_t>(cube.indices.size()));
+    CHECK(std::abs(once.x - 1.0f) < 0.01f && std::abs(once.y - 1.0f) < 0.01f);
+    MeshData narrow = cube;
+    for (Vertex& v : narrow.vertices) v.uv.x *= 4.0f;
+    CHECK(std::abs(TextureSizes::stretch(narrow, 0, static_cast<uint32_t>(cube.indices.size())).x - 0.25f) < 0.01f);
+
+    const int map = TextureLibrary::put("sizes test", solid(64, 64, {1, 2, 3, 255}), true, {}), other = TextureLibrary::put("sizes test 2", solid(64, 64, {1, 2, 3, 255}), true, {});
+    Scene              s;
+    const entt::entity e = s.add(PrimitiveType::Cube, {0, 0, -100});
+    s.transform(e).scale = glm::vec3(2.0f);
+    s.registry().get_or_emplace<Surface>(e).colorMap.id = map;
+    WorldTransforms world;
+    TextureSizes    sizes;
+    const auto      look = [&](bool all) {
+        world.update(s);
+        sizes.look(s, world, {{0, 0, 0}, 1000.0f, 0.1f}, all);
+        return sizes.wanted(map);
+    };
+    CHECK(sizes.wanted(map) == TextureSizes::kWhole);
+    const float away = look(true);
+    CHECK(away > 20.0f && away < 32.0f && sizes.wanted(other) == TextureSizes::kWhole);
+    s.registry().get<Surface>(e).tiling = 4.0f;
+    CHECK(std::abs(look(false) - away / 4.0f) < 0.1f);
+    s.registry().get<Surface>(e).tiling = 1.0f;
+    s.transform(e).position = {0, 0, -5};
+    const float beside = look(false);
+    CHECK(beside > 700.0f && beside < 900.0f);
+    // What a user interface shows is always whole.
+    s.registry().emplace<UiElement>(s.addEmpty({0, 0, 0})).imageId = map;
+    CHECK(look(true) == TextureSizes::kWhole);
+}
+
 // Textures in the editor: compressed in the background, and found again by their contents.
 void testTextureCache() {
     const fs::path    dir   = freshDir("texture_cache");
@@ -264,6 +301,9 @@ void testTextureCache() {
     loadImage(color);
     const auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     std::cout << "a texture from the cache: " << ms(between - start) << " ms, from its file: " << ms(std::chrono::steady_clock::now() - between) << " ms\n";
+    // The smaller sizes are at the end, where the renderer reads them alone.
+    const std::vector<uint8_t> file = files::read(again.file);
+    CHECK(again.blocksEnd <= file.size() && std::equal(again.blocks.begin(), again.blocks.end(), file.begin() + static_cast<std::ptrdiff_t>(again.blocksEnd - again.blocks.size())));
     // Damaged files are made again.
     for (const auto& f : fs::directory_iterator(files::toPath(cache))) fs::resize_file(f, 1000);
     CHECK(!texturecache::load(color, true).rgba.empty() && count() == 1);
@@ -309,6 +349,10 @@ void testPrepared() {
         const std::string    copy  = files::toUtf8(dir / files::fileName(path));
         writeFile(files::toPath(copy), made.data.data(), made.data.size());
         const ImportedModel m = importModel(copy);
+        const std::vector<uint8_t> stored = files::read(copy);
+        for (const ImportedTexture& t : m.textures) {  // the renderer reads the smaller sizes from there
+            CHECK(t.image.file == copy && t.image.blocksEnd <= stored.size() && std::equal(t.image.blocks.begin(), t.image.blocks.end(), stored.begin() + static_cast<std::ptrdiff_t>(t.image.blocksEnd - t.image.blocks.size())));
+        }
         CHECK(m.prepared && m.halfExtents == original.halfExtents && m.originalSize == original.originalSize && m.notes == original.notes);
         CHECK(same(m.data.vertices, original.data.vertices) && same(m.data.skin, original.data.skin) && same(m.data.morphs, original.data.morphs) && same(m.data.parts, original.data.parts));
         CHECK(m.data.indices.size() == original.data.indices.size() && m.data.lods.size() == original.data.lods.size() && m.data.lodIndices.size() == original.data.lodIndices.size());
@@ -704,6 +748,7 @@ void testProject() {
     scripting::install();
     testSettings();
     testSceneChange();
+    testTextureSizes();
     testTextureCache();
     testPrepared();
     testBuild();

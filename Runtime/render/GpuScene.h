@@ -3,13 +3,18 @@
 #include "render/GpuTextures.h"
 #include "render/Material.h"
 #include "render/Mesh.h"
+#include "render/TextureSizes.h"
 #include "terrain/Plants.h"
 #include "render/VulkanContext.h"
 
 #include <vk_mem_alloc.h>
 
 #include <array>
+#include <chrono>
 #include <map>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 // Everything a frame still needs until the GPU has finished it.
@@ -37,9 +42,12 @@ public:
     GpuScene& operator=(const GpuScene&) = delete;
 
     // Records copies of whatever is new since the last call. Large amounts of textures arrive over several frames,
-    // unless `everything` is set; until then objects are drawn without them.
-    void update(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything);
-    int  maxTexture = kMaxTextureSize;  // along the longer side; larger ones are made smaller when they arrive
+    // unless `everything` is set; until then objects are drawn without them. Compressed textures are only there in the size
+    // that `sizes` asks for, and are read again from their files, on another thread, when that changes.
+    void update(VkCommandBuffer cmd, GpuGarbage& garbage, const TextureSizes& sizes, bool everything);
+    bool newTextures() const;  // since the last update()
+    std::pair<uint64_t, uint64_t> textureMemory() const { return {textureBytes_, textureBytesWhole_}; }  // now, and if all were in full size
+    int  maxTexture = kMaxTextureSize;  // along the longer side; larger ones are made smaller
     void free(GpuGarbage& garbage);  // once the GPU is done with the frame
 
     // Something that can be drawn: a mesh, or one part of a model.
@@ -93,7 +101,15 @@ private:
         GpuImage image;
         uint32_t slot    = 0;
         int      version = 0;
+        int      width = 0, height = 0;  // in full size
+        int      skip = 0;               // so many times it was halved
+        int      asked = -1;             // for this
+        uint64_t bytes = 0, whole = 0;
+        std::string file;                // that has the other sizes; "" = there is none
+        uint64_t    blocksEnd = 0;
+        std::chrono::steady_clock::time_point fits;  // when it was not too large for the last time
     };
+    struct SizeReader;
 
     bool      place(Mesh& mesh);
     void      retire(Mesh& mesh, GpuGarbage& garbage);
@@ -101,7 +117,10 @@ private:
     void      listDrawables();
     void      updateSkins(VkCommandBuffer cmd, GpuGarbage& garbage);
     void      updateMeshes(VkCommandBuffer cmd, GpuGarbage& garbage);
-    void      updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything);
+    void      updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const TextureSizes& sizes, bool everything);
+    void      resizeTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const TextureSizes& sizes, bool everything);
+    int       skipFor(int width, int height, float wanted) const;
+    void      drop(Texture& texture, GpuGarbage& garbage);
     VkSampler sampler(const SamplerDesc& desc);
 
     VulkanContext& ctx_;
@@ -126,6 +145,8 @@ private:
     std::map<int, VkSampler> samplers_;
     GpuImage                 white_, flatNormal_;
     std::vector<Texture>     textures_;  // by TextureLibrary id
+    std::unique_ptr<SizeReader> reader_;
+    uint64_t                 textureBytes_ = 0, textureBytesWhole_ = 0;
     std::vector<uint32_t>    freeSlots_;
     uint32_t                 usedSlots_ = 0, maxSlots_ = 0;
 };
