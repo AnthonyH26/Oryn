@@ -1,5 +1,6 @@
 // Wavefront .obj with .mtl materials.
 #include "assets/ModelImporter.h"
+#include "assets/TextureCache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -80,7 +81,7 @@ void readMaterials(ImportedModel& model, const std::string& path, std::map<std::
         if (!added) return it->second;
         if (std::none_of(model.sources.begin(), model.sources.end(), [&](const files::Stamp& s) { return s.path == full; })) model.sources.push_back(files::stamp(full));
         try {
-            Image image = loadImage(full);
+            Image image = texturecache::load(full, srgb);
             it->second  = static_cast<int>(model.textures.size());
             model.textures.push_back({files::fileName(full), std::move(image), srgb, {}});
         } catch (const std::exception& e) {

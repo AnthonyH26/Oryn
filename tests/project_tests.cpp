@@ -8,6 +8,9 @@
 #include "assets/Prepared.h"
 #include "build/GameBuilder.h"
 #include "build/PrepareAssets.h"
+#include "build/TextureCompressor.h"
+#include "assets/TextureCache.h"
+#include "render/TextureLibrary.h"
 #include "render/MeshLibrary.h"
 #include "runtime/Runtime.h"
 #include "scene/Scene.h"
@@ -24,6 +27,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -222,6 +226,52 @@ bool sameRig(const Rig& a, const Rig& b) {
         }
     }
     return ok;
+}
+
+// Textures in the editor: compressed in the background, and found again by their contents.
+void testTextureCache() {
+    const fs::path    dir   = freshDir("texture_cache");
+    const std::string color = shipped("textures/bricks_color.png"), cache = files::toUtf8(dir / "cache");
+    CHECK(!texturecache::isOpen() && texturecache::load(color, true).key.empty());
+    texturecache::open(cache);
+    const auto count = [&] { return std::distance(fs::directory_iterator(files::toPath(cache)), fs::directory_iterator()); };
+    std::string error;
+    {
+        TextureCompressor compressor;
+        const std::string mine = files::toUtf8(dir / "mine.png");
+        fs::copy_file(files::toPath(color), files::toPath(mine));
+        const int id = TextureLibrary::load(mine, true, error), data = TextureLibrary::load(mine, false, error);
+        CHECK(id >= 0 && data >= 0 && !TextureLibrary::get(id).image.rgba.empty() && TextureLibrary::get(id).image.key != TextureLibrary::get(data).image.key);
+        const int version = TextureLibrary::get(id).version;
+        TextureLibrary::releasePixels(id);  // as if they had been copied to the GPU
+        TextureLibrary::releasePixels(data);
+        CHECK(TextureLibrary::get(id).image.rgba.empty() && compressor.waiting() == 2);
+        // One that changes meanwhile keeps the new contents.
+        TextureLibrary::put(TextureLibrary::get(data).path, solid(4, 4, {1, 2, 3, 255}), false, {});
+        for (int i = 0; i < 6000 && compressor.waiting(); ++i) {
+            compressor.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const TextureLibrary::Texture& t = TextureLibrary::get(id);
+        CHECK(compressor.waiting() == 0 && t.version == version + 1 && t.width == loadImage(color).width && TextureLibrary::get(data).image.rgba.size() == 64);
+        CHECK(t.image.blocks == prepared::readImage(prepare::texture(color, true)).blocks);
+    }
+    CHECK(count() == 2);
+    const auto  start = std::chrono::steady_clock::now();
+    const Image again = texturecache::load(color, true);  // the same picture elsewhere
+    CHECK(again.rgba.empty() && again.key.empty() && again.width == loadImage(color).width && again.blocks.size() == Image::blockBytes(again.width, again.height));
+    const auto between = std::chrono::steady_clock::now();
+    loadImage(color);
+    const auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    std::cout << "a texture from the cache: " << ms(between - start) << " ms, from its file: " << ms(std::chrono::steady_clock::now() - between) << " ms\n";
+    // Damaged files are made again.
+    for (const auto& f : fs::directory_iterator(files::toPath(cache))) fs::resize_file(f, 1000);
+    CHECK(!texturecache::load(color, true).rgba.empty() && count() == 1);
+    // The images in models, too, where one can be a colour and data.
+    CHECK(!importModel(shipped("models/crate.glb")).textures.at(0).image.key.empty());
+    texturecache::tidy(0);
+    CHECK(count() == 0);
+    texturecache::open("");
 }
 
 void testPrepared() {
@@ -654,6 +704,7 @@ void testProject() {
     scripting::install();
     testSettings();
     testSceneChange();
+    testTextureCache();
     testPrepared();
     testBuild();
     testServerBuild();

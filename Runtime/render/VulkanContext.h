@@ -60,6 +60,7 @@ public:
     bool                  bc7Supported       = false;  // compressed textures, which finished games have
     bool                  moreColorSpaces    = false;  // so that HDR may be possible
     bool                  sharesWithDirect3D = false;  // the other way to HDR; see DxgiPresenter
+    bool                  waitsForPictures   = false;  // can tell when a picture is on the screen (VK_KHR_present_wait)
     bool                  integrated         = false;  // shares the memory of the computer
     uint64_t              videoMemory        = 0;
 

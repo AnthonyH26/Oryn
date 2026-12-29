@@ -54,6 +54,7 @@ private:
     json stepSimulation(const json& args, std::string& summary);
     json raycast(const json& args, std::string& summary) const;
     json duplicateEntities(const json& args, std::string& summary);
+    json splitIntoAreas(const json& args, std::string& summary);
     json prefab(const json& args, std::string& summary);
     json checkScene(const json& args, std::string& summary) const;
     json terrain(const json& args, std::string& summary);

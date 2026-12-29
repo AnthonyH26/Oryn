@@ -49,7 +49,7 @@ void read(const json& j, EntityData& e, const std::filesystem::path& baseDir, st
 // All entities with their ids, and the environment: what a scene file contains, except for the camera of the editor. Reading loads
 // the models, textures and sounds on all cores. The ids are only those of the file; see Scene::load() and setState().
 json toJson(const SceneState& state, const std::filesystem::path& baseDir);
-void read(json& j, SceneState& state, const std::filesystem::path& baseDir, std::string& warning);
+void read(json& j, SceneState& state, const std::filesystem::path& baseDir, std::string& warning, bool areasLater = false);  // see loadScene()
 // Single components of live entities, by their key.
 bool has(const Scene& scene, entt::entity e, const std::string& key);
 std::vector<std::string> keys();                                   // of all components

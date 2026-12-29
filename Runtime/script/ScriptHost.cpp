@@ -112,7 +112,7 @@ void ScriptHost::bind(Instance& i) {
 }
 
 void ScriptHost::begin(Instance& i) {
-    if (i.started || i.gone || i.asleep->now) return;
+    if (i.started || i.gone || i.asleep->now || i.asleep->away) return;
     i.started = true;
     call(i, Start);
 }
@@ -206,7 +206,7 @@ void ScriptHost::create(Instance& i) {
 
 void ScriptHost::call(Instance& i, Callback callback, nb::handle argument) {
     PyObject* const f = i.callbacks[callback].ptr();
-    if (!f || !i.problem.summary.empty() || i.asleep->now) return;
+    if (!f || !i.problem.summary.empty() || i.asleep->now || i.asleep->away) return;
     const Running running(running_, i.asleep);
     const Depth depth(depth_);
     const Call  call(this, i.module->folder);
@@ -226,7 +226,7 @@ Later::Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* h)
 }
 
 bool Later::operator()(nb::handle argument) const {
-    if (asleep && asleep->now) return true;
+    if (asleep && (asleep->now || asleep->away)) return true;
     const Running running(host->running_, asleep);
     PyObject* result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
     if (result) {
@@ -245,8 +245,12 @@ void ScriptHost::keep(Registered r) {
     registered_.push_back(std::move(r));
 }
 
-std::function<void()> ScriptHost::once(std::shared_ptr<Later> f) {
-    return [f] { const Call call(f->host, f->folder); (*f)(); };
+std::function<void()> ScriptHost::once(std::shared_ptr<Later> f, oryn::TimerId id) {
+    return [this, f, id] {
+        if (f->asleep && f->asleep->away) return runtime_.addTimer(id, {runtime_.game().time() + 0.5, 0.0f}, once(f, id));  // when it is there again
+        const Call call(f->host, f->folder);
+        (*f)();
+    };
 }
 std::function<void()> ScriptHost::again(std::shared_ptr<Later> f, oryn::TimerId id) {
     return [this, f, id] {
@@ -257,7 +261,9 @@ std::function<void()> ScriptHost::again(std::shared_ptr<Later> f, oryn::TimerId 
 
 oryn::TimerId ScriptHost::after(float seconds, nb::handle f) {
     auto                later = std::make_shared<Later>(f);
-    const oryn::TimerId id    = runtime_.game().after(seconds, once(later));
+    auto                run   = std::make_shared<std::function<void()>>();
+    const oryn::TimerId id    = runtime_.game().after(seconds, [run] { (*run)(); });
+    *run = once(later, id);
     keep({later, id, 0});
     return id;
 }
@@ -329,10 +335,8 @@ ScriptHost::json ScriptHost::data(std::vector<std::string>& problems) {
 ScriptHost::json ScriptHost::save(std::vector<std::string>& problems) {
     std::vector<Instance*> running;
     json                   instances = json::array(), timers = json::array(), listeners = json::array();
-    const Scene&           scene = runtime_.scene();
     for (const auto& i : instances_) {
-        const entt::entity e       = i->gone || !i->self.is_valid() ? entt::entity{entt::null} : scene.findById(i->entity);
-        const Scripts*     scripts = e == entt::null ? nullptr : scene.find<Scripts>(e);
+        const Scripts* scripts = i->gone || !i->self.is_valid() ? nullptr : scriptsOf(i->entity);
         if (!scripts) continue;
         const auto file = std::find_if(scripts->files.begin(), scripts->files.end(), [&](const ScriptFile& f) { return f.path == i->file.path; });
         if (file == scripts->files.end()) continue;
@@ -390,7 +394,7 @@ void ScriptHost::restore(const json& saved, std::vector<Instance*>& made) {
         if (!f) continue;
         const auto  id = j.at("id").get<oryn::TimerId>();
         const float interval = j.at("interval").get<float>();
-        runtime_.addTimer(id, {j.at("due").get<double>(), interval}, interval > 0.0f ? again(f, id) : once(f));
+        runtime_.addTimer(id, {j.at("due").get<double>(), interval}, interval > 0.0f ? again(f, id) : once(f, id));
         keep({f, id, 0});
     }
     for (const json& j : saved.at("listeners")) {
@@ -430,10 +434,11 @@ void ScriptHost::start(const json& data, const json* saved) {
     };
     if (saved) {  // in the order in which they ran
         for (const json& j : saved->at("instances")) {
-            const entt::entity e       = scene.findById(j.at("entity").get<EntityId>());
-            const Scripts*     scripts = e == entt::null ? nullptr : scene.find<Scripts>(e);
-            const auto         n       = j.at("file").get<size_t>();
-            before.push_back(scripts && n < scripts->files.size() ? make(scene.id(e), scripts->files[n]) : nullptr);
+            const auto     id      = j.at("entity").get<EntityId>();
+            const Scripts* scripts = scriptsOf(id);
+            const auto     n       = j.at("file").get<size_t>();
+            before.push_back(scripts && n < scripts->files.size() ? make(id, scripts->files[n]) : nullptr);
+            if (before.back() && scene.findById(id) == entt::null) before.back()->asleep->away = true;
         }
     }
     for (const EntityId id : ids) {
@@ -454,11 +459,29 @@ void ScriptHost::start(const json& data, const json* saved) {
             report(0, takeProblem());
         }
         for (Instance* i : before) if (i) i->started = true;
-        for (Instance* i : before) if (i && !i->gone) call(*i, Load);
+        for (Instance* i : before) if (i && !i->gone) i->loadMissed = i->asleep->away, call(*i, Load);
     }
     for (Instance* i : made) {
         begin(*i);
     }
+}
+
+const Scripts* ScriptHost::scriptsOf(EntityId entity) const {
+    const Scene&       scene = runtime_.scene();
+    const entt::entity e     = scene.findById(entity);
+    if (e != entt::null) return scene.find<Scripts>(e);
+    const EntityData* away = runtime_.areas().find(entity);
+    return away && away->get<Scripts>() ? &*away->get<Scripts>() : nullptr;
+}
+
+void ScriptHost::away(EntityId entity, bool away) {
+    const auto it = byEntity_.find(entity);
+    if (it == byEntity_.end()) return;
+    const std::vector<Instance*> list = it->second;
+    for (Instance* i : list) i->asleep->away = away;
+    if (away) return;
+    const Depth depth(depth_);
+    for (Instance* i : list) if (std::exchange(i->loadMissed, false)) call(*i, Load);
 }
 
 // Follows the component of an entity, which is new or has changed.

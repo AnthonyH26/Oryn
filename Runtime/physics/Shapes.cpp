@@ -39,7 +39,8 @@ JPH::Ref<JPH::Shape> box(const glm::vec3& half) {
 }
 
 // Convex hull of the mesh's extreme points along evenly spread directions, which bounds its complexity.
-JPH::Ref<JPH::Shape> convexHull(const MeshData& mesh, const glm::vec3& scale) {
+template <typename At>
+JPH::Ref<JPH::Shape> convexHull(size_t count, At&& position, const glm::vec3& scale) {
     constexpr int           kDirections = 160;
     JPH::Array<JPH::Vec3>   points;
     std::vector<uint32_t>   used;
@@ -49,13 +50,13 @@ JPH::Ref<JPH::Shape> convexHull(const MeshData& mesh, const glm::vec3& scale) {
         const glm::vec3 d(r * std::cos(a), y, r * std::sin(a));
         uint32_t        best  = 0;
         float           bestD = -1e30f;
-        for (uint32_t v = 0; v < mesh.vertices.size(); ++v) {
-            const float along = glm::dot(mesh.vertices[v].position, d);
+        for (uint32_t v = 0; v < count; ++v) {
+            const float along = glm::dot(position(v), d);
             if (along > bestD) { bestD = along; best = v; }
         }
         if (std::find(used.begin(), used.end(), best) == used.end()) {
             used.push_back(best);
-            points.push_back(toJolt(mesh.vertices[best].position * scale));
+            points.push_back(toJolt(position(best) * scale));
         }
     }
     const float smallest = std::min({scale.x, scale.y, scale.z});
@@ -63,13 +64,14 @@ JPH::Ref<JPH::Shape> convexHull(const MeshData& mesh, const glm::vec3& scale) {
     return result.IsValid() ? result.Get() : nullptr;
 }
 
-JPH::Ref<JPH::Shape> triangleMesh(const MeshData& mesh, const glm::vec3& scale) {
+template <typename At>
+JPH::Ref<JPH::Shape> triangleMesh(const std::vector<uint32_t>& indices, At&& position, const glm::vec3& scale) {
     JPH::TriangleList triangles;
     auto at = [&](size_t i) {
-        const glm::vec3 p = mesh.vertices[mesh.indices[i]].position * scale;
+        const glm::vec3 p = position(indices[i]) * scale;
         return JPH::Float3(p.x, p.y, p.z);
     };
-    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) triangles.push_back(JPH::Triangle(at(i), at(i + 1), at(i + 2)));
+    for (size_t i = 0; i + 2 < indices.size(); i += 3) triangles.push_back(JPH::Triangle(at(i), at(i + 1), at(i + 2)));
     auto result = JPH::MeshShapeSettings(triangles).Create();
     return result.IsValid() ? result.Get() : nullptr;
 }
@@ -96,6 +98,16 @@ JPH::Ref<JPH::Shape> heightField(const TerrainData& ground, const glm::vec3& sca
     return result.IsValid() ? result.Get() : nullptr;
 }
 
+// `half`: of the mesh, with the scale.
+template <typename At>
+JPH::Ref<JPH::Shape> ofMesh(size_t count, const std::vector<uint32_t>& indices, At&& position, const glm::vec3& half, const glm::vec3& s, bool moving) {
+    // A hull without volume would have no inertia, which the simulation cannot handle.
+    if (moving && std::min({half.x, half.y, half.z}) < 0.005f) return box(half);
+    JPH::Ref<JPH::Shape> shape = moving ? convexHull(count, position, s) : triangleMesh(indices, position, s);
+    if (shape) return shape;
+    return box(half);  // degenerate geometry
+}
+
 // Exact shapes where Jolt has them; otherwise triangles for static bodies and a convex hull for moving ones.
 JPH::Ref<JPH::Shape> makeShape(const MeshRenderer* mesh, const glm::vec3& scale, bool moving) {
     const glm::vec3 s = glm::max(scale, glm::vec3(0.01f));
@@ -119,12 +131,9 @@ JPH::Ref<JPH::Shape> makeShape(const MeshRenderer* mesh, const glm::vec3& scale,
             default: break;
         }
     }
-    // A hull without volume would have no inertia, which the simulation cannot handle.
+    const MeshData& data = mesh->mesh();
     const glm::vec3 half = s * (mesh->modelId >= 0 ? MeshLibrary::get(mesh->modelId).halfExtents : glm::vec3(0.5f));
-    if (moving && std::min({half.x, half.y, half.z}) < 0.005f) return box(half);
-    JPH::Ref<JPH::Shape> shape = moving ? convexHull(mesh->mesh(), s) : triangleMesh(mesh->mesh(), s);
-    if (shape) return shape;
-    return box(half);  // degenerate geometry
+    return ofMesh(data.vertices.size(), data.indices, [&](size_t i) { return data.vertices[i].position; }, half, s, moving);
 }
 
 // Whether a model is a character that is taller than deep. Its arms may be stretched out in the default pose.
@@ -165,7 +174,10 @@ JPH::Ref<JPH::Shape> chosenShape(const MeshRenderer* mesh, const RigidBody& body
             break;
         case S::Cylinder: shape = new JPH::CylinderShape(length * 0.5f, radius, 0.05f * std::min(length, radius)); break;
         case S::Hull:
-            if (mesh && std::min({size.x, size.y, size.z}) > 0.0101f) shape = convexHull(mesh->mesh(), glm::max(scale, glm::vec3(0.01f)) * body.shapeSize);
+            if (mesh && std::min({size.x, size.y, size.z}) > 0.0101f) {
+                const MeshData& data = mesh->mesh();
+                shape = convexHull(data.vertices.size(), [&](size_t i) { return data.vertices[i].position; }, glm::max(scale, glm::vec3(0.01f)) * body.shapeSize);
+            }
             break;
         default: break;
     }
@@ -364,4 +376,17 @@ std::vector<glm::vec3> shapes::trianglesOf(const JPH::Shape& shape) {
     std::vector<glm::vec3> corners;
     addTriangles(shape, corners);
     return corners;
+}
+
+shapes::Geometry shapes::geometryOf(int modelId) {
+    const MeshLibrary::Asset& asset = MeshLibrary::get(modelId);
+    Geometry                  g{{}, asset.data.indices, asset.halfExtents};
+    g.positions.reserve(asset.data.vertices.size());
+    for (const Vertex& v : asset.data.vertices) g.positions.push_back(v.position);
+    return g;
+}
+
+JPH::Ref<JPH::Shape> shapes::make(const Geometry& model, const glm::vec3& scale, bool moving) {
+    const glm::vec3 s = glm::max(scale, glm::vec3(0.01f));
+    return ofMesh(model.positions.size(), model.indices, [&](size_t i) { return model.positions[i]; }, s * model.half, s, moving);
 }

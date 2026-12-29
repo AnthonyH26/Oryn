@@ -8,6 +8,7 @@
 #include "particles/Particles.h"
 #include "physics/PhysicsWorld.h"
 #include "project/Project.h"
+#include "runtime/Areas.h"
 #include "runtime/SharedWorld.h"
 #include "scene/CameraDirector.h"
 #include "ui/GameUi.h"
@@ -19,11 +20,14 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 // Frees the models, textures and sounds that the scene does not use. Only when nothing can bring back another one.
 void releaseUnusedAssets(const Scene& scene);
+// Only of these, by their paths.
+void releaseAssets(const Scene& scene, const std::set<std::string>& models, const std::set<std::pair<std::string, bool>>& textures);
 
 // Runs the Scripts components of a game. Implemented by Runtime/script, so that the runtime itself does not need Python.
 class ScriptRunner {
@@ -40,6 +44,8 @@ public:
     virtual void update(float deltaSeconds)   = 0;
     virtual void event(const oryn::Event& e)  = 0;
     virtual void changed(EntityId entity)     = 0;  // it was created, or its component has changed
+    // Its area is not in the scene from now on, or again. Its scripts pause meanwhile, and keep their values.
+    virtual void away(EntityId entity, bool away)           = 0;
     // In multiplayer games: the server decides about the entity from now on, or no longer (see RemoteEntity). And what its scripts share:
     // by their place in the component and name, or null.
     virtual void remoteChanged(EntityId entity)             = 0;
@@ -139,6 +145,7 @@ public:
     GameAudio&            audio() { return *audio_; }
     const GameAudio&      audio() const { return *audio_; }
     Navigators&           navigators() { return *navigators_; }
+    const Areas&          areas() const { return areas_; }
     const PhysicsWorld&   physics() const { return *physics_; }
     Particles&            particles() { return particles_; }
     const GameUi&         ui() const { return ui_; }
@@ -165,6 +172,7 @@ private:
     friend class oryn::Game;
     friend class oryn::Entity;
     friend class SharedWorld;
+    friend class Areas;
 
     struct Timer {
         oryn::TimerId         id;
@@ -239,6 +247,7 @@ private:
     std::map<std::string, ScriptValue> values_;
     network::Session                   session_;
     std::unique_ptr<SharedWorld>       shared_;  // if the project has multiplayer
+    Areas                              areas_{*this};
     int                                sceneChanges_ = 0;
     bool                               simulated_ = false, quit_ = false;
     std::unique_ptr<ScriptRunner>      scripts_;  // the first to go

@@ -66,6 +66,14 @@ public:
         for (const entt::entity e : scene_.entities()) {
             EntityData data = scene_.data(e);
             forEachReference(data, [&](EntityId& id) { if (scene_.findById(id) == entt::null) add(Level::Error, "entity is gone", e, name(e) + " refers to an entity that no longer exists"); });
+            const auto areaOf = [&](entt::entity x) {
+                for (x = scene_.parent(x); x != entt::null && !scene_.has<Area>(x);) x = scene_.parent(x);
+                return x;
+            };
+            forEachReference(data, [&](EntityId& id) {
+                const entt::entity to = scene_.findById(id), area = to == entt::null ? to : areaOf(to);
+                if (area != entt::null && !scene_.isWithin(e, area)) add(Level::Hint, "area", e, name(e) + " refers to " + name(to) + ", which is only there while somebody is near the area " + name(area));
+            });
             const MeshRenderer* mesh = scene_.find<MeshRenderer>(e);
             if (const auto* a = scene_.find<Animator>(e)) {
                 if (const std::string problem = animation::problem(*a, animation::rigOf(mesh, a)); !problem.empty()) add(Level::Error, "animation", e, "The animation of " + name(e) + ": " + problem);

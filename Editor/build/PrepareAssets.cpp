@@ -3,6 +3,7 @@
 #include "assets/Lods.h"
 #include "assets/ModelImporter.h"
 #include "assets/Prepared.h"
+#include "assets/TextureCache.h"
 #include "core/Jobs.h"
 
 #include <bc7enc.h>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -44,11 +46,19 @@ uint8_t fromLinear(float l) {
     return table[static_cast<size_t>(std::clamp(l, 0.0f, 1.0f) * 4095.0f + 0.5f)];
 }
 
-Image half(const Image& in, bool srgb) {
+void rows(size_t count, size_t grain, const std::atomic<bool>* cancelled, const std::function<void(size_t, size_t)>& body) {
+    if (!cancelled) return jobs::parallelFor(count, grain, body);
+    for (size_t at = 0; at < count; at += grain) {
+        if (*cancelled) throw std::runtime_error("cancelled");
+        body(at, std::min(at + grain, count));
+    }
+}
+
+Image half(const Image& in, bool srgb, const std::atomic<bool>* cancelled) {
     const auto& linear = toLinear();
     Image       out{std::max(in.width / 2, 1), std::max(in.height / 2, 1), {}, {}};
     out.rgba.resize(size_t(out.width) * size_t(out.height) * 4);
-    jobs::parallelFor(static_cast<size_t>(out.height), 32, [&](size_t begin, size_t end) {
+    rows(static_cast<size_t>(out.height), 32, cancelled, [&](size_t begin, size_t end) {
         for (size_t row = begin; row < end; ++row) {
             const int y  = static_cast<int>(row);
             const int y0 = static_cast<int>(int64_t(y) * in.height / out.height), y1 = std::max(y0 + 1, static_cast<int>(int64_t(y + 1) * in.height / out.height));
@@ -68,14 +78,14 @@ Image half(const Image& in, bool srgb) {
     return out;
 }
 
-void encode(const Image& image, bool srgb, uint8_t* out) {
+void encode(const Image& image, bool srgb, const std::atomic<bool>* cancelled, uint8_t* out) {
     static std::once_flag once;
     std::call_once(once, bc7enc_compress_block_init);
     bc7enc_compress_block_params params;
     bc7enc_compress_block_params_init(&params);
     if (!srgb) bc7enc_compress_block_params_init_linear_weights(&params);  // normals and the like: all channels matter
-    const int columns = (image.width + 3) / 4, rows = (image.height + 3) / 4;
-    jobs::parallelFor(static_cast<size_t>(rows), 4, [&](size_t begin, size_t end) {
+    const int columns = (image.width + 3) / 4, lines = (image.height + 3) / 4;
+    rows(static_cast<size_t>(lines), 4, cancelled, [&](size_t begin, size_t end) {
         uint8_t block[64];
         for (size_t row = begin; row < end; ++row) for (int column = 0; column < columns; ++column) {
             for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {  // the edge continues beyond the picture
@@ -90,16 +100,16 @@ void encode(const Image& image, bool srgb, uint8_t* out) {
 
 }  // namespace
 
-void compress(Image& image, bool srgb) {
+void compress(Image& image, bool srgb, const std::atomic<bool>* cancelled) {
     if (image.rgba.size() != size_t(image.width) * size_t(image.height) * 4 || image.rgba.empty()) throw std::runtime_error("the image is empty");
     std::vector<uint8_t> blocks(Image::blockBytes(image.width, image.height));
     size_t               at = 0;
     Image                level;
     for (const Image* now = &image;;) {
-        encode(*now, srgb, blocks.data() + at);
+        encode(*now, srgb, cancelled, blocks.data() + at);
         at += size_t((now->width + 3) / 4) * size_t((now->height + 3) / 4) * 16;
         if (now->width == 1 && now->height == 1) break;
-        level = half(*now, srgb);
+        level = half(*now, srgb, cancelled);
         now   = &level;
     }
     image.blocks = std::move(blocks);
@@ -107,7 +117,7 @@ void compress(Image& image, bool srgb) {
 }
 
 std::vector<uint8_t> texture(const std::string& path, bool srgb) {
-    Image image = loadImage(path);
+    Image image = texturecache::load(path, srgb);
     if (image.blocks.empty()) compress(image, srgb);
     return prepared::write(image);
 }

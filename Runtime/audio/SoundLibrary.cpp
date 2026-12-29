@@ -28,12 +28,22 @@ Sound& entry(const std::string& path, int& id) {
     return l.sounds[static_cast<size_t>(id)];
 }
 
+}  // namespace
+
 bool loaded(const std::string& path) {
     const auto it = library().byPath.find(path);
     return it != library().byPath.end() && get(it->second).data;
 }
 
-}  // namespace
+std::function<size_t()> read(const std::string& requested) {
+    const std::string path = files::normalized(requested);
+    auto data = std::make_shared<const SoundData>(loadSound(path));
+    return [path, data]() -> size_t {
+        int id = -1;
+        if (!loaded(path)) entry(path, id).data = data;
+        return 0;
+    };
+}
 
 int load(const std::string& requested, std::string& error) {
     const auto known = library().byPath.find(requested);

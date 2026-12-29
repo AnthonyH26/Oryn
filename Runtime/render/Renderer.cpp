@@ -1522,15 +1522,24 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
 
     // ---- What is drawn one by one: transparent objects from back to front, the grid and the outline ----
-    uint32_t next = p.culled;
+    uint32_t                     next = p.culled;
+    std::vector<const Instance*> blended;
     for (const Chunk& c : chunks) {
         for (Direct d : c.blendedDraws) {
-            store(next, c.blended[d.instance]);
-            d.instance = next++;
+            blended.push_back(&c.blended[d.instance]);
+            d.instance = static_cast<uint32_t>(blended.size()) - 1;
             p.blended.push_back(d);
         }
     }
     std::stable_sort(p.blended.begin(), p.blended.end(), [](const Direct& a, const Direct& b) { return a.distance > b.distance; });
+    // In this order in memory, too, so that drawDirect() can draw neighbours with the same shape together.
+    jobs::parallelFor(p.blended.size(), 1024, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            store(next + static_cast<uint32_t>(i), *blended[p.blended[i].instance]);
+            p.blended[i].instance = next + static_cast<uint32_t>(i);
+        }
+    });
+    next += static_cast<uint32_t>(p.blended.size());
 
     const uint32_t firstSettings = next;
     for (const Instance& i : grassSettings) store(next++, i);
@@ -1598,7 +1607,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     frame.stats.lights      = static_cast<uint32_t>(lights.size()) + (sunLight ? 1 : 0);
     frame.stats.shadowMaps  = static_cast<uint32_t>(p.shadows.size());
     frame.stats.drawn       = static_cast<uint32_t>(p.blended.size());
-    frame.stats.drawCalls   = static_cast<uint32_t>(p.blended.size() + p.grid.size() + p.outline.size());
+    frame.stats.drawCalls   = static_cast<uint32_t>(p.grid.size() + p.outline.size());
+    for (size_t i = 0; i < p.blended.size(); ++i) frame.stats.drawCalls += !i || p.blended[i].drawable != p.blended[i - 1].drawable || p.blended[i].lod != p.blended[i - 1].lod;
     frame.stats.triangles   = 0;
     frame.stats.drawCalls += static_cast<uint32_t>(p.grass.size());
     for (const Tufts& t : p.grass) frame.stats.triangles += uint64_t(t.count) * 5 * t.corners / 3;
@@ -1659,10 +1669,13 @@ void Renderer::drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::v
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     const PushData push{0, 1, 0, 0, 0};
     vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
-    for (const Direct& d : draws) {
+    for (size_t i = 0; i < draws.size();) {
+        const Direct& d     = draws[i];
+        uint32_t      count = 1;  // instances of one call are blended in their order, too
+        while (++i < draws.size() && draws[i].drawable == d.drawable && draws[i].lod == d.lod && draws[i].instance == d.instance + count) ++count;
         const GpuScene::Drawable& drawable = gpuScene_.drawables()[d.drawable];
         const auto&               level    = drawable.levels[d.lod];
-        vkCmdDrawIndexed(cmd, level.indexCount, 1, level.firstIndex, drawable.vertexOffset, d.instance);
+        vkCmdDrawIndexed(cmd, level.indexCount, count, level.firstIndex, drawable.vertexOffset, d.instance);
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "assets/Image.h"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -11,7 +12,8 @@
 namespace prepare {
 
 // Fills Image::blocks from the pixels, with all smaller sizes, and drops the pixels. `srgb`: whether it is a colour.
-void compress(Image& image, bool srgb);
+// `cancelled`: then it works on the calling thread only, so that others aren't held up, and throws soon after that becomes true.
+void compress(Image& image, bool srgb, const std::atomic<bool>* cancelled = nullptr);
 
 std::vector<uint8_t> texture(const std::string& path, bool srgb);
 

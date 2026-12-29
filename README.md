@@ -88,6 +88,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   beneath them as a file, whose copies follow its changes. *View > Check Scene* finds mistakes. See [below](#levels-prefabs-and-tests).
 - **Landscapes**: *Add > Terrain* is ground with hills and up to eight materials. Brushes raise, smooth, flatten, roughen and paint it; hills can also be made from a seed or a greyscale
   picture, and materials spread by slope and height. Grass, trees, bushes, rocks and models grow on the materials that you choose, and move in the wind. See [below](#landscapes).
+- **Large worlds** in pieces: a game only loads the areas that are near; see [below](#large-worlds).
 - **Tests of games**: *View > Game Tests* plays scenes by itself and says whether everything happened as it should; see [below](#levels-prefabs-and-tests).
 - **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
 - **Game settings**: what players can change, such as volumes, full screen and keys, with a menu to start from; see [below](#game-settings).
@@ -148,8 +149,11 @@ used, but a build points them out, because they get lost when the folder is move
 - **Memory**: undo steps share all entities that did not change. Opening another scene frees the models and textures that it does not use.
   Only 256 thumbnails are kept in RAM. GPU memory that is still allocated when the engine closes is reported as a leak.
 
-Not there yet: streaming parts of a world or of a texture, and compressed
-textures in GPU memory. Transparent objects are sorted and drawn one by one. When physics cannot keep up, the game runs in slow motion.
+- **Compressed textures** in the editor, too: a new texture is shown at once as it is, and compressed to BC7 in the background. The result is kept in `%LOCALAPPDATA%\Oryn Editor\editor_cache\textures`,
+  by the contents of the picture. Twelve textures of 4096 x 4096 need 742 instead of 1,384 MB of GPU memory with everything else, and the project opens in 0.8 instead of 1.5 s the next time.
+- **An even pace**: with vertical sync, the engine waits until earlier pictures are on the screen (`VK_KHR_present_wait`). Otherwise, frames could come in pairs, which looks like stutter.
+
+Not there yet: textures are always loaded in full size, also for what is far away. When physics cannot keep up, as with 10,000 bodies in one pile, the game runs in slow motion.
 See also [TODO.md](TODO.md).
 
 ## Entities and components
@@ -166,6 +170,7 @@ See also [TODO.md](TODO.md).
 | `ParticleEmitter` | `particles` | Fire, smoke, sparks. Sends them out along the entity's +Y axis |
 | `UiElement` | `ui` | A part of a menu or display. Its place comes from its parent, not from the transform |
 | `Terrain` | `terrain` | Ground with hills, materials and plants; see [below](#landscapes) |
+| `Area` | `area` | What is beneath it is only in a running game while somebody is near; see [below](#large-worlds) |
 | `PlayerController` | `player` | How it walks, jumps and crouches; see [below](#players) |
 | `GameCamera` | `camera` | Shows the game while playing. Looks along the entity's -Z axis |
 | `Animator` | `animation` | Moves a model that has clips |
@@ -197,6 +202,20 @@ A `Terrain` is a grid of heights around its entity: 64 for each tile along a sid
 - **Agents** have the tool `terrain` for the same operations as the brushes, along paths too, and set materials and plants with the component.
 - **Scripts** change the ground with `shape_ground`, and ask with `ground_height` and `ground_layer`. Saved games keep changes. In multiplayer games, changes on the server reach everybody, also those who join later;
   but not the ground of a saved game that the server has loaded.
+
+## Large worlds
+
+An entity with an `Area` component holds a piece of the world: everything beneath it. In a running game, that is only in the scene while the camera or a player is within its distance
+(150 m unless changed) of the outermost things in it. The editor always shows everything.
+
+- **Making them**: *Edit > Split into Areas* sorts a whole scene by squares, and so does the tool `split_into_areas` for agents. Or add the component to an object and drag others onto it. Areas can be in areas.
+- **Without hitches**: models, textures, sounds and collision shapes are prepared on background threads, and at most one area changes per frame. Whoever is suddenly within 10 m, such as after
+  teleporting, gets it at once. `engine_tests benchAreas`: running at 50 m/s through 7,500 objects with 25 different models of 7 MB, the slowest frame of the game takes 2.3 ms, and at most 4 of the models are in memory.
+- **What comes back** is where it was, also if it was moved, and its scripts go on with their values. Meanwhile they are paused. Moving bodies start from rest.
+- **Finished games** and `OrynPlayer` don't even read the files of areas that are far away, and free them afterwards. The editor keeps them.
+- **Always there** are areas in which a player is, and in multiplayer games those with shared entities. A dynamic body or a walking character that is still near keeps its area there.
+- **Scripts** only find what is there. `entity.area_loaded` tells whether an area is. Saved games contain everything.
+- **Not in pieces**: the terrain itself. What comes into view appears at once, so choose the distance larger than one can see, or let fog hide it.
 
 ## Parents and children
 

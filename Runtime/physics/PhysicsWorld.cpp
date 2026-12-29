@@ -1102,6 +1102,20 @@ float PhysicsWorld::jointPosition(const Scene& scene, entt::entity e) const {
     return glm::distance(at(l.a, l.inA.position), at(l.b, l.inB.position));
 }
 
+std::function<PhysicsWorld::Ready()> PhysicsWorld::prepare(const MeshRenderer& mesh, const RigidBody& body, const glm::vec3& scale, bool moving) const {
+    if (mesh.modelPath.empty() || mesh.modelId < 0 || body.shape != RigidBody::Shape::Mesh) return {};
+    const shapes::Key key = shapes::keyOf(&mesh, &body, scale, moving ? shapes::Use::Solid : shapes::Use::Surface);
+    if (impl_->made.count(key)) return {};
+    return [key, scale, moving, model = std::make_shared<const shapes::Geometry>(shapes::geometryOf(mesh.modelId))]() -> Ready {
+        const JPH::Ref<JPH::Shape> shape = shapes::make(*model, scale, moving);
+        return [key, shape](PhysicsWorld& world) { world.impl_->made.try_emplace(key, shape); };
+    };
+}
+
+void PhysicsWorld::forgetShapes() {
+    std::erase_if(impl_->made, [](const auto& s) { return s.second->GetRefCount() == 1; });
+}
+
 void PhysicsWorld::refresh(const Scene& scene, entt::entity e) {
     Impl&              w       = *impl_;
     const entt::entity parent  = scene.parent(e);

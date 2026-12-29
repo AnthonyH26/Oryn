@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 #include <nlohmann/json_fwd.hpp>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -63,6 +64,12 @@ public:
     std::vector<CharacterPlace> correct(const Scene& scene, entt::entity e, const CharacterPlace& at, std::span<const CharacterStep> again);
     // What happened in the last update, in an order that does not depend on threads.
     const std::vector<Contact>& contacts() const;
+
+    // For what comes while the game runs: making the shape of a detailed model takes a while. The function can be called on any thread, and what it returns
+    // on this one; then refresh() finds the shape. Nothing if that isn't worth it. `moving`: a dynamic body, or a part of one.
+    using Ready = std::function<void(PhysicsWorld&)>;
+    std::function<Ready()> prepare(const MeshRenderer& mesh, const RigidBody& body, const glm::vec3& scale, bool moving) const;
+    void                   forgetShapes();  // those that no body has
 
     // After an entity was added, or its components, scale or parent changed: makes the bodies of it and of everything
     // beneath it again. They keep their velocity.

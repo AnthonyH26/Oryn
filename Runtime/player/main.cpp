@@ -138,7 +138,7 @@ void serve(const std::string& path, int port, bool local, bool console, ErrorLog
     Scene       scene;
     Camera      camera;
     std::string message;
-    if (!loadScene(path, state, camera, message)) throw std::runtime_error("Could not open " + path + ": " + message);
+    if (!loadScene(path, state, camera, message, true)) throw std::runtime_error("Could not open " + path + ": " + message);
     if (!message.empty()) log.add(message);
     scene.load(std::move(state));
     Runtime::startServer(port, local);
@@ -218,7 +218,7 @@ int main(int argc, char** argv) {
         Scene         scene;
         Camera        camera;
         std::string   message;
-        if (!loadScene(path, state, camera, message)) throw std::runtime_error("Could not open " + path + ": " + message);
+        if (!loadScene(path, state, camera, message, true)) throw std::runtime_error("Could not open " + path + ": " + message);
         if (!message.empty()) log.add(message);
         scene.load(std::move(state));
 

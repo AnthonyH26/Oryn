@@ -31,6 +31,7 @@
 struct ImDrawData;
 struct ImVec2;
 class PluginManager;
+class TextureCompressor;
 class ThumbnailAtlas;
 class VulkanContext;
 class Window;
@@ -102,6 +103,8 @@ private:
     void drawAgentChanges(std::vector<DebugLine>& lines);  // what agents have just changed
     float agentGlow(EntityId id) const;  // 1 at once, 0 after a few seconds and for everything else
     void drawRepeat();  // copies in a row or grid
+    void drawSplit();
+    void drawArea(entt::entity e);
     void dropSelected();  // onto what is below it
     void drawMultiplayer();
     void drawNavigator(entt::entity e);
@@ -391,6 +394,9 @@ private:
     std::vector<check::Finding>   findings_;
     uint64_t                      checkedStructure_ = 0;
     bool                          showRepeat_ = false;
+    bool                          showSplit_  = false;
+    float                         splitSize_ = 100.0f, splitDistance_ = 150.0f;
+    std::string                   splitDone_;
     glm::ivec3                    repeatCount_{5, 1, 1};
     glm::vec3                     repeatDistance_{0.0f};
     std::vector<oryn::SavedGame>  saves_;       // as read at that time
@@ -437,6 +443,7 @@ private:
     std::unique_ptr<PluginManager>  plugins_;
     std::unique_ptr<AssetDatabase>  assets_;
     std::unique_ptr<ThumbnailAtlas> thumbnails_;
+    std::unique_ptr<TextureCompressor> compressor_;  // null if the graphics card cannot show compressed textures
     std::string                     assetSearch_;
     int                             assetFilter_ = 0;  // all, models, textures, sounds, scripts
     bool                            showAssets_  = true;

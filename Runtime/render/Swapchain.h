@@ -40,7 +40,11 @@ private:
     void createViews();
     void destroyDependents();
 
+    void keepPace();
+
     VulkanContext&                 ctx_;
     void*                          window_;
+    uint64_t                       shown_   = 0;  // pictures given to this swapchain
+    uint64_t                       waitFrom_ = 0;  // before that many, don't wait: the window seems to be covered
     std::unique_ptr<DxgiPresenter> dxgi_;  // instead of a swapchain of Vulkan, if HDR is only possible that way
 };

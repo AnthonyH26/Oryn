@@ -226,6 +226,12 @@ void preloadClips(const std::vector<std::string>& requested) {
 
 uint64_t generation() { return currentGeneration; }
 
+void release(const std::set<int>& models, const std::set<int>& textures) {
+    std::set<std::string> clips;
+    for (const auto& [path, file] : clipFiles()) clips.insert(path);
+    releaseUnused(models, textures, clips);
+}
+
 void releaseUnused(const std::set<int>& models, std::set<int> textures, const std::set<std::string>& usedClips) {
     ++currentGeneration;
     std::erase_if(combined(), [&](const auto& c) {
@@ -259,6 +265,35 @@ int load(const std::string& requested, std::string& error) {
         error = e.what();
         return -1;
     }
+}
+
+bool loaded(const std::string& requested) {
+    if (const auto it = known().find(requested); it != known().end() && get(it->second).loaded) return true;
+    const int id = find(files::normalized(requested));
+    return id >= 0 && get(id).loaded;
+}
+
+std::function<size_t()> read(const std::string& requested) {
+    const std::string path = files::normalized(requested);
+    auto model = std::make_shared<ImportedModel>(importWithLods(path));
+    return [path, model]() -> size_t {
+        if (loaded(path)) return 0;
+        size_t bytes = model->data.vertices.size() * sizeof(Vertex) + model->data.indices.size() * sizeof(uint32_t);
+        for (const ImportedTexture& t : model->textures) bytes += t.image.bytes().size();
+        known()[path] = add(path, std::move(*model));
+        return bytes;
+    };
+}
+
+bool clipsLoaded(const std::string& path) { return clipFiles().count(files::normalized(path)) > 0; }
+
+std::function<size_t()> readClipFile(const std::string& requested) {
+    const std::string path = files::normalized(requested);
+    auto file = std::make_shared<ClipFile>(readClips(path));
+    return [path, file]() -> size_t {
+        clipFiles().emplace(path, std::move(*file));
+        return 0;
+    };
 }
 
 const Asset& get(int id) { return assets().at(static_cast<size_t>(id)); }

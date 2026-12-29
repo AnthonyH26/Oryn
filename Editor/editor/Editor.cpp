@@ -1,5 +1,7 @@
 #include "editor/Editor.h"
 
+#include "build/TextureCompressor.h"
+
 #include "animation/Animation.h"
 #include "core/FileDialog.h"
 #include "core/Window.h"
@@ -120,6 +122,7 @@ Editor::~Editor() {
     testJob_.reset();
     output_.detach(preview_);
     assets_.reset();
+    compressor_.reset();
     vkDeviceWaitIdle(ctx_.device);
     thumbnails_.reset();
     ImGui_ImplVulkan_Shutdown();
@@ -172,6 +175,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawCheck();
     drawTests();
     drawRepeat();
+    drawSplit();
     drawMultiplayer();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 
@@ -272,6 +276,8 @@ void Editor::drawMenuBar() {
         if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, hasSel)) scene_.duplicate(scene_.selected);
         if (ImGui::MenuItem("Duplicate Many...", nullptr, false, hasSel)) showRepeat_ = true;
         ImGui::SetItemTooltip("In a row or grid");
+        if (ImGui::MenuItem("Split into Areas...", nullptr, false, !playing())) showSplit_ = true;
+        ImGui::SetItemTooltip("For large worlds: games then only load what is near");
         if (ImGui::MenuItem("Drop", "End", false, hasSel)) dropSelected();
         ImGui::SetItemTooltip("Lets it down onto what is below it");
         if (ImGui::MenuItem("Delete", "Del", false, hasSel)) removeSelected();
@@ -712,6 +718,7 @@ void Editor::drawInspector() {
     if (!scene_.has<UiElement>(e) || scene_.has<MeshRenderer>(e)) drawTransform(e);
     if (componentSection<UiElement>(e, "User Interface")) drawUi(e);
 
+    if (componentSection<Area>(e, "Area")) drawArea(e);
     if (componentSection<Terrain>(e, "Terrain")) drawTerrain(e);
     if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(e);
     if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
@@ -811,6 +818,7 @@ void Editor::drawAddComponent(entt::entity e) {
     item.operator()<MeshRenderer>("Mesh", "A shape or model that can be seen");
     item.operator()<Surface>("Material", "Colour, roughness, metal and textures of the mesh");
     item.operator()<Terrain>("Terrain", "Hills and plains with several materials. Solid together with static physics");
+    item.operator()<Area>("Area", "What is beneath this object is only loaded while somebody is near");
     item.operator()<Light>("Light", "Point, spot or directional");
     item.operator()<ParticleEmitter>("Particles", "Fire, smoke, sparks and the like");
     item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
@@ -1415,7 +1423,7 @@ void Editor::drawPerformance() {
             if (r.particles) row("Particles", grouped(r.particles), "Moved and drawn by the graphics card");
             row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
             row("GPU memory", number("%.0f MB", static_cast<double>(r.gpuMemoryUsed) / 1048576.0), "Used by meshes, textures and buffers");
-            row("RAM", number("%.0f MB", static_cast<double>(perf_.processMemory) / 1048576.0), "Allocated by the engine");
+            row("RAM", number("%.0f MB", static_cast<double>(perf_.processMemory) / 1048576.0), "Used by the engine alone, without the memory of the graphics card");
             row("CPU threads", std::to_string(perf_.threads), "That share large tasks");
             ImGui::EndTable();
         }

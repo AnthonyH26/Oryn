@@ -5,6 +5,7 @@
 #include "editor/Theme.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/Placement.h"
+#include "scene/SplitAreas.h"
 #include "scene/Prefabs.h"
 #include "runtime/SavedGames.h"
 #include "script/Scripting.h"
@@ -846,6 +847,38 @@ void Editor::drawRepeat() {
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::End();
+}
+
+void Editor::drawSplit() {
+    if (!showSplit_) return;
+    ImGui::SetNextWindowPos(ImVec2(viewportPos_.x + ui::px(60), viewportPos_.y + ui::px(90)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(ui::px(400), 0), ImGuiCond_Always);
+    if (!ImGui::Begin("Split into Areas", &showSplit_, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoResize)) return ImGui::End();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Puts what stands around by itself into areas, by squares. Games then only load the areas that are near. Players, cameras, suns, terrains, menus and shared objects stay as they are.");
+    ImGui::PopTextWrapPos();
+    ImGui::BeginDisabled(playing());
+    ui::propertyLabel("Square");
+    ImGui::DragFloat("##size", &splitSize_, 1.0f, 5.0f, 10000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+    ui::propertyLabel("Loaded within");
+    ImGui::DragFloat("##distance", &splitDistance_, 1.0f, 1.0f, 100000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("So far from the outermost objects of an area");
+    if (ImGui::Button("Split", ImVec2(-FLT_MIN, 0))) {
+        const areas::Split s = areas::split(scene_, splitSize_, splitDistance_);
+        splitDone_ = s.areas ? std::to_string(s.objects) + " objects are in " + std::to_string(s.areas) + (s.areas == 1 ? " new area." : " new areas.") : "There is nothing to put into areas.";
+    }
+    ImGui::EndDisabled();
+    if (!splitDone_.empty()) ImGui::TextDisabled("%s", splitDone_.c_str());
+    ImGui::End();
+}
+
+void Editor::drawArea(entt::entity e) {
+    Area& a = *scene_.find<Area>(e);
+    drag("Loaded within", &a.distance, 1.0f, 1.0f, 100000.0f, "%.0f m", "So far from the outermost objects in it, a game loads what is beneath this object. The editor always shows everything");
+    size_t count = scene_.subtree(e).size() - 1;
+    bool   there = true;
+    if (runtime_) for (const Areas::Info& i : runtime_->areas().list()) if (i.id == scene_.id(e)) count = i.entities, there = i.loaded;
+    ImGui::TextDisabled("%s", (count ? std::to_string(count) + (count == 1 ? " object" : " objects") + (there ? "" : ", not loaded now") : "Drag objects onto this one to put them into it.").c_str());
 }
 
 void Editor::drawCheck() {

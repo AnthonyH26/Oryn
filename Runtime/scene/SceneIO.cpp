@@ -1,6 +1,7 @@
 #include "scene/SceneIO.h"
 
 #include "audio/SoundLibrary.h"
+#include "scene/AssetUse.h"
 #include "core/Jobs.h"
 #include "game/Game.h"
 #include "render/MeshLibrary.h"
@@ -133,7 +134,11 @@ template <> constexpr const char* kKey<Terrain>          = "terrain";
 template <> constexpr const char* kKey<Scripts>          = "scripts";
 template <> constexpr const char* kKey<NetworkObject>    = "network";
 template <> constexpr const char* kKey<PrefabPart>       = "prefab";
+template <> constexpr const char* kKey<Area>             = "area";
 template <> constexpr const char* kKey<Locked>           = "locked";
+
+json toJson(const Area& c, const std::filesystem::path&) { return {{"distance", c.distance}}; }
+void read(const json& j, Area& c, Context&) { SceneJson::read(j, "distance", c.distance, 1.0f, 100000.0f); }
 
 json toJson(const Locked&, const std::filesystem::path&) { return json::object(); }
 void read(const json&, Locked&, Context&) {}
@@ -226,9 +231,9 @@ void read(const json& j, MeshRenderer& c, Context& ctx) {
     if (model.empty()) return;
     std::string error;
     c.modelPath = absolutePath(model, ctx.dir);
-    c.modelId   = MeshLibrary::load(c.modelPath, error);
+    c.modelId   = assets::Later::now() ? -1 : MeshLibrary::load(c.modelPath, error);
     c.block.reset();
-    if (c.modelId < 0) ctx.warning = "Model \"" + model + "\" is missing or unreadable: " + error;
+    if (!error.empty()) ctx.warning = "Model \"" + model + "\" is missing or unreadable: " + error;
 }
 
 json toJson(const Surface& c, const std::filesystem::path& dir) {
@@ -321,8 +326,8 @@ void read(const json& j, Terrain& c, Context& ctx) {
             if (const auto m = in.find("model"); m != in.end() && !m->is_null() && !m->get<std::string>().empty()) {
                 p.modelPath = absolutePath(m->get<std::string>(), ctx.dir);
                 std::string error;
-                p.modelId = MeshLibrary::load(p.modelPath, error);
-                if (p.modelId < 0) ctx.warning = "Model \"" + m->get<std::string>() + "\" is missing or unreadable: " + error;
+                p.modelId = assets::Later::now() ? -1 : MeshLibrary::load(p.modelPath, error);
+                if (!error.empty()) ctx.warning = "Model \"" + m->get<std::string>() + "\" is missing or unreadable: " + error;
             }
             if (p.kind == TerrainPlant::Kind::Model && p.modelPath.empty()) throw std::runtime_error("a plant of the kind \"model\" needs a \"model\"");
             read(in, "layer", p.layer);
@@ -553,8 +558,8 @@ void read(const json& j, UiElement& c, Context& ctx) {
         std::string path, error;
         read(j, "image", path);
         c.image   = path.empty() ? "" : absolutePath(path, ctx.dir);
-        c.imageId = path.empty() ? -1 : TextureLibrary::load(c.image, true, error);
-        if (!path.empty() && c.imageId < 0) ctx.warning = "Image \"" + path + "\" is missing or unreadable: " + error;
+        c.imageId = path.empty() || assets::Later::now() ? -1 : TextureLibrary::load(c.image, true, error);
+        if (!error.empty()) ctx.warning = "Image \"" + path + "\" is missing or unreadable: " + error;
     }
     SceneJson::read(j, "min", c.min, -1e9f, 1e9f);
     SceneJson::read(j, "max", c.max, -1e9f, 1e9f);
@@ -612,8 +617,8 @@ void read(const json& j, ParticleEmitter& c, Context& ctx) {
         std::string path, error;
         read(j, "texture", path);
         c.texture   = path.empty() ? "" : absolutePath(path, ctx.dir);
-        c.textureId = path.empty() ? -1 : TextureLibrary::load(c.texture, true, error);
-        if (!path.empty() && c.textureId < 0) ctx.warning = "Image \"" + path + "\" is missing or unreadable: " + error;
+        c.textureId = path.empty() || assets::Later::now() ? -1 : TextureLibrary::load(c.texture, true, error);
+        if (!error.empty()) ctx.warning = "Image \"" + path + "\" is missing or unreadable: " + error;
     }
 }
 
@@ -721,7 +726,7 @@ void read(const json& j, AudioSource& c, Context& ctx) {
         const std::string file = it->is_null() ? std::string() : it->get<std::string>();
         std::string       error;
         c.path    = file.empty() ? file : absolutePath(file, ctx.dir);
-        c.soundId = file.empty() ? -1 : SoundLibrary::load(c.path, error);
+        c.soundId = file.empty() || assets::Later::now() ? -1 : SoundLibrary::load(c.path, error);
         if (!error.empty()) ctx.warning = "Sound \"" + file + "\" is missing or unreadable: " + error;
     }
     readEnum(j, "start", c.start, soundStartName);
@@ -867,7 +872,7 @@ void read(const json& j, Animator& c, Context& ctx) {
             const std::string path = absolutePath(f.get<std::string>(), ctx.dir);
             std::string       error;
             if (std::find(c.clipFiles.begin(), c.clipFiles.end(), path) != c.clipFiles.end()) continue;
-            if (!MeshLibrary::loadClips(path, error)) ctx.warning = "The animations of \"" + f.get<std::string>() + "\" are missing or unreadable: " + error;
+            if (!assets::Later::now() && !MeshLibrary::loadClips(path, error)) ctx.warning = "The animations of \"" + f.get<std::string>() + "\" are missing or unreadable: " + error;
             c.clipFiles.push_back(path);
         }
     }
@@ -1416,13 +1421,18 @@ json SceneJson::toJson(const SceneState& state, const std::filesystem::path& dir
     return j;
 }
 
-void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& dir, std::string& warning) {
+void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& dir, std::string& warning, bool areasLater) {
     if (!j.is_object() || !j.contains("entities")) throw std::runtime_error("this is not a scene file");
     const int version = j.value("version", 1);
     if (version > kVersion) throw std::runtime_error("the scene was made by a newer version");
 
+    // Only the paths, if some of it is not needed yet.
+    if (areasLater && std::none_of(j["entities"].begin(), j["entities"].end(), [](const json& e) { return e.is_object() && e.contains("area"); })) areasLater = false;
+    std::optional<assets::Later> later;
+    if (areasLater) later.emplace();
+
     // Read all models and textures at once on all cores. Reading the entities below then finds them.
-    {
+    if (!areasLater) {
         std::set<std::string>                  models, clips, sounds;
         std::set<std::pair<std::string, bool>> textures;
         forEachFile(j, [&](FileUse use, json& value, json&) {
@@ -1456,6 +1466,29 @@ void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& di
     }
 
     prefabs::bringUpToDate(loaded.entities, dir, warning);
+    if (areasLater) {
+        later.reset();
+        // Everything that is in no area.
+        std::unordered_map<EntityId, size_t> at;
+        for (size_t i = 0; i < loaded.entities.size(); ++i) at.emplace(loaded.entities[i].id, i);
+        std::vector<EntityData> now;
+        std::vector<size_t>     places;
+        for (size_t i = 0; i < loaded.entities.size(); ++i) {
+            bool   inside = false;
+            size_t x      = i;
+            for (int depth = 0; depth < 1000 && !inside && loaded.entities[x].parent; ++depth) {
+                const auto up = at.find(loaded.entities[x].parent);
+                if (up == at.end()) break;
+                x      = up->second;
+                inside = loaded.entities[x].get<Area>().has_value();
+            }
+            if (inside) continue;
+            places.push_back(i);
+            now.push_back(std::move(loaded.entities[i]));
+        }
+        assets::resolve(now, warning);
+        for (size_t i = 0; i < places.size(); ++i) loaded.entities[places[i]] = std::move(now[i]);
+    }
 
     // Those of the file are all there are.
     if (const auto audio = environment.find("audio"); audio != environment.end() && audio->contains("groups")) loaded.environment.audio.groups.clear();
@@ -1506,7 +1539,7 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
     }
 }
 
-bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::string& message) {
+bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::string& message, bool areasLater) {
     try {
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
         std::ifstream               in(file, std::ios::binary);
@@ -1514,7 +1547,7 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         json j = json::parse(in);
         SceneState  loaded;
         std::string warning;
-        SceneJson::read(j, loaded, file.parent_path(), warning);
+        SceneJson::read(j, loaded, file.parent_path(), warning, areasLater);
 
         Camera     cam = camera;
         const json jc  = j.value("camera", json::object());

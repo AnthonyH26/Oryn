@@ -315,6 +315,10 @@ class Terrain(Component):
     layers: list[dict]  # name, color, colorMap, normalMap, metallicRoughnessMap, size, roughness, metallic, variation
     plants: list[dict]  # name, kind, model, layer, amount, height, variation, color, tipColor, maxSlope, patches, wind, distance, trunk, seed
 
+class Area(Component):
+    """What is beneath the entity is only in the scene while the camera or a player is near. See Entity.area_loaded."""
+    distance: float  # metres from the outermost things in it
+
 class Camera(Component):
     mode: Literal["fixed", "follow", "firstPerson", "thirdPerson"]
     target: int | Entity | None  # reads as an id, see game.entity()
@@ -445,6 +449,7 @@ class Entity:
     ui: Ui | None
     particles: Particles | None
     terrain: Terrain | None
+    area: Area | None
     camera: Camera | None
     animation: Animation | None
     attachment: Attachment | None
@@ -520,6 +525,10 @@ class Entity:
 
     def get_script(self, name: str = "") -> Any:
         """The running script whose class has this name, or the first one; None if there is none."""
+    @property
+    def area_loaded(self) -> bool:
+        """For an entity with an area: whether what is in it is in the scene now. game.find() and children only know what is there."""
+
     # In a multiplayer game.
     @property
     def owner(self) -> int:

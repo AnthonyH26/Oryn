@@ -185,6 +185,8 @@ public:
     entt::entity duplicate(entt::entity e);
     bool         locked(entt::entity e) const;  // itself or something above it
     void         remove(entt::entity e);
+    void         removeChildren(entt::entity e);
+    void         addChildren(entt::entity e, std::span<const EntityData> all);  // with their ids and everything beneath them, parents first; to the end
     void         clear();
     void         startNew();  // clear() and a sun, as nothing can be seen without light
 

@@ -109,6 +109,7 @@ public:
     // the one at this computer, as it is without a connection. And what its owner does with keys, mouse and gamepad: on the server that of
     // every player, elsewhere only that of the own one.
     uint32_t     owner() const;
+    bool         areaLoaded() const;  // of one with an Area: whether what is in it is in the scene now
     bool         mine() const;
     const Input& input() const;
 

@@ -1,5 +1,7 @@
 #include "scene/Components.h"
 
+#include "scene/AssetUse.h"
+
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 
@@ -212,8 +214,8 @@ bool assignTexture(Surface& s, TextureSlot slot, const std::string& path, std::s
         return true;
     }
     const std::string full = files::normalized(path);
-    const int         id   = TextureLibrary::load(full, slot == TextureSlot::Color, error);
-    if (id < 0) return false;
+    const int         id   = assets::Later::now() ? -1 : TextureLibrary::load(full, slot == TextureSlot::Color, error);
+    if (id < 0 && !assets::Later::now()) return false;
     if (ref.path.empty() && slot == TextureSlot::Color) s.color = glm::vec3(1.0f);
     if (ref.path.empty() && slot == TextureSlot::MetallicRoughness) s.roughness = s.metallic = 1.0f;
     if (slot == TextureSlot::Color) s.gradient = false;

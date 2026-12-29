@@ -4,7 +4,9 @@
 #include "animation/Animation.h"
 #include "assets/ModelImporter.h"
 #include "assets/Sound.h"
+#include "assets/TextureCache.h"
 #include "audio/SoundLibrary.h"
+#include "build/TextureCompressor.h"
 #include "core/FileDialog.h"
 #include "core/Window.h"
 #include "editor/Theme.h"
@@ -90,6 +92,8 @@ std::string Editor::defaultAssetFolder() {
 void Editor::initAssets() {
     assets_     = std::make_unique<AssetDatabase>(defaultAssetFolder(), files::toUtf8(files::settingsFile("editor_cache")));
     thumbnails_ = std::make_unique<ThumbnailAtlas>(ctx_);
+    if (ctx_.bc7Supported) texturecache::open(files::toUtf8(files::settingsFile("editor_cache") / "textures"));
+    if (texturecache::isOpen()) compressor_ = std::make_unique<TextureCompressor>();
 }
 
 bool Editor::setAssetFolder(const std::string& path, std::string& message) {
@@ -131,6 +135,7 @@ std::string Editor::playerModel() const {
 
 // Picks up finished previews, and imports assets again that were changed by another program.
 void Editor::updateAssets() {
+    if (compressor_) compressor_->update();
     std::vector<std::string> changed = assets_->update();
     if (!playing() && !changedPrefabs_.empty()) {
         changed.insert(changed.end(), changedPrefabs_.begin(), changedPrefabs_.end());

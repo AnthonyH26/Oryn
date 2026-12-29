@@ -19,6 +19,7 @@
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
 #include "script/Scripting.h"
+#include "scene/SplitAreas.h"
 #include "terrain/TerrainEdit.h"
 
 #include <stb_image_write.h>
@@ -373,6 +374,8 @@ json makeEntityProperties() {
                  {"additive", flag("true: adds its light to what is behind it, like fire; false: covers it, like smoke")}, {"lit", flag("By the lights of the scene; without any it is black")},
                  {"detail", number("0 = smooth and round, 1 = ragged", 0, 1)}, {"attached", flag("The particles move along with the entity")},
                  {"texture", text("Image file instead of the round spot; paths work as for `model`; \"\" = none")}})},
+            {"area", component("For large worlds: in a game, what is beneath this entity is only in the scene while the camera or a player is near; its files are loaded in the background, and freed afterwards. Its scripts pause meanwhile and keep their values. The editor always shows everything. The tool `split_into_areas` makes them for a whole scene",
+                {{"distance", number("Metres from the outermost things in it, default 150", 1, 100000)}})},
             {"terrain", component("Ground with hills and several materials, around the entity. A new one is flat and 255 m long, and gets a static rigidBody. The tool `terrain` shapes and paints it",
                 {{"tiles", {{"type", "integer"}, {"minimum", 1}, {"maximum", TerrainData::kMostTiles}, {"description", "Along each side, default 4; one has 64 heights along its side. With another number, the landscape around the middle stays"}}},
                  {"spacing", number("Metres from one height to the next, default 1: the terrain is (64 * tiles - 1) * spacing long. 2 for large landscapes, 0.5 for fine ones", 0.05, 50)},
@@ -569,6 +572,8 @@ json makeDefinitions() {
               {"distance", vector3("From one to the next along each axis, in metres. Omitted or 0: side by side")},
               {"positions", {{"type", "array"}, {"items", vector3("Position in the world")}, {"maxItems", placement::kMostCopies}, {"description", "Instead of count: one copy at each"}}},
               {"rest", flag("Lets each copy down onto what is below it, such as uneven ground")}}, {"entity"}),
+        tool("split_into_areas", "Split into areas", "For large worlds: puts what stands around by itself into new entities with an `area`, by squares, so that games only load what is near. Players, cameras, suns, terrains, menus, shared and locked entities, very large ones and those that others refer to stay as they are.",
+             {{"size", number("Side of a square in metres, default 100", 5, 10000)}, {"distance", number("Of each area, default 150", 1, 100000)}}, none),
         tool("prefab", "Prefabs", "An entity with everything beneath it as a file, which can be placed many times: a house, a lamp, an enemy with its scripts. All copies follow when the file changes, except in what was changed about a copy itself; its name and place are always its own. "
              "make: saves an entity as a new prefab and turns it into the first copy. place: adds copies. apply: saves a copy, with what you changed and added, as its prefab, so that all copies in all scenes follow. revert: makes a copy like the file again. unlink: makes a copy ordinary entities. changes: what differs from the file in each part of a copy. "
              "To change a prefab, change one copy and apply it. Undo brings back the scene, but not the file. Scripts place them with game.place().",
@@ -864,6 +869,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "create_entities") return createEntities(args, summary);
     if (name == "update_entities") return updateEntities(args, summary);
     if (name == "duplicate_entities") return duplicateEntities(args, summary);
+    if (name == "split_into_areas") return splitIntoAreas(args, summary);
     if (name == "prefab") return prefab(args, summary);
     if (name == "check_scene") return checkScene(args, summary);
     if (name == "delete_entities") return deleteEntities(args, summary);
@@ -1438,6 +1444,14 @@ json AgentTools::duplicateEntities(const json& args, std::string& summary) {
     for (const entt::entity copy : made) list.push_back({{"id", host_.scene().id(copy)}, {"name", host_.scene().name(copy)}, {"position", SceneJson::toJson(host_.scene().world(copy).position)}});
     summary = "duplicated " + host_.scene().name(e) + (made.size() == 1 ? "" : " " + std::to_string(made.size()) + " times");
     return {{"created", std::move(list)}};
+}
+
+json AgentTools::splitIntoAreas(const json& args, std::string& summary) {
+    requireEditable();
+    areas::Split s;
+    transaction(host_, [&](Scene& scene) { s = areas::split(scene, std::clamp(args.value("size", 100.0f), 5.0f, 10000.0f), std::clamp(args.value("distance", 150.0f), 1.0f, 100000.0f)); });
+    summary = "split the scene into " + std::to_string(s.areas) + " areas";
+    return {{"areas", s.areas}, {"entities", s.objects}};
 }
 
 json AgentTools::prefab(const json& args, std::string& summary) {

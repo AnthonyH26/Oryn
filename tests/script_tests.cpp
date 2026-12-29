@@ -399,7 +399,7 @@ class Parity(Script):
     Play p;
     p.add("Parity", {{path, {{"source", scripting::api()}, {"known", known}}}});
     p.run(0.05f);
-    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 17);
+    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 18);
 }
 
 // A menu with one script for all of its buttons.

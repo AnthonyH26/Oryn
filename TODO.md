@@ -5,7 +5,7 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Larger worlds](#1-larger-worlds) | **Next.** Loading in pieces, memory, and speed in large scenes. Terrain, plants and hidden objects are [done](#terrain-and-plants) |
+| **1** | [Larger worlds](#1-larger-worlds) | **Next.** Textures in the size that is needed, and very many bodies. Loading in pieces is done, as are [terrain and plants](#terrain-and-plants) |
 | 2 | [More for the picture](#2-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
 | 3 | [Editor](#3-editor) | Working faster, and visual tools |
 | 4 | [Automatic builds and tests](#4-automatic-builds-and-tests) | Comes last |
@@ -17,11 +17,13 @@ them it uses, and a game without them neither shows nor pays for them.
 
 ## 1. Larger worlds
 
-- [ ] **Streaming**: large worlds cannot be loaded in pieces, and textures are always loaded at full size.
-- [ ] **Compressed textures in GPU memory** in the editor, too. Finished games have them.
-- [ ] **Transparent objects** are sorted on the CPU and drawn one by one (`Renderer::prepare`, `drawDirect`).
-- [ ] **RAM in small scenes**: about 90 MB more than before the GPU-driven renderer (529 MB instead of 436 MB with 400 objects).
-      The cause has not been measured. The shadow maps were not it: they are only as large as needed now.
+- [x] **Worlds in pieces**: objects with an *Area* component are loaded and freed while the game runs, without hitches.
+- [x] **Compressed textures** in the editor, too, made in the background and kept.
+- [x] **Transparent objects** of the same shape that follow each other are drawn together. 4,000 glass cubes: 4 instead of 2,384 draw calls, but only about 10 % less work for the CPU.
+- [x] **RAM in small scenes**: the number was misleading. Windows adds the memory on the graphics card to what a program has reserved. About 150 MB are really in RAM; that is shown now.
+- [ ] **RAM shared with the graphics card**: about 126 MB more, even in a small scene, which the editor doesn't show. Whether that can be less has not been looked into.
+- [ ] **Textures in the size that is needed**: always in full size today, also far away. Small sizes first, the full one when something is near.
+- [ ] **Areas**: moving bodies start from rest when they come back; those with shared entities are always there; the terrain itself isn't in pieces; what is far away is missing instead of simpler.
 - [ ] **Slow motion when physics cannot keep up**: about 10,000 bodies in one pile take around 15 ms per step.
 
 ## 2. More for the picture

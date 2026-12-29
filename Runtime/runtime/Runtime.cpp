@@ -3,6 +3,7 @@
 #include "audio/SoundLibrary.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
+#include "render/TextureLibrary.h"
 #include "scene/Prefabs.h"
 #include "render/SkyLibrary.h"
 #include "runtime/SavedGames.h"
@@ -12,6 +13,7 @@
 #include "terrain/TerrainEdit.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -79,9 +81,14 @@ const char* oryn::eventTypeName(Event::Type type) {
     return kNames[static_cast<int>(type)];
 }
 
-void releaseUnusedAssets(const Scene& scene) {
-    std::set<int>         models, textures, sounds;
+namespace {
+struct Used {
+    std::set<int>         models, textures;
     std::set<std::string> clips;
+};
+Used usedAssets(const Scene& scene) {
+    Used u;
+    auto& [models, textures, clips] = u;
     for (const auto [e, mesh] : scene.registry().view<const MeshRenderer>().each()) models.insert(mesh.modelId);
     for (const auto [e, surface] : scene.registry().view<const Surface>().each()) {
         for (const auto* map : {&surface.colorMap, &surface.normalMap, &surface.metallicRoughnessMap}) textures.insert(map->id);
@@ -93,10 +100,35 @@ void releaseUnusedAssets(const Scene& scene) {
         for (const TerrainPlant& p : land.plants) if (p.modelId >= 0) models.insert(p.modelId);
         for (const TerrainLayer& l : land.layers) for (const auto* map : {&l.colorMap, &l.normalMap, &l.metallicRoughnessMap}) textures.insert(map->id);
     }
-    MeshLibrary::releaseUnused(models, std::move(textures), clips);
+    return u;
+}
+}  // namespace
+
+void releaseUnusedAssets(const Scene& scene) {
+    Used          used = usedAssets(scene);
+    std::set<int> sounds;
+    MeshLibrary::releaseUnused(used.models, std::move(used.textures), used.clips);
     for (const auto [e, source] : scene.registry().view<const AudioSource>().each()) sounds.insert(source.soundId);
     SoundLibrary::releaseUnused(sounds);
     SkyLibrary::releaseUnused(scene.environment.skyId);
+}
+
+void releaseAssets(const Scene& scene, const std::set<std::string>& models, const std::set<std::pair<std::string, bool>>& textures) {
+    if (models.empty() && textures.empty()) return;
+    const Used    used = usedAssets(scene);
+    std::set<int> keep, keepTextures = used.textures;
+    std::set<int> free;
+    const auto    maps = [](const Material& m) { return std::array{m.baseColorMap, m.metallicRoughnessMap, m.normalMap, m.occlusionMap, m.emissiveMap}; };
+    for (int id = 0; id < MeshLibrary::count(); ++id) {
+        const MeshLibrary::Asset& a = MeshLibrary::get(id);
+        if (used.models.count(id) || !models.count(a.path)) keep.insert(id);
+        else for (const Material& m : a.materials) for (const int map : maps(m)) free.insert(map);
+    }
+    for (int id = 0; id < TextureLibrary::count(); ++id) {
+        const TextureLibrary::Texture& t = TextureLibrary::get(id);
+        if (!free.count(id) && !textures.count({t.path, t.srgb})) keepTextures.insert(id);
+    }
+    MeshLibrary::release(keep, std::move(keepTextures));
 }
 
 Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::string& sceneFile)
@@ -112,6 +144,11 @@ Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::s
 void Runtime::begin(const nlohmann::ordered_json* saved) {
     restored_ = saved != nullptr;
     if (shared_) shared_->sceneStarted(!saved);
+    {
+        std::set<EntityId> there;
+        if (saved && saved->contains("areas")) for (const auto& id : saved->at("areas")) there.insert(id.get<EntityId>());
+        areas_.start(saved && saved->contains("areas") ? &there : nullptr);
+    }
     physics_.emplace(scene_, saved ? &saved->at("physics") : nullptr);
     navigators_.emplace();
     if (!scene_.registry().view<Navigator>().empty()) navigators_->ground(scene_);  // while nobody waits for it
@@ -157,7 +194,7 @@ void Runtime::changeScene() {
     SceneState        state;
     Camera            camera = camera_;
     std::string       message;
-    if (!loadScene(path, state, camera, message)) {
+    if (!loadScene(path, state, camera, message, freeUnused)) {
         oryn::Event e;
         e.type = oryn::Event::Type::Error;
         e.text = "The scene " + files::fileName(path) + " could not be loaded: " + message;
@@ -386,7 +423,7 @@ bool Runtime::saveGame(const std::string& name, std::string& problem) {
     try {
         std::vector<std::string>    problems;
         const std::filesystem::path base = root();
-        json                        file = SceneJson::toJson(scene_.state(), base), values = json::object();
+        json                        file = SceneJson::toJson(areas_.whole(), base), values = json::object();
         for (const auto& [key, value] : values_) values[key] = SceneJson::toJson(value);
         // A ground that is like in the file of a scene isn't kept again.
         const SavedGames        saved(savesFolder());
@@ -394,7 +431,9 @@ bool Runtime::saveGame(const std::string& name, std::string& problem) {
         for (json& e : file["entities"]) {
             const auto it = e.find("terrain");
             if (it == e.end()) continue;
-            const TerrainPtr ground = scene_.find<Terrain>(scene_.findById(e["id"].get<EntityId>()))->ground;
+            const auto       id     = e["id"].get<EntityId>();
+            const EntityData* away  = areas_.find(id);
+            const TerrainPtr ground = away ? away->get<Terrain>()->ground : scene_.find<Terrain>(scene_.findById(id))->ground;
             const auto       known  = terrain::origin(ground);
             const auto       inside = known ? files::toPath(known->first).lexically_relative(base) : std::filesystem::path();
             if (known && !inside.empty()) {
@@ -412,7 +451,7 @@ bool Runtime::saveGame(const std::string& name, std::string& problem) {
             std::replace(scene.begin(), scene.end(), '\\', '/');
         }
         file["game"] = {{"scene", scene}, {"time", time_}, {"timeScale", timeScale_}, {"random", random_}, {"nextTimer", nextTimer_}, {"values", std::move(values)},
-                        {"nextEntity", scene_.nextId()}, {"physics", physics_->save(scene_)}, {"navigators", navigators_->save()}, {"audio", audio_->save(scene_, base)},
+                        {"nextEntity", scene_.nextId()}, {"areas", areas_.there()}, {"physics", physics_->save(scene_)}, {"navigators", navigators_->save()}, {"audio", audio_->save(scene_, base)},
                         {"particles", particles_.save()}, {"animations", animation::save(scene_)}, {"cameras", director_.save(camera_)}, {"scripts", scripts_ ? scripts_->save(problems) : json()}};
         const double now = static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) / 1000.0;
         saved.write({name, game_.scene(), now, static_cast<float>(time_)}, file);
@@ -452,7 +491,7 @@ bool Runtime::loadGame(const std::string& name, std::string& problem) {
             (*it)["data"] = SavedGames(savesFolder()).groundFile(name);
             (*it)["part"] = (*it)["saved"];
         }
-        SceneJson::read(file, state, base, problem);
+        SceneJson::read(file, state, base, problem, freeUnused);
         std::set<EntityId> ids;
         for (const EntityData& e : state.entities) if (e.id == 0 || !ids.insert(e.id).second) throw std::runtime_error("the file is damaged");
     } catch (const std::exception& e) {
@@ -610,6 +649,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     time_ += deltaSeconds;
     updateNetwork();
     if (shared_) shared_->receive(realSeconds);
+    areas_.update();
     input_.lookAlong(camera_.rotation ? *camera_.rotation * glm::vec3(0.0f, 0.0f, -1.0f) : glm::normalize(camera_.target - camera_.position()));
 
     // Cameras that the user turns, and the view that circles the player without a camera.
@@ -1059,6 +1099,7 @@ ORYN_COMPONENT(Terrain);
 ORYN_COMPONENT(Scripts);
 ORYN_COMPONENT(NetworkObject);
 ORYN_COMPONENT(PrefabPart);
+ORYN_COMPONENT(Area);
 ORYN_COMPONENT(Locked);
 #undef ORYN_COMPONENT
 
@@ -1119,6 +1160,7 @@ uint32_t Entity::owner() const {
     ORYN_ENTITY(0);
     return runtime_->shared_ ? runtime_->shared_->owner(e) : 0;
 }
+bool Entity::areaLoaded() const { return !runtime_ || runtime_->areas_.loaded(id_); }
 bool Entity::mine() const {
     ORYN_ENTITY(false);
     return !runtime_->shared_ || runtime_->shared_->mine(e);

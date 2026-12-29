@@ -10,6 +10,7 @@ struct Image {
     std::vector<uint8_t> rgba;  // 8 bits per channel, top row first
     // Instead of that, in finished games: compressed for the GPU as BC7, all sizes down to 1 x 1 one after another.
     std::vector<uint8_t> blocks;
+    std::string          key;  // of the TextureCache, if it can go there
 
     const std::vector<uint8_t>& bytes() const { return blocks.empty() ? rgba : blocks; }
     static size_t               levels(int width, int height);

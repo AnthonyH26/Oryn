@@ -11,6 +11,7 @@ namespace scripting {
 struct Sleep {
     bool     now        = false;  // it runs there, not here
     bool     everywhere = false;  // it says that it runs on all computers
+    bool     away       = false;  // its area is not in the scene; see Areas
     EntityId entity     = 0;
 };
 
@@ -42,6 +43,7 @@ public:
     void                update(float deltaSeconds) override;
     void                event(const oryn::Event& e) override;
     void                changed(EntityId entity) override;
+    void                away(EntityId entity, bool away) override;
     void                remoteChanged(EntityId entity) override;
     json                shared(EntityId entity) override;
     void                share(EntityId entity, const json& values) override;
@@ -82,7 +84,7 @@ private:
         Module*     module = nullptr;
         nb::object  self;
         nb::object  callbacks[kCallbacks];
-        bool        started = false, gone = false;
+        bool        started = false, gone = false, loadMissed = false;  // on_load() has to wait
         Problem     problem;  // it has stopped, if there is one
         std::shared_ptr<Sleep>    asleep = std::make_shared<Sleep>();  // runs on the server instead
         std::vector<std::string> shares;  // attributes that everybody has
@@ -95,7 +97,8 @@ private:
         oryn::Event::Type    type  = oryn::Event::Type::Log;
         EntityId             only  = 0;
     };
-    std::function<void()> once(std::shared_ptr<Later> f);
+    const Scripts*        scriptsOf(EntityId entity) const;  // also of one whose area is away
+    std::function<void()> once(std::shared_ptr<Later> f, oryn::TimerId id);
     std::function<void()> again(std::shared_ptr<Later> f, oryn::TimerId id);
     oryn::ListenerId      listen(std::shared_ptr<Later> f, oryn::Event::Type type, EntityId only, oryn::ListenerId id = 0);  // 0 = a new one
     void                  keep(Registered r);

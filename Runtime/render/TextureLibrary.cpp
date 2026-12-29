@@ -1,12 +1,15 @@
 #include "render/TextureLibrary.h"
 
 #include "assets/Files.h"
+#include "assets/TextureCache.h"
 #include "core/Jobs.h"
 
 #include <algorithm>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace TextureLibrary {
 namespace {
@@ -31,7 +34,7 @@ int load(const std::string& requested, bool srgb, std::string& error) {
     const std::string path = files::normalized(requested);
     if (const int id = find(path, srgb); id >= 0 && get(id).loaded) return id;
     try {
-        return put(path, loadImage(path), srgb, {});
+        return put(path, texturecache::load(path, srgb), srgb, {});
     } catch (const std::exception& e) {
         error = e.what();
         return -1;
@@ -68,13 +71,30 @@ void preload(const std::vector<Request>& requests) {
     jobs::parallelFor(todo.size(), 1, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             try {
-                images[i] = loadImage(todo[i].path);
+                images[i] = texturecache::load(todo[i].path, todo[i].srgb);
             } catch (const std::exception&) {
                 // load() reports it.
             }
         }
     });
     for (size_t i = 0; i < todo.size(); ++i) if (images[i]) put(todo[i].path, std::move(*images[i]), todo[i].srgb, {});
+}
+
+bool loaded(const std::string& requested, bool srgb) {
+    if (const int id = find(requested, srgb); id >= 0 && get(id).loaded) return true;
+    const int id = find(files::normalized(requested), srgb);
+    return id >= 0 && get(id).loaded;
+}
+
+std::function<size_t()> read(const std::string& requested, bool srgb) {
+    const std::string path = files::normalized(requested);
+    auto image = std::make_shared<Image>(texturecache::load(path, srgb));
+    return [path, srgb, image]() -> size_t {
+        if (loaded(path, srgb)) return 0;
+        const size_t bytes = image->bytes().size();
+        put(path, std::move(*image), srgb, {});
+        return bytes;
+    };
 }
 
 void releaseUnused(const std::set<int>& used) {
@@ -89,14 +109,20 @@ void releaseUnused(const std::set<int>& used) {
 
 const Texture& get(int id) { return textures().at(static_cast<size_t>(id)); }
 int            count() { return static_cast<int>(textures().size()); }
-void           releasePixels(int id) { textures().at(static_cast<size_t>(id)).image = {}; }
+
+std::function<void(int, Image&&)> uploaded;
+
+void releasePixels(int id) {
+    Image image = std::exchange(textures().at(static_cast<size_t>(id)).image, {});
+    if (uploaded) uploaded(id, std::move(image));
+}
 
 bool reload(const std::string& path, std::string& error) {
     for (const bool srgb : {true, false}) {
         const int id = find(path, srgb);
         if (id < 0 || !get(id).loaded) continue;
         try {
-            put(path, loadImage(path), srgb, get(id).sampler);
+            put(path, texturecache::load(path, srgb), srgb, get(id).sampler);
         } catch (const std::exception& e) {
             error = e.what();
             return false;

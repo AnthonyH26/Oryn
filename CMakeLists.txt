@@ -264,6 +264,7 @@ add_library(assets STATIC
     Runtime/assets/Image.cpp
     Runtime/assets/Sound.cpp
     Runtime/assets/Prepared.cpp
+    Runtime/assets/TextureCache.cpp
     Runtime/assets/Compression.cpp
     Runtime/assets/ModelImporter.cpp
     Runtime/assets/GltfImporter.cpp
@@ -361,6 +362,9 @@ add_library(runtime STATIC
     Runtime/network/Session.cpp
     Runtime/runtime/Runtime.cpp
     Runtime/runtime/SharedWorld.cpp
+    Runtime/runtime/Areas.cpp
+    Runtime/scene/AssetUse.cpp
+    Runtime/scene/SplitAreas.cpp
     Runtime/runtime/TestPlayers.cpp
     Runtime/runtime/SavedGames.cpp
     Runtime/project/Project.cpp
@@ -490,7 +494,7 @@ file(CONFIGURE OUTPUT ${REDIST_FILES}/licences.txt CONTENT "${LICENCES}" @ONLY)
 # Making a finished game from a project: only for the editor and the tests.
 add_library(bc7enc STATIC ${bc7enc_SOURCE_DIR}/bc7enc.c)
 target_include_directories(bc7enc SYSTEM PUBLIC ${bc7enc_SOURCE_DIR})
-add_library(building STATIC Editor/build/GameBuilder.cpp Editor/build/PrepareAssets.cpp)
+add_library(building STATIC Editor/build/GameBuilder.cpp Editor/build/PrepareAssets.cpp Editor/build/TextureCompressor.cpp)
 engine_settings(building)
 target_include_directories(building PUBLIC Editor)
 target_link_libraries(building PUBLIC runtime PRIVATE bc7enc meshoptimizer)
@@ -577,7 +581,7 @@ add_executable(engine_tests
     tests/audio_tests.cpp
     tests/script_tests.cpp
     tests/project_tests.cpp
-    tests/terrain_tests.cpp tests/block_tests.cpp tests/ui_tests.cpp tests/network_tests.cpp tests/players_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
+    tests/terrain_tests.cpp tests/area_tests.cpp tests/block_tests.cpp tests/ui_tests.cpp tests/network_tests.cpp tests/players_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
     tests/recovery_tests.cpp tests/picture_tests.cpp
     Editor/editor/Recovery.cpp
     Editor/core/FileTypes.cpp)
@@ -593,6 +597,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite terrain blocks prefabs gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite terrain areas blocks prefabs gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

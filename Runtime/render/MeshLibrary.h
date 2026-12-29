@@ -7,6 +7,7 @@
 #include "render/Mesh.h"
 
 #include <filesystem>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -36,7 +37,14 @@ void         preload(const std::vector<std::string>& paths);
 // Frees all models except those with these ids, all textures except theirs and `textures`, and all other clip files. Only when nothing, such
 // as an undo step, can bring back others.
 void         releaseUnused(const std::set<int>& models, std::set<int> textures, const std::set<std::string>& clipFiles = {});
+void         release(const std::set<int>& keepModels, const std::set<int>& keepTextures);  // the rest of the models and textures; clips stay
 const Asset& get(int id);
+// For loading while a game runs: read() can be called on any thread, and throws. What it returns has to be called on the main thread, adds the model
+// unless it is there by then, and says how many bytes it has.
+bool                    loaded(const std::string& path);
+std::function<size_t()> read(const std::string& path);
+bool                    clipsLoaded(const std::string& path);
+std::function<size_t()> readClipFile(const std::string& path);
 int          count();
 // Imports the models again that use one of these files. Returns the names of those that were updated. If a file
 // cannot be read, the old model stays and `error` is set.

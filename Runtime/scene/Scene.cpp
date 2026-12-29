@@ -397,6 +397,27 @@ void Scene::remove(entt::entity e) {
     ++structure_;
 }
 
+void Scene::removeChildren(entt::entity e) {
+    const auto all = subtree(e);
+    if (all.size() < 2) return;
+    const auto first = order_.begin() + (all.data() - order_.data()) + 1, last = first + static_cast<std::ptrdiff_t>(all.size() - 1);
+    for (auto it = first; it != last; ++it) {
+        if (selected == *it) selected = entt::null;
+        byId_.erase(id(*it));
+        registry_.destroy(*it);
+    }
+    order_.erase(first, last);
+    ++structure_;
+}
+
+void Scene::addChildren(entt::entity e, std::span<const EntityData> all) {
+    const size_t              end = indexOf(e) + subtree(e).size();
+    std::vector<entt::entity> made;
+    made.reserve(all.size());
+    for (const EntityData& d : all) made.push_back(create(d));
+    order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(end), made.begin(), made.end());
+}
+
 void Scene::clear() {
     setState({}, 0);
     colorIndex_ = 0;

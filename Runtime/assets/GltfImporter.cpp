@@ -1,6 +1,7 @@
 // glTF 2.0 (.gltf with separate or embedded files, and .glb).
 #include "assets/Compression.h"
 #include "assets/ModelImporter.h"
+#include "assets/TextureCache.h"
 #include "core/Jobs.h"
 
 #include <cgltf.h>
@@ -377,16 +378,20 @@ private:
         std::map<size_t, std::vector<uint8_t>> external;
         std::map<size_t, std::string>          problems;
         struct Encoded {
-            size_t         image;
+            size_t         use;
             const uint8_t* bytes;
             size_t         size;
+            bool           srgb;
             Image          decoded;
             std::string    error;
         };
+        // The same image can be a colour for one texture and data for another; those differ once they are compressed.
+        const auto useOf = [&](size_t texture) { return textureImages_[texture] * 2 + (model_.textures[texture].srgb ? 1u : 0u); };
         std::vector<Encoded> encoded;
         std::set<size_t>     pending;
-        for (size_t image : textureImages_) {
-            if (pending.count(image) || problems.count(image)) continue;
+        for (size_t t = 0; t < textureImages_.size(); ++t) {
+            const size_t image = textureImages_[t], use = useOf(t);
+            if (pending.count(use) || problems.count(use)) continue;
             const cgltf_image& im = data_->images[image];
             try {
                 const uint8_t* bytes = nullptr;
@@ -395,43 +400,44 @@ private:
                     bytes = cgltf_buffer_view_data(im.buffer_view);
                     size  = im.buffer_view->size;
                 } else if (im.uri) {
-                    auto& file = external[image] = readUri(im.uri);
+                    auto& file = external[image];
+                    if (file.empty()) file = readUri(im.uri);
                     bytes      = file.data();
                     size       = file.size();
                 }
                 if (!bytes) throw std::runtime_error("it has no data");
-                encoded.push_back({image, bytes, size, {}, {}});
-                pending.insert(image);
+                encoded.push_back({use, bytes, size, model_.textures[t].srgb, {}, {}});
+                pending.insert(use);
             } catch (const std::exception& e) {
-                problems[image] = e.what();
+                problems[use] = e.what();
             }
         }
         std::map<size_t, Image> images;
         jobs::parallelFor(encoded.size(), 1, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; ++i) {
                 try {
-                    encoded[i].decoded = decodeImage(encoded[i].bytes, encoded[i].size);
+                    encoded[i].decoded = texturecache::decode(encoded[i].bytes, encoded[i].size, encoded[i].srgb);
                 } catch (const std::exception& e) {
                     encoded[i].error = *e.what() ? e.what() : "it could not be decoded";
                 }
             }
         });
         for (Encoded& e : encoded) {
-            if (e.error.empty()) images[e.image] = std::move(e.decoded);
-            else problems[e.image] = e.error;
+            if (e.error.empty()) images[e.use] = std::move(e.decoded);
+            else problems[e.use] = e.error;
         }
         std::map<size_t, int> remaining;
-        for (size_t image : textureImages_) ++remaining[image];
+        for (size_t t = 0; t < textureImages_.size(); ++t) ++remaining[useOf(t)];
         for (size_t t = 0; t < textureImages_.size(); ++t) {
-            const size_t image = textureImages_[t];
-            if (const auto p = problems.find(image); p != problems.end()) {
+            const size_t use = useOf(t);
+            if (const auto p = problems.find(use); p != problems.end()) {
                 importers::note(model_, "the texture \"" + model_.textures[t].name + "\" is missing: " + p->second);
                 model_.textures[t].image = {1, 1, {255, 255, 255, 255}};
                 for (Material& m : model_.materials) if (m.normalMap == static_cast<int>(t)) m.normalMap = -1;
-            } else if (--remaining[image] == 0) {
-                model_.textures[t].image = std::move(images[image]);
+            } else if (--remaining[use] == 0) {
+                model_.textures[t].image = std::move(images[use]);
             } else {
-                model_.textures[t].image = images[image];
+                model_.textures[t].image = images[use];
             }
         }
     }

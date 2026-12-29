@@ -28,6 +28,15 @@ using Key = std::tuple<int, int, Use, float, float, float, int, int, float, floa
 Key                  keyOf(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land = nullptr);
 JPH::Ref<JPH::Shape> make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land = nullptr);
 
+// What is needed of a model to make its shape on another thread, while models come and go on the main thread.
+struct Geometry {
+    std::vector<glm::vec3> positions;
+    std::vector<uint32_t>  indices;
+    glm::vec3              half{0.5f};
+};
+Geometry             geometryOf(int modelId);
+JPH::Ref<JPH::Shape> make(const Geometry& model, const glm::vec3& scale, bool moving);  // like the other one for a body with the shape of its mesh
+
 struct Edge {
     glm::vec3 from, to;
 };

@@ -251,6 +251,20 @@ void VulkanContext::createDevice() {
     sharesWithDirect3D                  = std::all_of(std::begin(sharing), std::end(sharing), [&](const char* e) { return deviceExtensionAvailable(physicalDevice, e); });
     if (sharesWithDirect3D) extensions.insert(extensions.end(), std::begin(sharing), std::end(sharing));
 
+    VkPhysicalDevicePresentIdFeaturesKHR   ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+    VkPhysicalDevicePresentWaitFeaturesKHR waits{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
+    if (deviceExtensionAvailable(physicalDevice, VK_KHR_PRESENT_ID_EXTENSION_NAME) && deviceExtensionAvailable(physicalDevice, VK_KHR_PRESENT_WAIT_EXTENSION_NAME)) {
+        ids.pNext = &waits;
+        VkPhysicalDeviceFeatures2 offered{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        offered.pNext = &ids;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &offered);
+        waitsForPictures = ids.presentId && waits.presentWait;
+    }
+    if (waitsForPictures) {
+        extensions.insert(extensions.end(), {VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_PRESENT_WAIT_EXTENSION_NAME});
+        f12.pNext = &ids;
+    }
+
     VkDeviceCreateInfo createInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     createInfo.pNext                   = &f2;
     createInfo.queueCreateInfoCount    = 1;

@@ -3,6 +3,7 @@
 #include "assets/Image.h"
 #include "render/Material.h"
 
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -33,10 +34,15 @@ struct Request {
     bool        srgb;
 };
 void           preload(const std::vector<Request>& requests);
+// For loading while a game runs; see MeshLibrary::read().
+bool                    loaded(const std::string& path, bool srgb);
+std::function<size_t()> read(const std::string& path, bool srgb);
 void           releaseUnused(const std::set<int>& used);  // see MeshLibrary
 const Texture& get(int id);
 int            count();
-void           releasePixels(int id);
+void           releasePixels(int id);  // once they are on the GPU
+// Gets them then, if it is set.
+extern std::function<void(int id, Image&& image)> uploaded;
 // Reloads a changed file if it is in use. Returns false with `error` set if that failed (the old image stays).
 bool           reload(const std::string& path, std::string& error);
 

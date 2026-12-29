@@ -112,6 +112,7 @@ void Swapchain::create(VkExtent2D windowExtent, VkSwapchainKHR oldSwapchain) {
     ci.oldSwapchain     = oldSwapchain;
     VK_CHECK(vkCreateSwapchainKHR(ctx_.device, &ci, nullptr, &handle));
     vkDestroySwapchainKHR(ctx_.device, oldSwapchain, nullptr);
+    shown_ = waitFrom_ = 0;
 
     uint32_t count = 0;
     vkGetSwapchainImagesKHR(ctx_.device, handle, &count, nullptr);
@@ -145,12 +146,27 @@ VkSemaphoreSubmitInfo Swapchain::drawn(uint32_t image) const {
 VkResult Swapchain::present(uint32_t image) {
     if (dxgi_) return dxgi_->present(image);
     VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    const uint64_t   number = ++shown_;
+    VkPresentIdKHR   id{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
+    id.swapchainCount = 1;
+    id.pPresentIds    = &number;
+    if (ctx_.waitsForPictures) info.pNext = &id;
     info.waitSemaphoreCount = 1;
     info.pWaitSemaphores    = &renderFinished[image];
     info.swapchainCount     = 1;
     info.pSwapchains        = &handle;
     info.pImageIndices      = &image;
-    return vkQueuePresentKHR(ctx_.queue, &info);
+    const VkResult result = vkQueuePresentKHR(ctx_.queue, &info);
+    if (result == VK_SUCCESS && vsync && ctx_.waitsForPictures) keepPace();
+    return result;
+}
+
+// Waits until all but the last two pictures have been on the screen. Otherwise two frames can follow each other at once and then both
+// wait for two refreshes of the screen, again and again: as many pictures as usual, but everything seems to stutter.
+void Swapchain::keepPace() {
+    constexpr uint64_t kLongest = 50'000'000;  // ns
+    if (shown_ < 3 || shown_ < waitFrom_) return;
+    if (vkWaitForPresentKHR(ctx_.device, handle, shown_ - 2, kLongest) == VK_TIMEOUT) waitFrom_ = shown_ + 120;
 }
 
 VkImageMemoryBarrier2 Swapchain::toPresent(uint32_t image) const {

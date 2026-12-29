@@ -581,6 +581,14 @@ struct PrefabPart {
     bool operator==(const PrefabPart&) const = default;
 };
 
+// What is beneath the entity is only there while the camera or a player is near, so that a world can be larger than what fits into memory. The editor
+// always shows everything; see Areas for what happens in a game.
+struct Area {
+    float distance = 150.0f;  // metres from the outermost things in it
+
+    bool operator==(const Area&) const = default;
+};
+
 // In the editor, neither the entity nor what is beneath it can be selected in the viewport, changed or deleted, by agents either, until the user
 // unlocks it. Games don't care.
 struct Locked {
@@ -599,7 +607,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Locked>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Area, Locked>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {

@@ -119,6 +119,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "size",
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
     {"terrain", {"tiles", "spacing", "layers", "plants"}},
+    {"area", {"distance"}},
     {"scripts", {"files"}},
     {"network", {"movement", "animation", "owner", "stays"}}};
 
@@ -521,6 +522,7 @@ NB_MODULE(oryn, m) {
                 e.get().shapeGround(change.dump(), files::toUtf8(currentFolder()), everybody.value_or(host().forEverybody())); }, "op"_a, nb::kw_only(), "everybody"_a = nb::none(), "values"_a)
         .def_prop_ro("owner", [](const PyEntity& e) { return e.get().owner(); })
         .def_prop_ro("mine", [](const PyEntity& e) { return e.get().mine(); })
+        .def_prop_ro("area_loaded", [](const PyEntity& e) { return e.get().areaLoaded(); })
         .def_prop_ro("input", [](const PyEntity& e) { return PyInput{e.id, e.game}; })
         .def("stop", [](const PyEntity& e) { e.get().stop(); })
         .def_prop_ro("navigating", [](const PyEntity& e) { return e.get().navigating(); })
