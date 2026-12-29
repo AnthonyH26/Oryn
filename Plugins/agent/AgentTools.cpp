@@ -19,6 +19,7 @@
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
 #include "script/Scripting.h"
+#include "terrain/TerrainEdit.h"
 
 #include <stb_image_write.h>
 
@@ -372,6 +373,22 @@ json makeEntityProperties() {
                  {"additive", flag("true: adds its light to what is behind it, like fire; false: covers it, like smoke")}, {"lit", flag("By the lights of the scene; without any it is black")},
                  {"detail", number("0 = smooth and round, 1 = ragged", 0, 1)}, {"attached", flag("The particles move along with the entity")},
                  {"texture", text("Image file instead of the round spot; paths work as for `model`; \"\" = none")}})},
+            {"terrain", component("Ground with hills and several materials, around the entity. A new one is flat and 255 m long, and gets a static rigidBody. The tool `terrain` shapes and paints it",
+                {{"tiles", {{"type", "integer"}, {"minimum", 1}, {"maximum", TerrainData::kMostTiles}, {"description", "Along each side, default 4; one has 64 heights along its side. With another number, the landscape around the middle stays"}}},
+                 {"spacing", number("Metres from one height to the next, default 1: the terrain is (64 * tiles - 1) * spacing long. 2 for large landscapes, 0.5 for fine ones", 0.05, 50)},
+                 {"layers", {{"type", "array"}, {"minItems", 1}, {"maxItems", TerrainData::kLayers}, {"description", "All its materials; what is not painted has the first. Default: Grass, Rock, Earth, Sand, without textures. Those with a name that is there already keep what is not given"},
+                             {"items", {{"type", "object"}, {"required", {"name"}}, {"additionalProperties", false}, {"properties", {{"name", text("Such as Snow")}, {"color", vector3("sRGB, 0 to 1; multiplied with the texture, so white for one with its own colours")},
+                                        {"colorMap", text("Image file; paths work as for `model`")}, {"normalMap", text("OpenGL style normal map")}, {"metallicRoughnessMap", text("Green = roughness, blue = metallic")},
+                                        {"size", number("Metres after which the textures repeat, default 4", 0.05, 1000)}, {"roughness", number("Default 0.95", 0, 1)}, {"metallic", number("Default 0", 0, 1)},
+                                        {"variation", number("How much brighter and darker some places are, default 0.35", 0, 1)}}}}}}},
+                 {"plants", {{"type", "array"}, {"maxItems", Terrain::kMostPlants}, {"description", "All kinds of plants on it. They stand at places that follow from these numbers, so no entity is needed for each one. Those with a name that is there already keep what is not given; [] removes all"},
+                             {"items", {{"type", "object"}, {"required", {"name"}}, {"additionalProperties", false}, {"properties", {{"name", text("Such as Meadow")}, {"kind", choice("Default grass. The defaults of the others suit the kind", {"grass", "tree", "conifer", "bush", "rock", "model"})},
+                                        {"model", text("kind model: file, as for `model`")}, {"layer", text("Name of the material that they grow on; painting with it makes them grow, with another one vanish. \"\" (default) = all")},
+                                        {"amount", number("So many on 100 m², where they grow. Default for grass 1600, for trees 0.4, bushes 1.5; other than grass at most 100", 0, 10000)}, {"height", number("Metres. Default for grass 0.35, trees 8, conifers 12, bushes 1.1, rocks 0.8, a model 0 = its own size", 0, 200)},
+                                        {"variation", number("How much their heights differ", 0, 0.95)}, {"color", vector3("sRGB; multiplied with the colours of a model")}, {"tipColor", vector3("Of grass, sRGB")}, {"maxSlope", number("Degrees; none on steeper ground", 0, 90)},
+                                        {"patches", number("Only on this part of the ground, in irregular patches such as woods; 1 = everywhere", 0, 1)}, {"wind", number("How much the wind of the scene moves them, 1 = usual", 0, 10)},
+                                        {"distance", number("Metres up to which they are seen. Less is faster: grass 70, trees 700", 1, 10000)}, {"trunk", number("Metres: the radius that is solid for bodies and characters; 0 = one can walk through. Not for grass. Default for trees 0.25, rocks 0.5", 0, 50)},
+                                        {"seed", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1000000000}, {"description", "Another number puts them at other places"}}}}}}}}}})},
             {"navigator", component("Walks by itself, climbing stairs and avoiding others: to where change_game (goTo) or a script (entity.go_to) sends it, or after target. The way is found on the ground and on static bodies; see find_path. For characters such as enemies; the keyboard doesn't control it. New models with walking clips get suitable animations and speed. When it is there: event arrive",
                 {{"speed", number("m/s, default 3.5", 0, 100)}, {"acceleration", number("m/s², default 20", 0.1, 10000)}, {"turnSpeed", number("Degrees per second at which its +Z turns to where it walks, default 720; 0 = keeps its direction", 0, 100000)},
                  {"stopDistance", number("Metres from the goal at which it stops, default 0.3", 0, 1000)},
@@ -436,7 +453,7 @@ std::string lowerCase(std::string s) {
 
 const char* AgentTools::instructions() {
     return "Controls a running 3D game engine whose editor a person may be using at the same time; they see every change live.\n"
-           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, animation, light, rigidBody, joint, player, navigator, camera, sound, listener, attachment, ui, particles, scripts), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
+           "World: metres, Y up, ground at y = 0. Entities are made of components (mesh, material, animation, light, rigidBody, joint, player, navigator, camera, sound, listener, attachment, ui, particles, terrain, scripts), which can be combined freely, and can have a parent; their position, rotation and scale are then relative to it. An entity without components can group others. Start with get_scene. After visual changes, call screenshot to check the result.\n"
            "Batch changes: each call to create_entities, update_entities or delete_entities is applied completely or not at all, and is one undo step.\n"
            "To test gameplay, use step_simulation, which advances physics by an exact time and reports what moved, then control_play with "
            "\"stop\" to restore the scene. The scene cannot be edited while playing, but change_game acts on the running game. saved_games keeps a moment of it to go on from there again.\n"
@@ -576,6 +593,7 @@ json makeDefinitions() {
               {"bloom", number("Glow around what is very bright, such as flames and materials with a high emissive. 0 = none; 0.3 is usual and what new scenes have", 0, 5)},
               {"occlusion", number("How much darker corners and places where things touch are. 0 = none; 1 is natural and what new scenes have", 0, 4)},
               {"shadowDistance", number("Metres up to which the sun casts shadows, default 120. The farther, the less sharp", 5, 5000)},
+              {"wind", number("m/s, default 3; moves the plants of terrains", 0, 100)}, {"windDirection", number("Degrees: where it blows to; 0 = along -Z, 90 = along +X", -360, 360)},
               {"sky", text("Picture of all directions, twice as wide as high, best a .hdr file. It is seen behind everything, lights the scene even without a sun, and is reflected. \"\" = none. Absolute or relative to the scene file")},
               {"skyBrightness", number("Default 1", 0, 1000)}, {"skyRotation", number("Degrees around the vertical axis", -36000, 36000)},
               {"fog", number("Density per metre, default 0 = none; 0.03 is light", 0, 10)},
@@ -633,6 +651,26 @@ json makeDefinitions() {
               {"actions", {{"type", "object"}, {"description", "control: what they hold from now on, as in step_simulation; {} lets go"}}}, {"move", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2}, {"description", "control: instead of the action Move, the direction in the world [x, z]"}}},
               {"click", {{"type", {"string", "integer"}}, {"description", "control: a button, toggle or field of their user interface"}}}, {"type", text("control: into the field that was clicked")},
               {"delay", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1000}, {"description", "connection: milliseconds for each message, so twice as much there and back"}}}, {"loss", number("connection: percent of messages that get lost and have to be sent again", 0, 50)}}, none),
+        tool("terrain", "Shape terrain",
+             "Shapes and paints an entity with a terrain, and tells how high it is. All changes are applied one after the other, completely or not at all, as one undo step; also while playing, for that game only. "
+             "A good order: landscape or heightMap for the whole, cover for the materials (rock on steep slopes, sand near the water, earth in patches), `plants` of the component (with update_entities) for grass and trees on some of them, flatten for places to build on and for roads, paint along the same path, then screenshot. "
+             "Things that stand there already don't move along: place them afterwards, with `rest`. Without changes, it only answers.",
+             {{"entity", {{"type", {"string", "integer"}}, {"description", "Name, or id from get_scene. Can be left out if there is only one terrain"}}},
+              {"changes", {{"type", "array"}, {"maxItems", kMaxBatch}, {"items", {{"type", "object"}, {"required", {"op"}}, {"additionalProperties", false}, {"properties",
+                  {{"op", choice("landscape: new hills everywhere. heightMap: heights from a picture. cover: paints a layer by slope and height. The others are a brush at a place or along a path: raise (strength in metres, negative digs), smooth, flatten (to `height`), roughen (bumps of `strength` metres), paint", {"landscape", "heightMap", "cover", "raise", "smooth", "flatten", "roughen", "paint"})},
+                   {"at", vector2("Brush: [x, z] in the world")},
+                   {"path", {{"type", "array"}, {"minItems", 1}, {"maxItems", 1000}, {"items", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 3}}}, {"description", "Brush, instead of at: places [x, z] that a line leads through, such as a road, river or ridge; or [x, y, z] with the height that flatten makes there, for a road that rises evenly"}}},
+                   {"radius", number("Brush: metres, default 8", 0.1, 10000)}, {"falloff", number("Brush: the part of the radius over which it fades out, default 0.7; 0 = hard edge", 0, 1)},
+                   {"strength", number("raise and roughen: metres, default 1. Others: 0 to 1 = all the way (default)", -5000, 5000)},
+                   {"height", number("flatten: world height; without it, as high as the ground is at each place now. landscape: metres from the lowest to the highest places, default 30", -10000, 10000)},
+                   {"grain", number("roughen: metres of a bump, default 6", 0.1, 1000)}, {"layer", {{"type", {"string", "integer"}}, {"description", "paint and cover: name of the material"}}},
+                   {"slope", vector2("cover: [from, to] in degrees; 0 = level")}, {"heights", vector2("cover: [from, to] in the world")}, {"patches", number("cover: only this part of it, in irregular patches; default 1", 0, 1)},
+                   {"seed", {{"type", "integer"}, {"minimum", 0}, {"maximum", 1000000000}, {"description", "landscape and cover: another number gives another result"}}},
+                   {"hills", number("landscape: metres from one hill to the next, default 150", 1, 20000)}, {"roughness", number("landscape: default 0.45", 0, 1)}, {"ridges", number("landscape: 0 = round hills (default), 1 = mountains with sharp crests", 0, 1)},
+                   {"erosion", number("landscape: how long rain has washed valleys into it, default 0.3", 0, 1)}, {"flat", number("landscape: metres around the middle that stay flat", 0, 10000)},
+                   {"file", text("heightMap: greyscale picture, best with 16 bits: .png, .r16, .raw; paths work as for `model`")}, {"low", number("heightMap: world height of black, default 0", -10000, 10000)}, {"high", number("heightMap: world height of white, default 100", -10000, 10000)}}}}}}},
+              {"ask", {{"type", "array"}, {"maxItems", 1000}, {"items", vector2("[x, z]")}, {"description", "Places of which you want to know height, slope and material"}}},
+              {"overview", {{"type", "integer"}, {"minimum", 2}, {"maximum", 64}, {"description", "Also returns the heights of a grid of so many places along each side"}}}}, none),
         tool("raycast", "Cast ray",
              "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers. To put something on the ground, `rest` of create_entities is easier.",
              {{"rays", {{"type", "array"}, {"maxItems", kMaxBatch}, {"items", {{"type", "object"}, {"additionalProperties", false}, {"properties", {{"from", vector3("")}, {"direction", vector3("")}, {"to", vector3("")}, {"distance", {{"type", "number"}}}}}}}, {"description", "Several at once instead of from, direction and to; the answer has them in the same order"}}},
@@ -836,6 +874,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "saved_games") return savedGames(args, summary);
     if (name == "multiplayer") return multiplayer(args, summary);
     if (name == "raycast") return raycast(args, summary);
+    if (name == "terrain") return terrain(args, summary);
     if (name == "find_path") return findPath(args, summary);
     if (name == "get_ui") return getUi(summary);
     if (name == "get_model") {
@@ -1278,6 +1317,8 @@ entt::entity AgentTools::makeEntity(const json& description, const std::filesyst
         Transform t;
         t.position = {0, 2, 5};
         e          = scene.addCamera(parsed.get<GameCamera>()->mode, t);
+    } else if (given("terrain")) {
+        e = scene.addTerrain({0, 0, 0});
     } else if (given("sound")) {
         e = scene.addSound(parsed.get<AudioSource>()->path, parsed.get<AudioSource>()->soundId, {host_.camera().target.x, 1.0f, host_.camera().target.z});
     } else if (const auto& ui = parsed.get<UiElement>()) {
@@ -1775,6 +1816,80 @@ json AgentTools::getUi(std::string& summary) const {
     }
     summary = "looked at the user interface";
     return {{"screen", {ui.units().x, ui.units().y}}, {"elements", std::move(list)}, {"pointerFree", ui.interactive()}};
+}
+
+json AgentTools::terrain(const json& args, std::string& summary) {
+    Scene&       scene = host_.scene();
+    entt::entity e     = entt::null;
+    if (args.contains("entity")) e = findEntity(args["entity"]);
+    else {
+        const auto all = scene.registry().view<const Terrain>();
+        if (all.size() != 1) throw std::runtime_error(all.empty() ? "there is no terrain; create_entities makes one: {\"name\": \"Terrain\", \"terrain\": {}}" : "there are several terrains; say which \"entity\"");
+        e = *all.begin();
+    }
+    if (!scene.has<Terrain>(e)) throw std::runtime_error("\"" + scene.name(e) + "\" has no terrain");
+    const json changes = args.value("changes", json::array());
+    summary            = "read the terrain";
+    if (!changes.empty()) {
+        if (!host_.isPlaying()) requireEditable();
+        Terrain    land = *scene.find<Terrain>(e);
+        const auto dir  = baseDir(host_.sceneFile());
+        for (size_t i = 0; i < changes.size(); ++i) {
+            try {
+                terrain::edit(land, scene.world(e), changes[i], dir);
+            } catch (const std::exception& x) {
+                throw std::runtime_error("changes[" + std::to_string(i) + "]: " + x.what() + " (nothing was changed)");
+            }
+        }
+        if (Runtime* game = host_.runtime()) game->game().entity(scene.id(e)).set(land);
+        else {
+            const EntityId id = scene.id(e);
+            transaction(host_, [&](Scene& s) { s.find<Terrain>(s.findById(id))->ground = land.ground; });
+            e = scene.findById(id);
+        }
+        summary = "shaped " + scene.name(e);
+    }
+
+    const Terrain&       land = *scene.find<Terrain>(e);
+    const TerrainData&   g    = *land.ground;
+    const WorldTransform at   = scene.world(e);
+    const auto           round2 = [](float v) { return std::round(double(v) * 100.0) / 100.0; };
+    json                 result = {{"entity", {{"id", scene.id(e)}, {"name", scene.name(e)}}}, {"size", round2(g.size() * at.scale.x)}, {"lowest", round2(at.position.y + g.low() * at.scale.y)}, {"highest", round2(at.position.y + g.high() * at.scale.y)}};
+    std::vector<double>  share(TerrainData::kLayers, 0.0);
+    const int            step = std::max(g.side() / 256, 1);
+    double               sum  = 0.0;
+    for (int z = 0; z < g.side(); z += step) for (int x = 0; x < g.side(); x += step) {
+        const auto w = g.weights(x, z);
+        for (size_t k = 0; k < w.size(); ++k) share[std::min(k, land.layers.size() - 1)] += w[k];
+        sum += 255.0;
+    }
+    for (size_t k = 0; k < land.layers.size(); ++k) result["covers"][land.layers[k].name] = std::round(share[k] / sum * 1000.0) / 10.0;  // percent
+    if (args.contains("ask")) {
+        json& places = result["places"] = json::array();
+        for (const json& p : args["ask"]) {
+            const glm::vec3 w(p.at(0).get<float>(), 0.0f, p.at(1).get<float>());
+            const auto      h = land.heightAt(at, w);
+            if (!h) { places.push_back({{"at", p}, {"beside", true}}); continue; }
+            const glm::vec3 l = glm::conjugate(at.rotation) * (w - at.position) / at.scale;
+            const glm::vec3 n = glm::normalize(at.rotation * (g.normalAt({l.x, l.z}) / at.scale));
+            places.push_back({{"at", p}, {"height", round2(*h)}, {"slope", std::round(glm::degrees(std::acos(std::clamp(n.y, -1.0f, 1.0f))))}, {"layer", land.layers[static_cast<size_t>(land.layerAt(at, w))].name}});
+        }
+    }
+    if (args.contains("overview")) {
+        const int   n    = std::clamp(args["overview"].get<int>(), 2, 64);
+        const float half = g.size() * 0.5f;
+        json        rows = json::array();
+        for (int z = 0; z < n; ++z) {
+            json row = json::array();
+            for (int x = 0; x < n; ++x) {
+                const glm::vec2 p = -half + glm::vec2(x, z) / static_cast<float>(n - 1) * g.size();
+                row.push_back(std::round(double(at.position.y + g.heightAt(p) * at.scale.y) * 10.0) / 10.0);
+            }
+            rows.push_back(std::move(row));
+        }
+        result["overview"] = {{"from", {round2(at.position.x - half * at.scale.x), round2(at.position.z - half * at.scale.z)}}, {"to", {round2(at.position.x + half * at.scale.x), round2(at.position.z + half * at.scale.z)}}, {"heights", std::move(rows)}, {"note", "one row for each z, from the first x to the last"}};
+    }
+    return result;
 }
 
 json AgentTools::findPath(const json& args, std::string& summary) const {

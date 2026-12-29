@@ -9,6 +9,7 @@
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
 #include "scene/SceneJson.h"
+#include "terrain/TerrainEdit.h"
 
 #include <algorithm>
 #include <chrono>
@@ -88,6 +89,10 @@ void releaseUnusedAssets(const Scene& scene) {
     for (const auto [e, ui] : scene.registry().view<const UiElement>().each()) textures.insert(ui.imageId);
     for (const auto [e, particles] : scene.registry().view<const ParticleEmitter>().each()) textures.insert(particles.textureId);
     for (const auto [e, animator] : scene.registry().view<const Animator>().each()) clips.insert(animator.clipFiles.begin(), animator.clipFiles.end());
+    for (const auto [e, land] : scene.registry().view<const Terrain>().each()) {
+        for (const TerrainPlant& p : land.plants) if (p.modelId >= 0) models.insert(p.modelId);
+        for (const TerrainLayer& l : land.layers) for (const auto* map : {&l.colorMap, &l.normalMap, &l.metallicRoughnessMap}) textures.insert(map->id);
+    }
     MeshLibrary::releaseUnused(models, std::move(textures), clips);
     for (const auto [e, source] : scene.registry().view<const AudioSource>().each()) sounds.insert(source.soundId);
     SoundLibrary::releaseUnused(sounds);
@@ -383,6 +388,23 @@ bool Runtime::saveGame(const std::string& name, std::string& problem) {
         const std::filesystem::path base = root();
         json                        file = SceneJson::toJson(scene_.state(), base), values = json::object();
         for (const auto& [key, value] : values_) values[key] = SceneJson::toJson(value);
+        // A ground that is like in the file of a scene isn't kept again.
+        const SavedGames        saved(savesFolder());
+        std::vector<TerrainPtr> grounds;
+        for (json& e : file["entities"]) {
+            const auto it = e.find("terrain");
+            if (it == e.end()) continue;
+            const TerrainPtr ground = scene_.find<Terrain>(scene_.findById(e["id"].get<EntityId>()))->ground;
+            const auto       known  = terrain::origin(ground);
+            const auto       inside = known ? files::toPath(known->first).lexically_relative(base) : std::filesystem::path();
+            if (known && !inside.empty()) {
+                (*it)["data"] = files::toUtf8(inside);
+                (*it)["part"] = known->second;
+            } else {
+                (*it)["saved"] = grounds.size();
+                grounds.push_back(ground);
+            }
+        }
         std::string scene;
         if (!sceneFile_.empty()) {
             const std::filesystem::path path = files::toPath(sceneFile_), relative = path.lexically_relative(base);
@@ -393,7 +415,8 @@ bool Runtime::saveGame(const std::string& name, std::string& problem) {
                         {"nextEntity", scene_.nextId()}, {"physics", physics_->save(scene_)}, {"navigators", navigators_->save()}, {"audio", audio_->save(scene_, base)},
                         {"particles", particles_.save()}, {"animations", animation::save(scene_)}, {"cameras", director_.save(camera_)}, {"scripts", scripts_ ? scripts_->save(problems) : json()}};
         const double now = static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) / 1000.0;
-        SavedGames(savesFolder()).write({name, game_.scene(), now, static_cast<float>(time_)}, file);
+        saved.write({name, game_.scene(), now, static_cast<float>(time_)}, file);
+        saved.keepGrounds(name, grounds);
         problem.clear();
         for (const std::string& p : problems) problem += (problem.empty() ? "" : "\n") + p;
         return true;
@@ -422,6 +445,12 @@ bool Runtime::loadGame(const std::string& name, std::string& problem) {
                 const auto inside = files::toPath(files::normalized(files::toUtf8(base / files::toPath(value.get<std::string>())))).lexically_relative(base);
                 if (inside.empty() || *inside.begin() == "..") throw std::runtime_error("it wants to run a script that does not belong to the game: " + value.get<std::string>());
             });
+        }
+        for (json& e : file.at("entities")) {
+            const auto it = e.find("terrain");
+            if (it == e.end() || !it->is_object() || !it->contains("saved")) continue;
+            (*it)["data"] = SavedGames(savesFolder()).groundFile(name);
+            (*it)["part"] = (*it)["saved"];
         }
         SceneJson::read(file, state, base, problem);
         std::set<EntityId> ids;
@@ -969,7 +998,7 @@ std::optional<C> Entity::get() const {
 }
 // Which components decide about the body.
 template <typename C>
-constexpr bool kPhysical = std::is_same_v<C, RigidBody> || std::is_same_v<C, MeshRenderer> || std::is_same_v<C, PlayerController> || std::is_same_v<C, Navigator>;
+constexpr bool kPhysical = std::is_same_v<C, RigidBody> || std::is_same_v<C, MeshRenderer> || std::is_same_v<C, Terrain> || std::is_same_v<C, PlayerController> || std::is_same_v<C, Navigator>;
 
 template <typename C>
 void Entity::set(const C& component) {
@@ -1026,6 +1055,7 @@ ORYN_COMPONENT(AudioSource);
 ORYN_COMPONENT(AudioListener);
 ORYN_COMPONENT(UiElement);
 ORYN_COMPONENT(ParticleEmitter);
+ORYN_COMPONENT(Terrain);
 ORYN_COMPONENT(Scripts);
 ORYN_COMPONENT(NetworkObject);
 ORYN_COMPONENT(PrefabPart);
@@ -1074,6 +1104,16 @@ void Entity::burst(int count, bool everybody) {
     ORYN_ENTITY();
     runtime_->particles_.burst(scene, e, count);
     if (everybody && runtime_->shared_) runtime_->shared_->burst(id_, count);
+}
+void Entity::shapeGround(const std::string& change, const std::string& folder, bool everybody) {
+    ORYN_ENTITY();
+    const Terrain* now = scene.find<Terrain>(e);
+    if (!now) throw std::runtime_error("the entity has no terrain");
+    Terrain land = *now;
+    auto    j    = SceneJson::json::parse(change);
+    terrain::edit(land, scene.world(e), j, files::toPath(folder));
+    set(land);
+    if (everybody && runtime_->shared_) runtime_->shared_->ground(id_, std::move(j), folder);
 }
 uint32_t Entity::owner() const {
     ORYN_ENTITY(0);

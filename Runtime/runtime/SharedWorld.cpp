@@ -32,7 +32,7 @@ constexpr size_t   kPast      = 180;
 constexpr uint32_t kOriginal  = 0x80000000u, kLocal = 0x40000000u, kPlace = 0x3FFFFFFFu;  // kinds of references
 
 enum class Kind : uint8_t { Things, Motion, Answer };
-enum class Thing : uint8_t { World, Created, Complete, Changed, Removed, Moved, Played, Values, Called, Sound, Silent, Burst, File, FileStops };
+enum class Thing : uint8_t { World, Created, Complete, Changed, Removed, Moved, Played, Values, Called, Sound, Silent, Burst, File, FileStops, Ground };
 enum class Up : uint8_t { Commands, Call };  // from the players
 
 // So exactly it is sent, and used here as well.
@@ -144,6 +144,7 @@ void SharedWorld::sceneStarted(bool fromFile) {
     waiting_ = false;
     pilots_.clear();
     told_.clear();
+    shaped_.clear();
     sounds_.clear();
     ownersMarked_ = 0;
     if (following()) sleepAll();
@@ -508,6 +509,20 @@ void SharedWorld::silent(EntityId e, float fade) {
 void SharedWorld::burst(EntityId e, int count) {
     if (guests()) told_.push_back({0, [=, this] { if (const uint32_t n = reference(e)) batch_ << Thing::Burst << n << static_cast<int32_t>(count); }});
 }
+void SharedWorld::ground(EntityId e, json change, const std::string& folder) {
+    if (following()) return;
+    if (const auto it = change.find("file"); it != change.end()) {
+        std::string file = files::toUtf8(files::toPath(files::normalized(files::toUtf8(files::toPath(folder) / files::toPath(it->get<std::string>())))).lexically_relative(runtime_.root()));
+        std::replace(file.begin(), file.end(), '\\', '/');
+        if (!safeFile(file)) return trouble("The others don't get heights from a file that does not belong to the game");
+        *it = file;
+    }
+    shaped_.push_back({e, change.dump()});
+    if (guests()) told_.push_back({0, [this, i = static_cast<uint32_t>(shaped_.size() - 1)] { writeShaped(i); }});
+}
+void SharedWorld::writeShaped(uint32_t index) {
+    batch_ << Thing::Ground << index << reference(shaped_[index].entity) << shaped_[index].change;  // 0: it is gone, or not there for the others
+}
 void SharedWorld::sound(uint32_t id, const AudioSource& s, const std::optional<glm::vec3>& position) {
     if (!guests()) return;
     std::string file = files::toUtf8(std::filesystem::absolute(files::toPath(s.path)).lexically_normal().lexically_relative(runtime_.root()));
@@ -718,6 +733,10 @@ void SharedWorld::welcome() {
         writeWorld();
         flush();  // on its own, as they may have to load it before they go on
         for (const auto& [number, o] : ours_) writeCreated(number);
+        for (uint32_t i = 0; i < shaped_.size(); ++i) {
+            writeShaped(i);
+            if (batch_.bytes().size() > kBatch) flush();
+        }
         batch_ << Thing::Complete;
         flush();
         to_ = 0;
@@ -916,6 +935,23 @@ void SharedWorld::handle(const std::string& state) {
                 else runtime_.audio_->play(runtime_.scene_, e, std::clamp(amount, 0.0f, 10.0f));
                 break;
             }
+            case Thing::Ground: {
+                const auto         index  = r.read<uint32_t>();
+                const auto         number = r.read<uint32_t>();
+                const std::string  text   = r.text(network::kStateBytes);
+                const entt::entity e      = runtime_.scene_.findById(resolve(number));
+                if (!r.ok() || index < shapedHere_) break;  // one that came while joining, and again with all of them
+                shapedHere_ = index + 1;
+                if (e == entt::null || !runtime_.scene_.has<Terrain>(e) || !SceneJson::harmless(text)) break;
+                const json change = json::parse(text);
+                if (change.contains("file") && (!change["file"].is_string() || !safeFile(change["file"].get<std::string>()))) break;
+                try {
+                    runtime_.game().entity(runtime_.scene_.id(e)).shapeGround(text, files::toUtf8(runtime_.root()));
+                } catch (const std::exception& x) {
+                    trouble(std::string("The ground could not be changed like at the server: ") + x.what());
+                }
+                break;
+            }
             case Thing::File: readSound(r); break;
             case Thing::FileStops: {
                 const auto  id   = r.read<uint32_t>();
@@ -958,6 +994,7 @@ void SharedWorld::handle(const std::string& state) {
 
 void SharedWorld::readWorld(Reader& r) {
     serverHash_            = r.read<uint64_t>();
+    shapedHere_            = 0;
     const std::string path = r.text(2000);
     if (!r.ok()) return;
     theirs_.clear();

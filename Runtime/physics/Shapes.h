@@ -24,9 +24,9 @@ bool isTrigger(const Scene& scene, entt::entity e);
 Use  useOf(const Scene& scene, entt::entity e, const glm::vec3& scale);
 
 // Two entities with the same key have the same shape.
-using Key = std::tuple<int, int, Use, float, float, float, int, int, float, float, float, float, float, float>;
-Key                  keyOf(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use);
-JPH::Ref<JPH::Shape> make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use);
+using Key = std::tuple<int, int, Use, float, float, float, int, int, float, float, float, float, float, float, uint64_t>;
+Key                  keyOf(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land = nullptr);
+JPH::Ref<JPH::Shape> make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land = nullptr);
 
 struct Edge {
     glm::vec3 from, to;

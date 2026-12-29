@@ -163,6 +163,7 @@ bool Scene::setParent(entt::entity e, entt::entity parent, entt::entity before, 
 glm::vec4 Scene::bounds(entt::entity e) const {
     auto sphere = [&](entt::entity x) {
         const WorldTransform w = world(x);
+        if (const Terrain* t = find<Terrain>(x)) return t->sphere(w);
         return glm::vec4(w.position, std::max({w.scale.x, w.scale.y, w.scale.z}) * 0.75f);
     };
     const auto all = subtree(e);
@@ -318,6 +319,17 @@ entt::entity Scene::addBlock(const BuildingBlock& block, const glm::vec3& positi
     Surface& surface         = d.get<Surface>().emplace();
     surface.color            = {0.62f, 0.60f, 0.57f};
     surface.roughness        = 0.85f;
+    d.get<RigidBody>().emplace().type = RigidBody::Type::Static;
+    return append(std::move(d));
+}
+
+bool Scene::floor() const { return environment.groundCollision && registry_.view<const Terrain>().empty(); }
+
+entt::entity Scene::addTerrain(const glm::vec3& position) {
+    EntityData d;
+    d.name               = uniqueName("Terrain");
+    d.transform.position = position;
+    d.get<Terrain>().emplace();
     d.get<RigidBody>().emplace().type = RigidBody::Type::Static;
     return append(std::move(d));
 }

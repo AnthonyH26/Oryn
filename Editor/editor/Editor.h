@@ -111,6 +111,13 @@ private:
     void addUi(UiElement::Kind kind);
     void drawParticles(entt::entity e);
     void drawAddParticlesMenu();
+    void drawTerrain(entt::entity e);
+    void drawPlants(Terrain& land);  // these are in EditorTerrain.cpp
+    void addTerrain();
+    void chooseGroundLayer(const char* label, const Terrain& land, int& layer);
+    bool terrainBrush() const;         // whether the left mouse button shapes the ground
+    void shapeTerrain(bool over);      // `over`: the pointer is over the view
+    void drawBrush(std::vector<DebugLine>& lines) const;
     void addEffect(ParticleEmitter::Effect effect);
     void updateGameUi();  // what is drawn over the picture, while playing or editing
     bool editGameUi();    // selects and moves elements with the mouse; true if it was for them
@@ -300,6 +307,26 @@ private:
 
     VkDescriptorPool imguiPool_   = VK_NULL_HANDLE;
     VkFormat         colorFormat_ = VK_FORMAT_UNDEFINED;  // must outlive ImGui init info
+
+    enum class TerrainTool { None, Raise, Smooth, Flatten, Roughen, Paint };
+    TerrainTool terrainTool_ = TerrainTool::None;
+    EntityId    terrainOf_   = 0;  // the entity that the tool is for
+    terrain::Brush brush_{.layer = 1};
+    float       brushStrength_ = 0.4f;
+    bool        flattenGiven_  = false;
+    float       flattenHeight_ = 0.0f;
+    std::optional<glm::vec3> brushAt_;  // in the world, while the pointer is over the ground
+    bool        stroke_ = false;
+    float       strokeSeconds_ = 0.0f, strokeHeight_ = 0.0f;
+    glm::vec3   strokeFrom_{0.0f};
+    terrain::Rule cover_{.minSlope = 30.0f};
+    bool        coverByHeight_ = false;
+    glm::vec2   coverHeights_{0.0f, 100.0f};
+    terrain::Landscape landscape_;
+    EntityId    sizeOf_ = 0;
+    uint64_t    sizeForm_ = 0;
+    int         sizeTiles_ = 4;
+    float       sizeSpacing_ = 1.0f;
 
     GizmoOp gizmoOp_     = GizmoOp::Translate;
     bool    gizmoLocal_  = false;

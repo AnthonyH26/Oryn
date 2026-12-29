@@ -7,7 +7,7 @@ struct GLFWwindow;
 // Native open/save dialogs. They block until closed and return a UTF-8 path, or "" if cancelled.
 namespace FileDialog {
 
-enum class Type { Scene, Model, Texture, Sound, Script, Project };
+enum class Type { Scene, Model, Texture, Sound, Script, Project, Heights };
 
 std::string open(GLFWwindow* owner, Type type, const std::string& folder = "");  // where to start; "" = the last one
 std::string saveScene(GLFWwindow* owner, const std::string& currentPath);

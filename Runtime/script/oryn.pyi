@@ -308,6 +308,13 @@ class Particles(Component):
     attached: bool  # the particles move along with the entity
     texture: str  # file
 
+class Terrain(Component):
+    """Hills and plains with several materials. Its ground can be changed with Entity.shape_ground()."""
+    tiles: int  # along each side; one has 64 heights along its side. Another number keeps the middle
+    spacing: float  # metres between two heights
+    layers: list[dict]  # name, color, colorMap, normalMap, metallicRoughnessMap, size, roughness, metallic, variation
+    plants: list[dict]  # name, kind, model, layer, amount, height, variation, color, tipColor, maxSlope, patches, wind, distance, trunk, seed
+
 class Camera(Component):
     mode: Literal["fixed", "follow", "firstPerson", "thirdPerson"]
     target: int | Entity | None  # reads as an id, see game.entity()
@@ -437,6 +444,7 @@ class Entity:
     navigator: Navigator | None
     ui: Ui | None
     particles: Particles | None
+    terrain: Terrain | None
     camera: Camera | None
     animation: Animation | None
     attachment: Attachment | None
@@ -479,6 +487,20 @@ class Entity:
     def burst(self, count: int, everybody: bool | None = None) -> None:
         """So many particles at once, also if its emitter is not active. They live on if the entity is destroyed.
         everybody: in a multiplayer game, the server's burst is seen by all; so it is by default in scripts that only the server runs."""
+
+    # Of a terrain.
+    def ground_height(self, point: Vec3Like) -> float | None:
+        """How high the ground is above or below this point; None beside the terrain."""
+    def ground_layer(self, point: Vec3Like) -> str:
+        """The name of the material there, such as for the sound of footsteps; "" beside the terrain."""
+    def shape_ground(self, op: Literal["raise", "smooth", "flatten", "roughen", "paint", "landscape", "cover", "height_map"], *, everybody: bool | None = None, **values: Any) -> None:
+        """Changes the ground during the game, for whoever stands on it, too:
+            land.shape_ground("raise", at=self.position, radius=3, strength=-1)  # a crater, 1 m deep
+            land.shape_ground("flatten", path=[(0, 0), (20, 10)], radius=4)  # a way
+            land.shape_ground("paint", at=(5, 8), radius=2, layer="Earth", strength=0.5)
+        at: (x, z) or a Vec3; path: several of them. falloff: 0 to 1, the part of the radius over which it fades out. height: for flatten, in the world.
+        landscape: seed, height, hills, roughness, ridges, erosion, flat. cover: layer, slope=(from, to), heights=(from, to), patches.
+        everybody: as for burst(); those who join later get all the changes, too."""
 
     # Animation.
     def play(self, state: str, fade: float = 0.2, layer: int = 0) -> bool:

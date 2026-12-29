@@ -13,7 +13,8 @@ namespace {
 std::optional<WorldBox> own(const Scene& scene, entt::entity e) {
     const MeshRenderer* mesh = scene.find<MeshRenderer>(e);
     const RigidBody*    body = scene.find<RigidBody>(e);
-    if (!mesh && !body && !scene.has<PlayerController>(e)) return std::nullopt;
+    const Terrain*      land = scene.find<Terrain>(e);
+    if (!land && !mesh && !body && !scene.has<PlayerController>(e)) return std::nullopt;
     const WorldTransform w = scene.world(e);
     glm::vec3            half(0.5f), centre(0.0f);
     bool                 round = false;
@@ -31,6 +32,11 @@ std::optional<WorldBox> own(const Scene& scene, entt::entity e) {
     } else if (body && body->shape != RigidBody::Shape::Mesh) {
         half *= glm::abs(body->shapeSize);
         centre = body->shapeOffset;
+    }
+    if (land) {
+        const float low = land->ground->low(), high = land->ground->high(), size = land->ground->size() * 0.5f;
+        half   = {size, (high - low) * 0.5f, size};
+        centre = {0.0f, (low + high) * 0.5f, 0.0f};
     }
     half *= glm::abs(w.scale);
     const glm::mat3 turn = glm::mat3_cast(w.rotation);

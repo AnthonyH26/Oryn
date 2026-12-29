@@ -3,6 +3,8 @@
 #include "particles/Particles.h"
 #include "render/DebugLine.h"
 #include "render/GpuScene.h"
+#include "render/GpuTerrains.h"
+#include "render/GpuPlants.h"
 #include "render/PostProcess.h"
 #include "render/Quality.h"
 #include "render/RenderStats.h"
@@ -100,13 +102,13 @@ private:
         VkQueryPool     timestamps     = VK_NULL_HANDLE;
 
         // Written by the CPU. The larger ones grow with the scene.
-        GpuBuffer uniforms, instances, lights, commandTemplate, views, palettes, quads, lines, emitters, births, groups;
+        GpuBuffer terrains, uniforms, instances, lights, commandTemplate, views, palettes, quads, lines, emitters, births, groups;
         // Written by the GPU: what to draw, and which lights reach which part of the view.
-        GpuBuffer commands, visible, cells;
+        GpuBuffer commands, visible, cells, later;
         GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
 
         uint32_t pictures = 0;  // that the descriptors refer to, see pictures_
-        VkBuffer skins = VK_NULL_HANDLE, morphs = VK_NULL_HANDLE, particles = VK_NULL_HANDLE;  // that the descriptors refer to
+        VkBuffer pyramid = VK_NULL_HANDLE, tufts = VK_NULL_HANDLE, skins = VK_NULL_HANDLE, morphs = VK_NULL_HANDLE, particles = VK_NULL_HANDLE;  // that the descriptors refer to
 
         GpuGarbage  garbage;
         RenderStats stats;
@@ -140,14 +142,21 @@ private:
         float    distance = 0.0f;
     };
     // Everything that the CPU works out for a frame.
+    // Tufts of grass of one cell.
+    struct Tufts {
+        uint32_t settings, first, all, count, corners;  // an instance with what they have in common; in the buffer; how many are drawn; of a blade
+    };
+
     struct Prepared {
         uint32_t                culled = 0;         // the first instances; the others are drawn directly
-        uint32_t                commandCount = 0, opaqueCommands = 0;
+        uint32_t                commandCount = 0, opaqueCommands = 0, cutoutCommands = 0;  // those of terrains come last
         std::vector<ShadowView> shadows;
         std::vector<Direct>     blended, grid, outline;
+        std::vector<Tufts>      grass;
         std::vector<Direct>     particles;           // drawable = emitter, instance = how many
         uint32_t                particleGroups = 0;  // to be moved
         glm::vec4               lens{0.0f};
+        bool                    hides = false;  // what is behind other things is left out, see cull.comp
         glm::vec2               depthLens{0.0f};
     };
 
@@ -158,6 +167,8 @@ private:
         bool                shadowMap   = false;  // depth only, no MSAA
         bool                blend       = false;
         bool                cutout      = false;
+        bool                terrain     = false;
+        bool                grass       = false;  // no vertices
         bool                overlay     = false;  // no vertices and no depth
         bool                sky         = false;  // behind everything, without vertices
         bool                early       = false;  // only the depth, with one sample
@@ -171,8 +182,8 @@ private:
     // Makes room for this many layers of this size, and gives back what has not been used for a while. True if the map is new.
     bool           fitShadowMap(ShadowMap& map, uint32_t size, uint32_t layers, GpuGarbage& garbage);
     void           destroyPipelines();
-    void           preparePictures(Frame& frame, const Environment& environment, const Prepared& p);
-    void           recordEarlyDepth(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, const Environment& environment);
+    void           preparePictures(Frame& frame, const Environment& environment, Prepared& p);
+    void           recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepared& p, const Environment& environment);
     PostProcess::Screen screen() const;
     void           createPipelines();
     VkPipeline     createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
@@ -195,7 +206,7 @@ private:
     void     drawLines(VkCommandBuffer cmd, Frame& frame, VkExtent2D size);
     uint32_t prepareOverlay(Frame& frame, const Overlay& overlay);
     void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);
-    void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout);
+    void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout, VkPipeline terrain);
     void     drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::vector<Direct>& draws);
     void     readStats(Frame& frame);
 
@@ -211,6 +222,15 @@ private:
     Swapchain      swapchain_;
     bool           swapchainChanged_ = false;
     GpuScene       gpuScene_;
+    GpuTerrains    gpuTerrains_;
+    GpuPlants      gpuPlants_;
+    // How far away the farthest surface is in each part of the last picture: levels of ever larger parts.
+    GpuBuffer      pyramid_;
+    glm::uvec2     pyramidSize_{0};
+    uint32_t       pyramidLevels_ = 0;
+    bool           pyramidMade_   = false;  // it has contents
+    glm::mat4      lastViewProj_{1.0f};
+    std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     WorldTransforms world_;
     PostProcess    post_;
     SkyMap         sky_;
@@ -233,6 +253,9 @@ private:
     VkPipeline            linePipeline_         = VK_NULL_HANDLE;
     VkPipeline            shadowPipeline_       = VK_NULL_HANDLE;
     VkPipeline            shadowCutoutPipeline_ = VK_NULL_HANDLE;
+    VkPipeline            pyramidPipeline_      = VK_NULL_HANDLE;
+    VkPipeline            grassPipeline_        = VK_NULL_HANDLE;
+    VkPipeline            terrainPipeline_      = VK_NULL_HANDLE, earlyTerrainPipeline_ = VK_NULL_HANDLE, shadowTerrainPipeline_ = VK_NULL_HANDLE;
     VkPipeline            cullPipeline_         = VK_NULL_HANDLE;
     VkPipeline            lightsPipeline_       = VK_NULL_HANDLE;
     VkPipeline            overlayPipeline_      = VK_NULL_HANDLE;

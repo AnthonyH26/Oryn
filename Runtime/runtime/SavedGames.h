@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/Game.h"
+#include "terrain/TerrainData.h"
 
 #include <nlohmann/json.hpp>
 
@@ -23,6 +24,8 @@ public:
     bool                         remove(const std::string& name) const;
     // These throw std::exception with a readable message. A failed write leaves the previous one as it was.
     void write(const oryn::SavedGame& about, const json& content) const;
+    void        keepGrounds(const std::string& name, const std::vector<TerrainPtr>& grounds) const;  // those that belong to it; without any, removes the file
+    std::string groundFile(const std::string& name) const;
     json read(const std::string& name, oryn::SavedGame& about) const;
 
 private:

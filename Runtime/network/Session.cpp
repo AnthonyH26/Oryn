@@ -28,7 +28,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kProtocol  = 4;  // goes up when messages change
+constexpr uint32_t kProtocol  = 5;  // goes up when messages change
 constexpr size_t   kNameBytes = 64, kTextBytes = 200;
 constexpr auto     kHelloTime = std::chrono::seconds(10);  // for which somebody can be connected without saying who they are
 

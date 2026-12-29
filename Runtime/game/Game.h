@@ -62,7 +62,7 @@ public:
     bool setParent(const Entity& parent);  // Entity() for none
 
     // MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource,
-    // AudioListener, UiElement, ParticleEmitter or Scripts. set() adds or replaces it.
+    // AudioListener, UiElement, ParticleEmitter, Terrain or Scripts. set() adds or replaces it.
     template <typename C> std::optional<C> get() const;
     template <typename C> void             set(const C& component);
     template <typename C> void             remove();
@@ -88,6 +88,10 @@ public:
     // So many particles at once from its ParticleEmitter, even if that is not active. They live on if the entity is destroyed.
     // `everybody`: on the server of a multiplayer game, the others see it as well. The same for sounds.
     void burst(int count, bool everybody = false);
+
+    // Changes the ground of its Terrain, as described in TerrainEdit.h: {"op": "raise", "at": [x, z], "radius": 3, "strength": -1}. Files are looked for
+    // in `folder`. Throws std::exception if something is wrong with it. `everybody`: also at the others, and at those who join later.
+    void shapeGround(const std::string& change, const std::string& folder = "", bool everybody = false);
 
     // Of a model with an Animator. A state, or a clip that belongs to no state; false if there is neither.
     bool        play(const std::string& state, float fadeSeconds = 0.2f, int layer = 0);

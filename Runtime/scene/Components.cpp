@@ -134,6 +134,77 @@ TextureSlot guessTextureSlot(const std::string& path) {
     return TextureSlot::Color;
 }
 
+const Surface::TextureRef& textureRef(const TerrainLayer& l, TextureSlot slot) {
+    return slot == TextureSlot::Color ? l.colorMap : slot == TextureSlot::Normal ? l.normalMap : l.metallicRoughnessMap;
+}
+
+bool assignTexture(TerrainLayer& l, TextureSlot slot, const std::string& path, std::string& error) {
+    Surface s;
+    s.color = l.color, s.roughness = l.roughness, s.metallic = l.metallic;
+    s.colorMap = l.colorMap, s.normalMap = l.normalMap, s.metallicRoughnessMap = l.metallicRoughnessMap;
+    if (!assignTexture(s, slot, path, error)) return false;
+    l.color = s.color, l.roughness = s.roughness, l.metallic = s.metallic;
+    l.colorMap = s.colorMap, l.normalMap = s.normalMap, l.metallicRoughnessMap = s.metallicRoughnessMap;
+    return true;
+}
+
+const char* TerrainPlant::kindName(Kind kind) {
+    static const char* const kNames[] = {"grass", "tree", "conifer", "bush", "rock", "model"};
+    return kNames[static_cast<size_t>(kind)];
+}
+
+void TerrainPlant::setKind(Kind k) {
+    const std::string on = layer;
+    *this = {};
+    kind = k, layer = on;
+    name = kindName(k);
+    name[0] = static_cast<char>(name[0] - 'a' + 'A');
+    switch (k) {
+        case Kind::Tree: amount = 0.4f, height = 8.0f, variation = 0.3f, color = {0.36f, 0.50f, 0.20f}, maxSlope = 28.0f, patches = 0.6f, distance = 700.0f, trunk = 0.25f; break;
+        case Kind::Conifer: amount = 0.6f, height = 12.0f, variation = 0.35f, color = {0.22f, 0.38f, 0.22f}, maxSlope = 38.0f, patches = 0.6f, distance = 700.0f, trunk = 0.25f; break;
+        case Kind::Bush: amount = 1.5f, height = 1.1f, variation = 0.4f, color = {0.34f, 0.46f, 0.20f}, patches = 0.6f, distance = 180.0f; break;
+        case Kind::Rock: amount = 0.5f, height = 0.8f, variation = 0.7f, color = {0.50f, 0.48f, 0.45f}, maxSlope = 45.0f, wind = 0.0f, distance = 250.0f, trunk = 0.5f; break;
+        case Kind::Model: amount = 0.5f, height = 0.0f, variation = 0.2f, color = glm::vec3(1.0f), wind = 0.0f, distance = 400.0f; break;
+        default: break;
+    }
+}
+
+std::vector<TerrainLayer> Terrain::standardLayers() {
+    std::vector<TerrainLayer> l(4);
+    l[0].name = "Grass", l[0].color = {0.33f, 0.45f, 0.19f};
+    l[1].name = "Rock", l[1].color = {0.47f, 0.45f, 0.42f}, l[1].roughness = 0.85f, l[1].variation = 0.6f;
+    l[2].name = "Earth", l[2].color = {0.37f, 0.31f, 0.23f};
+    l[3].name = "Sand", l[3].color = {0.76f, 0.67f, 0.48f}, l[3].variation = 0.2f;
+    return l;
+}
+
+namespace {
+glm::vec3 within(const WorldTransform& at, const glm::vec3& p) { return glm::conjugate(at.rotation) * (p - at.position) / at.scale; }
+}  // namespace
+
+std::optional<float> Terrain::heightAt(const WorldTransform& at, const glm::vec3& point) const {
+    const glm::vec3 p = within(at, point);
+    if (!ground->contains({p.x, p.z})) return std::nullopt;
+    return (at.position + at.rotation * (at.scale * glm::vec3(p.x, ground->heightAt({p.x, p.z}), p.z))).y;
+}
+
+int Terrain::layerAt(const WorldTransform& at, const glm::vec3& point) const {
+    const glm::vec3 p = within(at, point);
+    if (!ground->contains({p.x, p.z})) return -1;
+    const auto w = ground->weightsAt({p.x, p.z});
+    return std::min(static_cast<int>(std::max_element(w.begin(), w.end()) - w.begin()), static_cast<int>(layers.size()) - 1);
+}
+
+glm::vec4 Terrain::sphere(const WorldTransform& at) const {
+    const float     low = ground->low(), high = ground->high();
+    const glm::vec3 half(ground->size() * 0.5f, (high - low) * 0.5f, ground->size() * 0.5f);
+    return {at.position + at.rotation * (at.scale * glm::vec3(0.0f, (low + high) * 0.5f, 0.0f)), glm::length(half * at.scale)};
+}
+
+std::optional<float> Terrain::raycast(const WorldTransform& at, const glm::vec3& origin, const glm::vec3& direction, float farthest) const {
+    return ground->raycast(within(at, origin), glm::conjugate(at.rotation) * direction / at.scale, farthest);
+}
+
 bool assignTexture(Surface& s, TextureSlot slot, const std::string& path, std::string& error) {
     Surface::TextureRef& ref = textureRef(s, slot);
     if (path.empty()) {

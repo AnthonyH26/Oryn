@@ -129,6 +129,7 @@ template <> constexpr const char* kKey<AudioSource>      = "sound";
 template <> constexpr const char* kKey<AudioListener>    = "listener";
 template <> constexpr const char* kKey<UiElement>        = "ui";
 template <> constexpr const char* kKey<ParticleEmitter>  = "particles";
+template <> constexpr const char* kKey<Terrain>          = "terrain";
 template <> constexpr const char* kKey<Scripts>          = "scripts";
 template <> constexpr const char* kKey<NetworkObject>    = "network";
 template <> constexpr const char* kKey<PrefabPart>       = "prefab";
@@ -263,6 +264,112 @@ void read(const json& j, Surface& c, Context& ctx) {
     SceneJson::read(j, "metallic", c.metallic, 0.0f, 1.0f);
     SceneJson::read(j, "emissive", c.emissive, 0.0f, 100.0f);
     SceneJson::read(j, "tiling", c.tiling, 0.01f, 1000.0f);
+}
+
+// The ground itself is in a file of its own: see saveScene().
+json toJson(const Terrain& c, const std::filesystem::path& dir) {
+    json j = {{"tiles", c.ground->tiles}, {"spacing", c.ground->spacing}, {"layers", json::array()}};
+    for (const TerrainLayer& l : c.layers) {
+        json out = {{"name", l.name}, {"color", SceneJson::toJson(l.color)}};
+        for (const MapKey& m : kMaps) if (const auto& ref = textureRef(l, m.slot); !ref.path.empty()) out[m.key] = relativePath(ref.path, dir);
+        out["size"] = l.size, out["roughness"] = l.roughness, out["metallic"] = l.metallic, out["variation"] = l.variation;
+        j["layers"].push_back(std::move(out));
+    }
+    j["plants"] = json::array();
+    for (const TerrainPlant& p : c.plants) {
+        json out = {{"name", p.name}, {"kind", TerrainPlant::kindName(p.kind)}};
+        if (p.kind == TerrainPlant::Kind::Model) out["model"] = relativePath(p.modelPath, dir);
+        out.update({{"layer", p.layer}, {"amount", p.amount}, {"height", p.height}, {"variation", p.variation}, {"color", SceneJson::toJson(p.color)}, {"tipColor", SceneJson::toJson(p.tipColor)}, {"maxSlope", p.maxSlope},
+                    {"patches", p.patches}, {"wind", p.wind}, {"distance", p.distance}, {"trunk", p.trunk}, {"seed", p.seed}});
+        j["plants"].push_back(std::move(out));
+    }
+    return j;
+}
+
+void read(const json& j, Terrain& c, Context& ctx) {
+    std::string file;
+    read(j, "data", file);
+    if (!file.empty()) {
+        try {
+            const size_t part    = j.value("part", size_t{0});
+            const auto   grounds = terrain::load(absolutePath(file, ctx.dir));
+            if (part >= grounds.size()) throw std::runtime_error("it has no terrain " + std::to_string(part));
+            c.ground = grounds[part];
+        } catch (const std::exception& e) {
+            ctx.warning = "The terrain \"" + file + "\" is missing or unreadable, so the ground is flat: " + e.what();
+        }
+    }
+    int   tiles   = c.ground->tiles;
+    float spacing = c.ground->spacing;
+    read(j, "tiles", tiles);
+    read(j, "spacing", spacing);
+    c.ground = terrain::resized(c.ground, tiles, spacing);  // the same if nothing changes
+    if (const auto list = j.find("plants"); list != j.end()) {
+        if (!list->is_array() || list->size() > Terrain::kMostPlants) throw std::runtime_error("a terrain has at most " + std::to_string(Terrain::kMostPlants) + " kinds of plants");
+        // Those that stay keep what isn't given.
+        std::vector<TerrainPlant> plants;
+        for (const json& in : *list) {
+            const std::string name = in.value("name", std::string());
+            const auto        old  = std::find_if(c.plants.begin(), c.plants.end(), [&](const TerrainPlant& p) { return !name.empty() && p.name == name; });
+            TerrainPlant      p    = old != c.plants.end() ? *old : TerrainPlant{};
+            const std::string kind = in.value("kind", std::string(TerrainPlant::kindName(p.kind)));
+            int               k    = 0;
+            while (k < static_cast<int>(TerrainPlant::Kind::Count) && kind != TerrainPlant::kindName(static_cast<TerrainPlant::Kind>(k))) ++k;
+            if (k == static_cast<int>(TerrainPlant::Kind::Count)) throw std::runtime_error("unknown kind of plant \"" + kind + "\" (expected grass, tree, conifer, bush, rock or model)");
+            if (old == c.plants.end() || static_cast<int>(p.kind) != k) p.setKind(static_cast<TerrainPlant::Kind>(k));
+            if (!name.empty()) p.name = name;
+            if (const auto m = in.find("model"); m != in.end() && !m->is_null() && !m->get<std::string>().empty()) {
+                p.modelPath = absolutePath(m->get<std::string>(), ctx.dir);
+                std::string error;
+                p.modelId = MeshLibrary::load(p.modelPath, error);
+                if (p.modelId < 0) ctx.warning = "Model \"" + m->get<std::string>() + "\" is missing or unreadable: " + error;
+            }
+            if (p.kind == TerrainPlant::Kind::Model && p.modelPath.empty()) throw std::runtime_error("a plant of the kind \"model\" needs a \"model\"");
+            read(in, "layer", p.layer);
+            SceneJson::read(in, "amount", p.amount, 0.0f, 10000.0f);
+            SceneJson::read(in, "height", p.height, 0.0f, 200.0f);
+            SceneJson::read(in, "variation", p.variation, 0.0f, 0.95f);
+            SceneJson::read(in, "color", p.color);
+            SceneJson::read(in, "tipColor", p.tipColor);
+            SceneJson::read(in, "maxSlope", p.maxSlope, 0.0f, 90.0f);
+            SceneJson::read(in, "patches", p.patches, 0.0f, 1.0f);
+            SceneJson::read(in, "wind", p.wind, 0.0f, 10.0f);
+            SceneJson::read(in, "distance", p.distance, 1.0f, 10000.0f);
+            SceneJson::read(in, "trunk", p.trunk, 0.0f, 50.0f);
+            int seed = static_cast<int>(p.seed);
+            read(in, "seed", seed);
+            p.seed = static_cast<uint32_t>(std::max(seed, 0));
+            plants.push_back(std::move(p));
+        }
+        c.plants = std::move(plants);
+    }
+    const auto list = j.find("layers");
+    if (list == j.end()) return;
+    if (!list->is_array() || list->empty() || list->size() > TerrainData::kLayers) throw std::runtime_error("a terrain has 1 to " + std::to_string(TerrainData::kLayers) + " layers");
+    // Those that stay keep what isn't given.
+    std::vector<TerrainLayer> layers;
+    for (const json& in : *list) {
+        const std::string name = in.value("name", "Layer " + std::to_string(layers.size() + 1));
+        const auto        old  = std::find_if(c.layers.begin(), c.layers.end(), [&](const TerrainLayer& l) { return l.name == name; });
+        TerrainLayer      l    = old != c.layers.end() ? *old : TerrainLayer{};
+        l.name = name;
+        for (const MapKey& m : kMaps) {
+            const auto it = in.find(m.key);
+            if (it == in.end()) continue;
+            const std::string path = it->is_null() ? std::string() : it->get<std::string>();
+            std::string       error;
+            if (assignTexture(l, m.slot, path.empty() ? path : absolutePath(path, ctx.dir), error)) continue;
+            const_cast<Surface::TextureRef&>(textureRef(l, m.slot)) = {absolutePath(path, ctx.dir), -1};
+            ctx.warning = "Texture \"" + path + "\" is missing or unreadable: " + error;
+        }
+        SceneJson::read(in, "color", l.color);
+        SceneJson::read(in, "size", l.size, 0.05f, 1000.0f);
+        SceneJson::read(in, "roughness", l.roughness, 0.0f, 1.0f);
+        SceneJson::read(in, "metallic", l.metallic, 0.0f, 1.0f);
+        SceneJson::read(in, "variation", l.variation, 0.0f, 1.0f);
+        layers.push_back(std::move(l));
+    }
+    c.layers = std::move(layers);
 }
 
 json toJson(const Light& c, const std::filesystem::path&) {
@@ -1108,7 +1215,7 @@ json SceneJson::toJson(const Environment& env, const std::filesystem::path& dir)
     return {{"ambient", env.ambient},
             {"background", toJson(env.background)}, {"gravity", env.gravity},
             {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"toneMapping", toneMappingName(static_cast<int>(env.toneMapping))}, {"contrast", env.contrast}, {"saturation", env.saturation},
-            {"bloom", env.bloom}, {"occlusion", env.occlusion}, {"shadowDistance", env.shadowDistance},
+            {"bloom", env.bloom}, {"occlusion", env.occlusion}, {"shadowDistance", env.shadowDistance}, {"wind", env.wind}, {"windDirection", env.windDirection},
             {"sky", env.sky.empty() ? "" : relativePath(env.sky, dir)}, {"skyBrightness", env.skyBrightness}, {"skyRotation", env.skyRotation}, {"fog", env.fog},
             {"fogColor", toJson(env.fogColor)}, {"audio", toJson(env.audio)}, {"collisionLayers", toJson(env.collision)},
             {"navigation", {{"radius", env.navigation.radius}, {"height", env.navigation.height}, {"climb", env.navigation.climb}, {"slope", env.navigation.slope}}}};
@@ -1125,6 +1232,8 @@ void SceneJson::read(const json& j, Environment& env, const std::filesystem::pat
     read(j, "saturation", env.saturation, 0.0f, 3.0f);
     read(j, "bloom", env.bloom, 0.0f, 5.0f);
     read(j, "occlusion", env.occlusion, 0.0f, 4.0f);
+    read(j, "wind", env.wind, 0.0f, 100.0f);
+    read(j, "windDirection", env.windDirection, -360.0f, 360.0f);
     read(j, "shadowDistance", env.shadowDistance, 5.0f, 5000.0f);
     read(j, "skyBrightness", env.skyBrightness, 0.0f, 1000.0f);
     read(j, "skyRotation", env.skyRotation, -36000.0f, 36000.0f);
@@ -1268,6 +1377,13 @@ void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&
         visit(FileUse::Model, mesh != item.end() ? *mesh : item, "model");
         for (const MapKey& k : kMaps) visit(k.slot == TextureSlot::Color ? FileUse::ColorMap : FileUse::DataMap, material != item.end() ? *material : item, k.key);
         if (sound != item.end()) visit(FileUse::Sound, *sound, "file");
+        if (const auto terrain = item.find("terrain"); terrain != item.end()) {
+            visit(FileUse::Terrain, *terrain, "data");
+            if (json* plants = list(item, "terrain", "plants")) for (json& plant : *plants) visit(FileUse::Model, plant, "model");
+            if (json* layers = list(item, "terrain", "layers")) {
+                for (json& layer : *layers) for (const MapKey& k : kMaps) visit(k.slot == TextureSlot::Color ? FileUse::ColorMap : FileUse::DataMap, layer, k.key);
+            }
+        }
         if (const auto ui = item.find("ui"); ui != item.end()) visit(FileUse::ColorMap, *ui, "image");
         if (const auto particles = item.find("particles"); particles != item.end()) visit(FileUse::ColorMap, *particles, "texture");
         if (json* files = list(item, "animation", "clipFiles")) {
@@ -1348,6 +1464,8 @@ void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& di
     state = std::move(loaded);
 }
 
+std::string SceneJson::terrainFile(const std::string& scene) { return files::toUtf8(files::toPath(scene).stem()) + ".terrain"; }
+
 bool saveScene(const std::string& path, const SceneState& state, const Camera& camera, std::string& message) {
     try {
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
@@ -1356,6 +1474,18 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
         j["camera"]      = {{"target", SceneJson::toJson(camera.target)}, {"yaw", camera.yaw}, {"pitch", camera.pitch},
                             {"distance", camera.distance}};
         j.update(SceneJson::toJson(state, file.parent_path()));
+        // The ground of terrains is much too large for a text.
+        const std::string       ground = files::toUtf8(file.parent_path() / files::toPath(SceneJson::terrainFile(files::toUtf8(file))));
+        std::vector<TerrainPtr> grounds;
+        for (size_t i = 0; i < state.entities.size(); ++i) {
+            const auto& t = state.entities[i].get<Terrain>();
+            if (!t) continue;
+            json& out   = j["entities"][i]["terrain"];
+            out["data"] = files::fileName(ground);
+            out["part"] = grounds.size();
+            grounds.push_back(t->ground);
+        }
+        if (!grounds.empty()) terrain::save(ground, grounds);
         const std::string text = j.dump(2, ' ', false, json::error_handler_t::replace);
 
         // Write a temporary file first, so a failed save cannot destroy the previous version.
@@ -1368,6 +1498,7 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
             if (!out) throw std::runtime_error("the file could not be written");
         }
         std::filesystem::rename(temp, file);
+        if (std::error_code ec; grounds.empty() && terrain::known(ground)) std::filesystem::remove(files::toPath(ground), ec);  // nothing refers to it any more
         return true;
     } catch (const std::exception& e) {
         message = e.what();

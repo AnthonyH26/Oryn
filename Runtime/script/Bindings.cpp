@@ -3,6 +3,7 @@
 
 #include "assets/Files.h"
 #include "scene/Scene.h"
+#include "terrain/TerrainEdit.h"
 
 #include <nanobind/operators.h>
 #include <nanobind/stl/optional.h>
@@ -117,6 +118,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
             "text_color", "font_size", "align", "image", "value", "min", "max", "step", "fill_color", "setting"}},
     {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "size",
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
+    {"terrain", {"tiles", "spacing", "layers", "plants"}},
     {"scripts", {"files"}},
     {"network", {"movement", "animation", "owner", "stays"}}};
 
@@ -506,6 +508,17 @@ NB_MODULE(oryn, m) {
         .def("burst", [](const PyEntity& e, int count, std::optional<bool> everybody) {
                 if (e.get().exists() && !e.get().get<ParticleEmitter>()) throw std::runtime_error("the entity has no particles component");
                 e.get().burst(count, everybody.value_or(host().forEverybody())); }, "count"_a, "everybody"_a = nb::none())
+        .def("ground_height", [](const PyEntity& e, const glm::vec3& point) -> std::optional<float> {
+                const auto land = e.get().get<Terrain>();
+                return land ? land->heightAt(host().runtime().scene().world(host().runtime().scene().findById(e.id)), finite(point)) : std::nullopt; }, "point"_a)
+        .def("ground_layer", [](const PyEntity& e, const glm::vec3& point) {
+                const auto land  = e.get().get<Terrain>();
+                const int  layer = land ? land->layerAt(host().runtime().scene().world(host().runtime().scene().findById(e.id)), finite(point)) : -1;
+                return layer < 0 ? std::string() : land->layers[static_cast<size_t>(layer)].name; }, "point"_a)
+        .def("shape_ground", [](const PyEntity& e, const std::string& op, std::optional<bool> everybody, const nb::kwargs& values) {
+                json change = {{"op", camel(op)}};
+                for (const auto& [k, v] : values) change[camel(nb::cast<std::string>(k))] = toJson(v);
+                e.get().shapeGround(change.dump(), files::toUtf8(currentFolder()), everybody.value_or(host().forEverybody())); }, "op"_a, nb::kw_only(), "everybody"_a = nb::none(), "values"_a)
         .def_prop_ro("owner", [](const PyEntity& e) { return e.get().owner(); })
         .def_prop_ro("mine", [](const PyEntity& e) { return e.get().mine(); })
         .def_prop_ro("input", [](const PyEntity& e) { return PyInput{e.id, e.game}; })

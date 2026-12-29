@@ -21,6 +21,8 @@ const wchar_t kScriptFilter[] = L"Scripts (*.py)\0*.py\0";
 const wchar_t kProjectFilter[] = L"Oryn projects (*.oryn)\0*.oryn\0";
 const wchar_t kTextureFilter[] = L"Images (*.png, *.jpg, *.tga, *.bmp, *.ktx2, *.hdr)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.ktx2;*.hdr\0";
 
+const wchar_t kHeightsFilter[] = L"Height maps (*.png, *.r16, *.raw, *.tga, *.bmp, *.jpg)\0*.png;*.r16;*.raw;*.tga;*.bmp;*.jpg\0";
+
 std::wstring widen(const std::string& s) {
     std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0)), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), int(w.size()));
@@ -54,7 +56,7 @@ std::string run(GLFWwindow* owner, const wchar_t* filter, const std::string& ini
 }  // namespace
 
 std::string FileDialog::open(GLFWwindow* owner, Type type, const std::string& folder) {
-    return ::run(owner, type == Type::Project ? kProjectFilter : type == Type::Scene ? kSceneFilter : type == Type::Model ? kModelFilter : type == Type::Sound ? kSoundFilter : type == Type::Script ? kScriptFilter : kTextureFilter, "", false, folder);
+    return ::run(owner, type == Type::Heights ? kHeightsFilter : type == Type::Project ? kProjectFilter : type == Type::Scene ? kSceneFilter : type == Type::Model ? kModelFilter : type == Type::Sound ? kSoundFilter : type == Type::Script ? kScriptFilter : kTextureFilter, "", false, folder);
 }
 
 std::string FileDialog::saveScene(GLFWwindow* owner, const std::string& currentPath) {

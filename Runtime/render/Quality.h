@@ -16,6 +16,7 @@ struct Quality {
     int   sunShadows  = 2048;  // pixels along one side of each shadow map of the sun
     int   sunRanges   = 4;     // near ones have more detail; at most kMaxSunRanges
     float distance    = 1.0f;  // times the shadow distance of the scene
+    float plants      = 1.0f;  // times the distances up to which the plants of terrains are seen
     int   lightShadows = 1024;  // the same for the other lights
     int   occlusion   = 3;     // directions in which ambient occlusion looks; 0 = none
     bool  fineOcclusion = false;  // for each pixel instead of every fourth

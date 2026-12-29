@@ -186,7 +186,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     thumbnails_->endFrame(*assets_);
 
     // Anything that changed becomes an undo step as soon as the edit is finished.
-    if (!playing() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing()) history_.commit(scene_);
+    if (!playing() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !stroke_) history_.commit(scene_);
     updateRecovery();
     updateTitle();
 
@@ -292,6 +292,8 @@ void Editor::drawMenuBar() {
             drawAddLightMenu();
             ImGui::EndMenu();
         }
+        if (ImGui::MenuItem("Terrain")) addTerrain();
+        ImGui::SetItemTooltip("Ground with hills and several materials, to be shaped and painted with brushes");
         if (ImGui::BeginMenu("Particles")) {
             drawAddParticlesMenu();
             ImGui::EndMenu();
@@ -395,6 +397,9 @@ void Editor::drawHierarchy() {
     ImGui::SetItemTooltip("Menus and displays of the game: texts, buttons and more, over the picture");
     if (ui::iconTile(ui::Icon::Fire, "Particles", ImVec2(tileW, ui::px(56)))) ImGui::OpenPopup("##addParticles");
     ImGui::SetItemTooltip("Fire, smoke, sparks and the like");
+    ImGui::SameLine();
+    if (ui::iconTile(ui::Icon::Terrain, "Terrain", ImVec2(tileW, ui::px(56)))) addTerrain();
+    ImGui::SetItemTooltip("Ground with hills and several materials, to be shaped and painted with brushes");
     ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##addLight")) {
         drawAddLightMenu();
@@ -621,6 +626,7 @@ void Editor::drawEntityRow(entt::entity e, bool hasChildren) {
     const Surface*      surface = mesh ? scene_.find<Surface>(e) : nullptr;
     const ui::Icon      icon    = scene_.has<PlayerController>(e) ? ui::Icon::Player
                                 : mesh                            ? ui::primitiveIcon(mesh->shape)
+                                : scene_.has<Terrain>(e)          ? ui::Icon::Terrain
                                 : scene_.has<ParticleEmitter>(e)  ? ui::Icon::Fire
                                 : light                           ? ui::Icon::Light
                                 : scene_.has<GameCamera>(e)       ? ui::Icon::Camera
@@ -706,6 +712,7 @@ void Editor::drawInspector() {
     if (!scene_.has<UiElement>(e) || scene_.has<MeshRenderer>(e)) drawTransform(e);
     if (componentSection<UiElement>(e, "User Interface")) drawUi(e);
 
+    if (componentSection<Terrain>(e, "Terrain")) drawTerrain(e);
     if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(e);
     if (componentSection<Surface>(e, "Material")) drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
     if (componentSection<Animator>(e, "Animation")) drawAnimation(e);
@@ -803,6 +810,7 @@ void Editor::drawAddComponent(entt::entity e) {
     };
     item.operator()<MeshRenderer>("Mesh", "A shape or model that can be seen");
     item.operator()<Surface>("Material", "Colour, roughness, metal and textures of the mesh");
+    item.operator()<Terrain>("Terrain", "Hills and plains with several materials. Solid together with static physics");
     item.operator()<Light>("Light", "Point, spot or directional");
     item.operator()<ParticleEmitter>("Particles", "Fire, smoke, sparks and the like");
     item.operator()<RigidBody>("Physics", "Collides, and falls if dynamic. Without a mesh it is an invisible box");
@@ -1058,10 +1066,12 @@ void Editor::drawCollisionShapes() {
         const entt::entity selected = scene_.selected;
         for (const auto [e, body] : scene_.registry().view<const RigidBody>().each()) {
             const bool mesh = scene_.has<MeshRenderer>(e), own = body.shape != RigidBody::Shape::Mesh;
+            if (scene_.has<Terrain>(e) && !own) continue;  // they would cover all of it
             if (e == selected ? !mesh || own : !mesh && body.type == RigidBody::Type::Trigger) outlines_.collect(scene_, nullptr, viewProj, lines, e);
         }
     }
     drawAgentChanges(lines);
+    drawBrush(lines);
     for (DebugLine& l : lines) l.width = ui::px(1.5f);
 }
 
@@ -1250,6 +1260,12 @@ void Editor::drawEnvironment() {
 
         ImGui::Dummy(ImVec2(0, ui::px(4)));
         ui::sectionHeader("World");
+        ui::propertyLabel("Wind");
+        ImGui::DragFloat("##wind", &env.wind, 0.05f, 0.0f, 100.0f, env.wind > 0.0f ? "%.1f m/s" : "None", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Moves the plants of terrains");
+        ui::propertyLabel("Wind to");
+        ImGui::DragFloat("##windTo", &env.windDirection, 1.0f, -360.0f, 360.0f, "%.0f°");
+        ImGui::SetItemTooltip("0 = along -Z, 90 = along +X");
         ui::propertyLabel("Gravity");
         ImGui::DragFloat("##gravity", &env.gravity, 0.05f, -100.0f, 100.0f, "%.2f m/s²");
         ui::propertyLabel("Floor");
@@ -1570,7 +1586,7 @@ void Editor::drawViewportOverlay() {
     }
 }
 
-bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e) || scene_.has<ParticleEmitter>(e) || scene_.hasChildren(e); }
+bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e) || scene_.has<ParticleEmitter>(e) || scene_.has<Terrain>(e) || scene_.hasChildren(e); }
 
 bool Editor::hasDirection(entt::entity e) const {
     const Light* light = scene_.find<Light>(e);
@@ -1578,7 +1594,7 @@ bool Editor::hasDirection(entt::entity e) const {
 }
 
 void Editor::drawGizmo() {
-    if (scene_.selected == entt::null || playing() || lookThrough_ || scene_.has<UiElement>(scene_.selected) || scene_.locked(scene_.selected)) return;
+    if (scene_.selected == entt::null || playing() || lookThrough_ || terrainBrush() || scene_.has<UiElement>(scene_.selected) || scene_.locked(scene_.selected)) return;
     Transform&           transform = scene_.transform(scene_.selected);
     const bool           child     = scene_.parent(scene_.selected) != entt::null;
     const WorldTransform world     = scene_.world(scene_.selected);
@@ -1645,6 +1661,7 @@ void Editor::handleShortcuts() {
         if (playing() && scene_.environment.input.uses(InputSource::Escape)) {}  // it is the game's; Ctrl+P also frees the mouse
         else if (devices_.mouseCaptured()) captureMouse(false);
         else if (lookThrough_) viewCamera(entt::null, 0.0f);
+        else if (terrainBrush()) terrainTool_ = TerrainTool::None;
         else scene_.selected = entt::null;
     }
     if (playing()) return;  // the other keys belong to the game
@@ -1708,14 +1725,14 @@ bool Editor::navigate() {
 }
 
 void Editor::handleViewportInput() {
-    if (navigate()) return;
+    if (navigate()) return shapeTerrain(false);
     const ImGuiIO& io = ImGui::GetIO();
-    if (io.WantCaptureMouse) return;  // mouse is over (or captured by) a UI panel
+    if (io.WantCaptureMouse || stroke_) return shapeTerrain(!io.WantCaptureMouse);  // mouse is over (or captured by) a UI panel
     // Also ignore events without a valid position, such as a click arriving as the pointer leaves the window.
     const bool dragging = ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f) || ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0.0f);
     const bool inside   = io.MousePos.x >= viewportPos_.x && io.MousePos.x < viewportPos_.x + viewportSize_.x &&
                         io.MousePos.y >= viewportPos_.y && io.MousePos.y < viewportPos_.y + viewportSize_.y;
-    if (!inside && !dragging) return;
+    if (!inside && !dragging) return shapeTerrain(false);
 
     // Cameras of the scene are moved by their settings. In first and third person, the user can look around.
     const bool own = viewedCamera() == entt::null;
@@ -1726,7 +1743,9 @@ void Editor::handleViewportInput() {
         return;
     }
 
-    if (own && io.MouseWheel != 0.0f) camera_.zoom(io.MouseWheel);
+    const bool brush = own && inside && terrainBrush();
+    if (brush && io.KeyCtrl && io.MouseWheel != 0.0f) brush_.radius = std::clamp(brush_.radius * std::pow(1.15f, io.MouseWheel), 0.5f, 500.0f);
+    else if (own && io.MouseWheel != 0.0f) camera_.zoom(io.MouseWheel);
 
     if (own && !playing() && inside && !ImGuizmo::IsUsing()) {
         const bool fly = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
@@ -1750,6 +1769,8 @@ void Editor::handleViewportInput() {
         camera_.orbit(io.MouseDelta.x, io.MouseDelta.y);
     }
 
+    shapeTerrain(brush);
+    if (brush) return;
     if (editGameUi()) return;
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing()) {
         scene_.selected = pick({io.MousePos.x, io.MousePos.y});
@@ -1829,6 +1850,10 @@ entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const 
             best  = c.entity;
         }
     }
+    for (const auto [e, land] : scene_.registry().view<const Terrain>().each()) {
+        if (!playing() && scene_.locked(e)) continue;
+        if (const auto t = land.raycast(scene_.world(e), ray.origin, ray.direction, std::min(bestT, 1e9f))) bestT = *t, best = e;
+    }
     if (distance) *distance = bestT;
     return best;
 }
@@ -1837,6 +1862,13 @@ entt::entity Editor::pickMesh(const glm::vec2& mousePos, float* distance) const 
 // so new objects don't overlap existing ones. `radius` is the new object's footprint.
 glm::vec3 Editor::freeSpot(float radius) const {
     const glm::vec2 c = glm::round(glm::vec2(camera_.target.x, camera_.target.z));
+    const auto onGround = [&](const glm::vec2& p) {
+        std::optional<float> y;
+        for (const auto [e, land] : scene_.registry().view<const Terrain>().each()) {
+            if (const auto h = land.heightAt(scene_.world(e), {p.x, 0.0f, p.y})) y = std::max(*h, y.value_or(*h));
+        }
+        return glm::vec3(p.x, y.value_or(0.0f), p.y);
+    };
     std::vector<glm::vec3> taken;  // circles: x, z, radius
     for (const auto [e, mesh] : scene_.registry().view<const MeshRenderer>().each()) {
         // Lights take no room, and things are meant to be placed on top of static planes.
@@ -1853,11 +1885,11 @@ glm::vec3 Editor::freeSpot(float radius) const {
             for (int dz = -ring; dz <= ring; ++dz) {
                 if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;  // only the ring's border
                 const glm::vec2 p = c + glm::vec2(dx, dz) * 1.5f;
-                if (isFree(p)) return {p.x, 0.0f, p.y};
+                if (isFree(p)) return onGround(p);
             }
         }
     }
-    return {c.x, 0.0f, c.y};
+    return onGround(c);
 }
 
 void Editor::addPrimitive(PrimitiveType type) {

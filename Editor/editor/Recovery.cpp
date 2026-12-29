@@ -21,6 +21,7 @@
 namespace {
 
 constexpr const char* kScene = "unsaved.scene";
+constexpr const char* kGround = "unsaved.terrain";
 constexpr const char* kAbout = "about.json";
 constexpr const char* kLock  = "in_use";
 
@@ -29,7 +30,7 @@ std::string within(const std::string& folder, const char* name) { return folder 
 // Only what is known to be ours; a folder with anything else in it stays.
 void removeFolder(const std::string& folder) {
     std::error_code ec;
-    for (const char* name : {kAbout, kScene, kLock}) {
+    for (const char* name : {kAbout, kScene, kGround, kLock}) {
         std::filesystem::path file = files::toPath(within(folder, name));
         std::filesystem::remove(file, ec);
         file += ".tmp";

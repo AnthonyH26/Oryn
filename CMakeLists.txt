@@ -324,7 +324,7 @@ set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers, which become part of the program
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
-set(SHADER_FILES mesh.vert mesh.frag shadow.vert shadow.frag cull.comp lights.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag
+set(SHADER_FILES grass.vert mesh.vert mesh.frag shadow.vert shadow.frag cull.comp pyramid.comp lights.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag
     depth.frag resolve.comp bloom.comp ao.comp ao_blur.comp final.vert final.frag sky.frag sky.comp)
 file(GLOB SHADER_PARTS CONFIGURE_DEPENDS ${SHADER_SRC_DIR}/*.glsl)
 set(SPIRV_FILES)
@@ -367,6 +367,9 @@ add_library(runtime STATIC
     Runtime/render/MeshLibrary.cpp
     Runtime/render/TextureLibrary.cpp
     Runtime/render/Quality.cpp
+    Runtime/terrain/TerrainData.cpp
+    Runtime/terrain/TerrainEdit.cpp
+    Runtime/terrain/Plants.cpp
     Runtime/render/SkyLibrary.cpp
     Runtime/scene/Components.cpp
     Runtime/scene/Scene.cpp
@@ -412,6 +415,8 @@ add_library(graphics STATIC
     Runtime/render/SkyMap.cpp
     Runtime/render/DxgiPresenter.cpp
     Runtime/render/GpuMemory.cpp
+    Runtime/render/GpuTerrains.cpp
+    Runtime/render/GpuPlants.cpp
     Runtime/render/GpuTextures.cpp
     Runtime/render/GpuScene.cpp
     Runtime/render/Renderer.cpp)
@@ -518,6 +523,7 @@ add_executable(VulkanEngine
     Editor/editor/Explain.cpp
     Editor/editor/EditorAssets.cpp
     Editor/editor/EditorSound.cpp
+    Editor/editor/EditorTerrain.cpp
     Editor/editor/EditorBlocks.cpp
     Editor/editor/EditorScripts.cpp
     Editor/editor/EditorProject.cpp
@@ -571,7 +577,7 @@ add_executable(engine_tests
     tests/audio_tests.cpp
     tests/script_tests.cpp
     tests/project_tests.cpp
-    tests/block_tests.cpp tests/ui_tests.cpp tests/network_tests.cpp tests/players_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
+    tests/terrain_tests.cpp tests/block_tests.cpp tests/ui_tests.cpp tests/network_tests.cpp tests/players_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
     tests/recovery_tests.cpp tests/picture_tests.cpp
     Editor/editor/Recovery.cpp
     Editor/core/FileTypes.cpp)
@@ -587,6 +593,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite blocks prefabs gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
+foreach(suite terrain blocks prefabs gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

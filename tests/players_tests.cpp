@@ -267,6 +267,38 @@ void testCalls() {
     CHECK(b.runtime->session().state() == State::Joined);
 }
 
+// Only the server changes the ground, and the others see it, also those who join afterwards.
+void testGround() {
+    std::ofstream(folder / "digger.py", std::ios::binary) << R"(from oryn import Script, game
+class Digger(Script):
+    def start(self):
+        game.after(0.2, self.dig)
+    def dig(self):
+        self.entity.shape_ground("raise", at=(10, 10), radius=6, strength=-3)
+        self.entity.shape_ground("paint", at=(10, 10), radius=6, layer="Earth", falloff=0)
+        game.log(f"dug {self.entity.ground_height((10, 0, 10)):.1f} {self.entity.ground_layer((10, 0, 10))}")
+)";
+    Scene              scene;
+    Camera             camera;
+    std::string        message;
+    const entt::entity land = scene.addTerrain({});
+    scene.name(land)        = "Land";
+    scene.registry().emplace<NetworkObject>(land);  // so that its script only runs on the server
+    scene.registry().emplace<Scripts>(land).files.push_back({path("digger.py")});
+    CHECK(saveScene(path("ground.scene"), scene.state(), camera, message));
+    const Party p(path("ground.scene"), 2);
+    const auto  height = [](const Game& g) { return g.find("Land").get<Terrain>()->ground->heightAt({10.0f, 10.0f}); };
+    CHECK(p.play([&] { return std::abs(height(p.b()) + 3.0f) < 0.01f; }, 3.0f) && height(p.a()) == height(p.b()));
+    CHECK(p.a().said("dug -3.0 Earth") == 1 && p.b().said("dug") == 0);
+    p.a().find("Land").shapeGround(R"({"op": "raise", "at": [10, 10], "radius": 4, "strength": 1})", "", true);
+    Game        late(path("ground.scene"));
+    std::string why;
+    CHECK(late.runtime->join("127.0.0.1:" + std::to_string(p.port), "Dora", why));
+    CHECK(p.play([&] { late.runtime->update(kFrame, late.keys); return std::abs(height(late) + 2.0f) < 0.01f && height(p.b()) == height(late); }, 3.0f));
+    p.run(0.3f);
+    CHECK(height(p.a()) == height(late) && late.find("Land").get<Terrain>()->ground->weightsAt({10.0f, 10.0f})[2] == 255);
+}
+
 // A platform that carries somebody, who sees it later than the server does. And something to bump into.
 void testPlatform() {
     Party p(path("players.scene"), 2);
@@ -414,7 +446,7 @@ void testPlayers(const char* suite) {
     writeGame(suite);
     const std::string s = suite;
     if (s == "players") testOwn();
-    if (s == "calls") testCalls(), testPlatform();
+    if (s == "calls") testCalls(), testPlatform(), testGround();
     if (s == "cheats") testCheats();
     if (s == "party") testMultiplayerTools(path("players.scene")), testParty();
     Runtime::keepSaves("", "");

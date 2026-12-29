@@ -1,16 +1,20 @@
 #include "physics/Shapes.h"
 
+#include "core/Jobs.h"
 #include "physics/PhysicsWorld.h"
 #include "render/MeshLibrary.h"
+#include "terrain/Plants.h"
 
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <glm/gtc/constants.hpp>
@@ -67,6 +71,28 @@ JPH::Ref<JPH::Shape> triangleMesh(const MeshData& mesh, const glm::vec3& scale) 
     };
     for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) triangles.push_back(JPH::Triangle(at(i), at(i + 1), at(i + 2)));
     auto result = JPH::MeshShapeSettings(triangles).Create();
+    return result.IsValid() ? result.Get() : nullptr;
+}
+
+// The same triangles that are drawn: Jolt splits each square from (0, 0) to (1, 1), too.
+JPH::Ref<JPH::Shape> heightField(const TerrainData& ground, const glm::vec3& scale) {
+    const glm::vec3 s    = glm::max(scale, glm::vec3(0.01f));
+    const auto      side = static_cast<uint32_t>(ground.side());
+    JPH::HeightFieldShapeSettings settings;
+    settings.mSampleCount = side;
+    settings.mScale       = JPH::Vec3(ground.spacing * s.x, s.y, ground.spacing * s.z);
+    const float half      = static_cast<float>(side - 1) * 0.5f * ground.spacing;
+    settings.mOffset      = JPH::Vec3(-half * s.x, 0.0f, -half * s.z);
+    settings.mBlockSize   = 4;
+    settings.mHeightSamples.resize(size_t(side) * side);
+    jobs::parallelFor(side, 64, [&](size_t begin, size_t end) {
+        constexpr size_t kTile = TerrainData::kTile;
+        for (size_t z = begin; z < end; ++z) for (size_t t = 0; t < static_cast<size_t>(ground.tiles); ++t) {
+            std::copy_n(&ground.heights[z / kTile * static_cast<size_t>(ground.tiles) + t]->at[z % kTile * kTile], kTile, &settings.mHeightSamples[z * side + t * kTile]);
+        }
+    });
+    settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.005f);
+    auto result = settings.Create();
     return result.IsValid() ? result.Get() : nullptr;
 }
 
@@ -256,6 +282,22 @@ void addEdges(const JPH::Shape& shape, const JPH::Vec3& position, const JPH::Qua
             for (const glm::vec3& out : {X * r, X * -r, Z * r, Z * -r}) line(out + up, out - up);
             return;
         }
+        case JPH::EShapeSubType::HeightField: {  // a few lines across it: there are far too many triangles
+            const auto&    s    = static_cast<const JPH::HeightFieldShape&>(shape);
+            const uint32_t last = s.GetSampleCount() - 1, apart = std::max(s.GetSampleCount() / 48, 4u), step = std::max(apart / 4, 1u);
+            const auto     at   = [&](uint32_t x, uint32_t z) { return fromJolt(s.GetPosition(std::min(x, last), std::min(z, last))); };
+            for (uint32_t a = 0; a < last + apart; a += apart) for (uint32_t b = 0; b < last; b += step) line(at(b, a), at(b + step, a)), line(at(a, b), at(a, b + step));
+            return;
+        }
+        case JPH::EShapeSubType::StaticCompound: {  // a terrain with trunks; no more of them than can be told apart
+            const auto&    s     = static_cast<const JPH::StaticCompoundShape&>(shape);
+            const uint32_t parts = std::min(s.GetNumSubShapes(), 2000u);
+            for (uint32_t i = 0; i < parts; ++i) {
+                const auto& part = s.GetSubShape(i);
+                addEdges(*part.mShape, position + rotation * (part.GetPositionCOM() + s.GetCenterOfMass()), rotation * part.GetRotation(), edges);
+            }
+            return;
+        }
         default: addSharpEdges(shape, position, rotation, edges);
     }
 }
@@ -284,15 +326,31 @@ shapes::Use shapes::useOf(const Scene& scene, entt::entity e, const glm::vec3& s
     return walks(scene, e) && isFigure(scene.find<MeshRenderer>(e), scale) ? Use::Figure : Use::Solid;
 }
 
-shapes::Key shapes::keyOf(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use) {
+shapes::Key shapes::keyOf(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land) {
+    const uint64_t form = land ? land->ground->form ^ plants::trunkKey(*land) : 0;
     const int   model = mesh ? mesh->modelId : -1, primitive = mesh ? static_cast<int>(mesh->shape) : -1;
-    if (!body || body->shape == RigidBody::Shape::Mesh) return {model, primitive, use, scale.x, scale.y, scale.z, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    if (!body || body->shape == RigidBody::Shape::Mesh) return {model, primitive, use, scale.x, scale.y, scale.z, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, form};
     const glm::vec3 &size = body->shapeSize, &at = body->shapeOffset;
-    return {model, primitive, Use::Solid, scale.x, scale.y, scale.z, static_cast<int>(body->shape), body->shapeAxis, size.x, size.y, size.z, at.x, at.y, at.z};
+    return {model, primitive, Use::Solid, scale.x, scale.y, scale.z, static_cast<int>(body->shape), body->shapeAxis, size.x, size.y, size.z, at.x, at.y, at.z, 0};
 }
 
-JPH::Ref<JPH::Shape> shapes::make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use) {
+JPH::Ref<JPH::Shape> shapes::make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land) {
     if (body && body->shape != RigidBody::Shape::Mesh) return chosenShape(mesh, *body, scale);
+    if (land && use == Use::Surface) if (auto shape = heightField(*land->ground, scale)) {
+        const std::vector<plants::Trunk> trunks = plants::trunks(*land);
+        if (trunks.empty()) return shape;
+        // They belong to the ground, so that tens of thousands need no bodies of their own.
+        JPH::StaticCompoundShapeSettings all;
+        all.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), shape);
+        const glm::vec3 s = glm::max(scale, glm::vec3(0.01f));
+        for (const plants::Trunk& t : trunks) {
+            const float     half = std::max(t.height * s.y * 0.5f, 0.02f), radius = std::max(t.radius * std::min(s.x, s.z), 0.02f);
+            const glm::vec3 at   = t.at * s + glm::vec3(0.0f, half * 0.9f, 0.0f);
+            all.AddShape(toJolt(at), JPH::Quat::sIdentity(), new JPH::CylinderShape(half, radius, std::min({half, radius, 0.02f}) * 0.5f));
+        }
+        const auto made = all.Create();
+        return made.IsValid() ? made.Get() : shape;
+    }
     return use == Use::Figure ? capsule(*mesh, scale) : makeShape(mesh, scale, use == Use::Solid);
 }
 

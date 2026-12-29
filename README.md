@@ -86,6 +86,8 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
 - **Levels**: *Add > Building Block* has stairs, ramps, arches, walls with doors and windows, and outlines pulled up to a height, all adjustable. Prefabs are objects with everything
   beneath them as a file, whose copies follow its changes. *View > Check Scene* finds mistakes. See [below](#levels-prefabs-and-tests).
+- **Landscapes**: *Add > Terrain* is ground with hills and up to eight materials. Brushes raise, smooth, flatten, roughen and paint it; hills can also be made from a seed or a greyscale
+  picture, and materials spread by slope and height. Grass, trees, bushes, rocks and models grow on the materials that you choose, and move in the wind. See [below](#landscapes).
 - **Tests of games**: *View > Game Tests* plays scenes by itself and says whether everything happened as it should; see [below](#levels-prefabs-and-tests).
 - **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
 - **Game settings**: what players can change, such as volumes, full screen and keys, with a menu to start from; see [below](#game-settings).
@@ -137,13 +139,16 @@ used, but a build points them out, because they get lost when the folder is move
   difference is below one pixel.
 - **Lights** are sorted into 16 x 9 x 24 cells of the view, so a pixel only computes those that reach it. A shadow map is drawn again only if
   something in it has changed.
+- **What is hidden behind other things is not drawn.** The compute shader compares each object with the depth of the picture before. What seems hidden is checked again with the new depth, so that nothing
+  appears too late. In a street of a test town with 22,000 objects, 585 are drawn instead of 5,608. With detailed models this took the GPU from about 4 to 3 ms; with simple shapes it makes no measurable difference
+  outside of rooms. Used from 200 objects on; shadows and grass are not part of it.
 - **Particles** are moved and drawn by the GPU: 250,000 at once take about 2 ms on a laptop RTX 3070 Ti, and the CPU next to nothing (`engine_tests benchParticles`).
 - **All CPU cores** (`Runtime/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews
   (half of them) and physics. Use `jobs::parallelFor` for new work on many items.
 - **Memory**: undo steps share all entities that did not change. Opening another scene frees the models and textures that it does not use.
   Only 256 thumbnails are kept in RAM. GPU memory that is still allocated when the engine closes is reported as a leak.
 
-Not there yet: skipping objects hidden behind others (occlusion culling), streaming parts of a world or of a texture, and compressed
+Not there yet: streaming parts of a world or of a texture, and compressed
 textures in GPU memory. Transparent objects are sorted and drawn one by one. When physics cannot keep up, the game runs in slow motion.
 See also [TODO.md](TODO.md).
 
@@ -160,6 +165,7 @@ See also [TODO.md](TODO.md).
 | `Navigator` | `navigator` | Walks by itself to a goal |
 | `ParticleEmitter` | `particles` | Fire, smoke, sparks. Sends them out along the entity's +Y axis |
 | `UiElement` | `ui` | A part of a menu or display. Its place comes from its parent, not from the transform |
+| `Terrain` | `terrain` | Ground with hills, materials and plants; see [below](#landscapes) |
 | `PlayerController` | `player` | How it walks, jumps and crouches; see [below](#players) |
 | `GameCamera` | `camera` | Shows the game while playing. Looks along the entity's -Z axis |
 | `Animator` | `animation` | Moves a model that has clips |
@@ -177,6 +183,20 @@ Systems (renderer, physics, picking) read the registry through EnTT views. Entit
 `Scene`, which also keeps their order. Undo, play mode and files work on `EntityData`, a plain copy of an entity. `entt::entity`
 handles change when a scene is restored; the `id` that agents see does not, and is never reused while the program runs.
 The steps for adding a component are at the top of `Runtime/scene/Components.h`.
+
+## Landscapes
+
+A `Terrain` is a grid of heights around its entity: 64 for each tile along a side, one metre apart unless changed. A new one has 4 x 4 tiles, so it is 255 m long.
+
+- **Files**: heights and paint are in `<scene>.terrain` beside the scene, compressed. A painted terrain of 256 x 256 heights takes about 160 KB, one of 2048 x 2048 about 6.5 MB.
+- **Undo** shares all tiles that did not change, so a stroke of the brush only costs those that it touches.
+- **Drawing**: patches of 32 x 32 squares, finer near the camera and without gaps between sizes. Only changed tiles go to the GPU.
+- **Collision** is a height field of its own in the physics engine, and walkable ground is worked out again only where something changed. With a terrain, a scene has no invisible floor.
+- **Plants** are not stored one by one. Where they stand follows from the ground, its paint and a few numbers (`Runtime/terrain/Plants.h`), so the picture, collisions and all computers of a game agree. Trees, bushes,
+  rocks and models are ordinary instances with levels of detail; grass is made in the vertex shader from tufts that stay in GPU memory, and thins out with distance. Grass casts no shadows. At most 100,000 plants are solid.
+- **Agents** have the tool `terrain` for the same operations as the brushes, along paths too, and set materials and plants with the component.
+- **Scripts** change the ground with `shape_ground`, and ask with `ground_height` and `ground_layer`. Saved games keep changes. In multiplayer games, changes on the server reach everybody, also those who join later;
+  but not the ground of a saved game that the server has loaded.
 
 ## Parents and children
 
@@ -444,6 +464,7 @@ a project run before anything is played. What you lock, agents cannot change.
 | `check_scene` | Finds mistakes in the scene |
 | `get_script_api`, `read_script`, `write_script` | Game code in Python. Writing needs the permission *Can edit and write scripts* |
 | `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches. Things can be put on or beside others without calculating |
+| `terrain` | Shape and paint the ground with brushes, along paths or by rule, and ask how high it is |
 | `duplicate_entities`, `prefab` | Copies in rows, grids or at places; making, placing and changing prefabs |
 | `game_tests` | Write and run tests of the game |
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |

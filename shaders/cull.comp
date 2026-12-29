@@ -1,9 +1,14 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "frame.glsl"
+#include "pyramid.glsl"
 
 // For each view (the camera and every shadow map that has to be drawn): lists the instances that are inside, and counts
 // them in the draw commands.
+//
+// What is hidden behind other things is left out in two steps. The first (pc.view = 0) compares with the depth of the picture
+// before; what seems hidden is only noted. After the rest has been drawn, the second (pc.view = 1) compares the noted ones with
+// the new depth, and lists those that can be seen after all in a view of their own, the last one. So nothing is ever missing.
 layout(local_size_x = 64) in;
 
 struct View {
@@ -21,20 +26,57 @@ struct Command {
 layout(std430, set = 0, binding = 4) writeonly buffer Visible { uint visible[]; };
 layout(std430, set = 0, binding = 7) buffer Commands { Command commands[]; };
 layout(std430, set = 0, binding = 8) readonly buffer Views { View views[]; };
+layout(std430, set = 0, binding = 23) readonly buffer Pyramid { float farthest[]; };
+layout(std430, set = 0, binding = 24) buffer Later { uint later[]; };
+
+bool hidden(mat4 viewProj, vec3 center, float radius) {
+    vec2  low = vec2(1e9), high = vec2(-1e9);
+    float nearest = 1.0;
+    for (int k = 0; k < 8; ++k) {
+        vec4 p = viewProj * vec4(center + radius * vec3((k & 1) != 0 ? 1.0 : -1.0, (k & 2) != 0 ? 1.0 : -1.0, (k & 4) != 0 ? 1.0 : -1.0), 1.0);
+        if (p.w <= 1e-3 || p.z <= 0.0) return false;  // reaches behind the camera
+        p.xyz /= p.w;
+        low = min(low, p.xy), high = max(high, p.xy), nearest = min(nearest, p.z);
+    }
+    low = low * 0.5 + 0.5, high = high * 0.5 + 0.5;
+    if (any(greaterThan(low, vec2(1.0))) || any(lessThan(high, vec2(0.0)))) return false;  // outside of that picture: nobody knows
+    if (any(lessThan(low, vec2(0.0))) || any(greaterThan(high, vec2(1.0)))) {
+        if (pc.view == 0) return false;  // it may have come in since then
+        low = clamp(low, 0.0, 1.0), high = clamp(high, 0.0, 1.0);
+    }
+    // The level at which it covers no more than 2 x 2 parts.
+    vec2  texels = (high - low) * vec2(frame.pyramid.xy);
+    int   level  = clamp(int(ceil(log2(max(max(texels.x, texels.y), 1.0)))), 0, int(frame.pyramid.z) - 1);
+    ivec2 size   = pyramidSize(level), a = min(ivec2(low * vec2(size)), size - 1), b = min(ivec2(high * vec2(size)), size - 1);
+    int   start  = pyramidStart(level);
+    float far    = max(max(farthest[start + a.y * size.x + a.x], farthest[start + a.y * size.x + b.x]), max(farthest[start + b.y * size.x + a.x], farthest[start + b.y * size.x + b.x]));
+    return nearest > far;
+}
+
+void list(uint v, uint i) {
+    uint c    = v * pc.commandCount + instances[i].command;
+    uint slot = atomicAdd(commands[c].instanceCount, 1);
+    visible[commands[c].firstInstance + slot] = i;
+}
 
 void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= pc.instanceCount) return;
     vec3  center = instances[i].position;
     float radius = instances[i].radius;
+    if (pc.view == 1) {
+        if (later[i] != 0 && !hidden(frame.viewProj, center, radius)) list(pc.viewCount, i);
+        return;
+    }
+    bool waits = false;
     for (uint v = 0; v < pc.viewCount; ++v) {
         if (views[v].excluded == instances[i].entity) continue;
         if (radius < views[v].eye.w * distance(views[v].eye.xyz, center)) continue;
         bool inside = true;
         for (int p = 0; p < 6; ++p) inside = inside && dot(views[v].planes[p].xyz, center) + views[v].planes[p].w >= -radius;
         if (!inside) continue;
-        uint c    = v * pc.commandCount + instances[i].command;
-        uint slot = atomicAdd(commands[c].instanceCount, 1);
-        visible[commands[c].firstInstance + slot] = i;
+        if (v == 0 && frame.pyramid.w != 0 && hidden(frame.lastViewProj, center, radius)) waits = true;
+        else list(v, i);
     }
+    if (frame.pyramid.z != 0) later[i] = waits ? 1 : 0;
 }

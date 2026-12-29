@@ -56,6 +56,7 @@ private:
     json duplicateEntities(const json& args, std::string& summary);
     json prefab(const json& args, std::string& summary);
     json checkScene(const json& args, std::string& summary) const;
+    json terrain(const json& args, std::string& summary);
     json findPath(const json& args, std::string& summary) const;
     json getUi(std::string& summary) const;
     json setInput(const json& args, std::string& summary);

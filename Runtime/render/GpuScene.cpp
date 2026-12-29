@@ -1,6 +1,7 @@
 #include "render/GpuScene.h"
 
 #include "assets/Lods.h"
+#include "render/GpuTerrains.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 
@@ -31,6 +32,18 @@ GpuScene::GpuScene(VulkanContext& ctx) : ctx_(ctx), uploader_(ctx) {
     GridMesh grid = generateGrid(20, 1.0f);
     gridLines_    = grid.gridIndexCount;
     builtIn_.push_back(std::move(grid.mesh));
+    MeshData      patch;
+    constexpr int kSide = GpuTerrains::kPatch;
+    for (int z = 0; z <= kSide; ++z) for (int x = 0; x <= kSide; ++x) patch.vertices.push_back({.position = {static_cast<float>(x), 0.0f, static_cast<float>(z)}});
+    for (int z = 0; z < kSide; ++z) for (int x = 0; x < kSide; ++x) {
+        const auto a = static_cast<uint32_t>(z * (kSide + 1) + x), b = a + kSide + 1;
+        for (const uint32_t i : {a, b, b + 1, a, b + 1, a + 1}) patch.indices.push_back(i);  // the same triangles as in TerrainData
+    }
+    builtIn_.push_back(std::move(patch));
+    for (int i = 0; i < plants::kMeshes; ++i) {
+        builtIn_.push_back(plants::mesh(static_cast<plants::Part>(i)));
+        buildLods(builtIn_.back());
+    }
     for (const MeshData& m : builtIn_) meshes_.push_back({&m, 0, {}, {}});
 
     // One array with all textures. It can change while a frame that doesn't use the changed ones is being drawn.
@@ -43,7 +56,7 @@ GpuScene::GpuScene(VulkanContext& ctx) : ctx_(ctx), uploader_(ctx) {
     // Leaves room for the shadow maps and buffers, which count towards the same limit.
     maxSlots_ = std::min(maxSlots_, p12.maxPerStageUpdateAfterBindResources - 64);
 
-    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxSlots_, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, maxSlots_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     const VkDescriptorBindingFlags     flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
                                            VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo fi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
@@ -287,7 +300,7 @@ void GpuScene::listDrawables() {
         const auto base = static_cast<uint32_t>(m.indices.offset), lodBase = base + static_cast<uint32_t>(m.data->indices.size());
         Drawable   d;
         d.vertexOffset = static_cast<int32_t>(m.vertices.offset);
-        if (i + 1 == builtIn_.size()) {  // the grid
+        if (i == kPrimitiveCount) {  // the grid
             for (const auto& [from, count] : {std::pair{0u, gridLines_}, {gridLines_, 2u}, {gridLines_ + 2, 2u}}) {
                 d.levels[0] = {base + from, count, 0.0f};
                 drawables_.push_back(d);

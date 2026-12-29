@@ -27,7 +27,7 @@ struct Instance {
     uint  emissiveMap;
     float radius;    // of the bounding sphere
     uint  pose;      // of a model that moves: where its palette is; NO_POSE = it does not
-    uint  skinOffset;  // from the vertex index to the index in the skin buffer
+    uint  skinOffset;  // from the vertex index to the index in the skin buffer; of a plant, how the wind moves it: see mesh.vert
 };
 const uint NO_POSE = 0xffffffffu;
 
@@ -50,6 +50,9 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 depthLens;      // xy = z of the projection, see distanceOf()
     vec4 skyMap;         // cosine and sine of its rotation, brightness, roughest level
     vec4 skyShape[9];    // the light that arrives from it, by direction
+    vec4 wind;           // where it blows to along X and Z, m/s, time in seconds
+    mat4 lastViewProj;   // of the picture before
+    uvec4 pyramid;       // of its depth: size of the finest level, number of levels, 1 if there is one
     mat4 shadowViewProj[SHADOW_LAYERS];
 } frame;
 
@@ -70,7 +73,7 @@ layout(push_constant) uniform Push {
     uint instanceCount, viewCount, commandCount;  // culling
 } pc;
 
-const int MODE_LIT = 0, MODE_RAINBOW = 1, MODE_PLAIN = 2, MODE_UNLIT = 3;
+const int MODE_LIT = 0, MODE_RAINBOW = 1, MODE_PLAIN = 2, MODE_UNLIT = 3, MODE_TERRAIN = 4;
 
 // How far away something with this depth is, along the view direction.
 float distanceOf(float depth) { return frame.depthLens.y / (depth + frame.depthLens.x); }

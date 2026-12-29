@@ -9,6 +9,7 @@
 
 #include "render/Blocks.h"
 #include "render/Mesh.h"
+#include "terrain/TerrainData.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -474,6 +475,67 @@ struct ParticleEmitter {
     bool operator==(const ParticleEmitter&) const = default;
 };
 
+// ---- Landscapes ------------------------------------------------------------------------------------------------------
+
+// What the ground of a Terrain is made of.
+struct TerrainLayer {
+    std::string name;
+    glm::vec3   color{0.5f};  // sRGB; multiplied with the texture
+    Surface::TextureRef colorMap, normalMap, metallicRoughnessMap;
+    float       size      = 4.0f;  // metres after which the textures repeat
+    float       roughness = 0.95f;
+    float       metallic  = 0.0f;
+    float       variation = 0.35f;  // how much brighter and darker some places are, so that it doesn't look the same everywhere
+
+    bool operator==(const TerrainLayer&) const = default;
+};
+
+// Grass, trees and the like, all over a Terrain or on one of its materials. See Plants.h for where each one stands.
+struct TerrainPlant {
+    enum class Kind : int { Grass, Tree, Conifer, Bush, Rock, Model, Count };
+
+    std::string name;
+    Kind        kind = Kind::Grass;
+    std::string modelPath;     // of Kind::Model: absolute
+    int         modelId = -1;
+    std::string layer;         // the TerrainLayer that it grows on; "" = all
+    float       amount    = 1600.0f;  // on 100 m²
+    float       height    = 0.35f;   // metres; of a Model, 0 = its own size
+    float       variation = 0.35f;   // how much their heights differ
+    glm::vec3   color{0.33f, 0.46f, 0.18f};     // sRGB; multiplies the colours of a Model
+    glm::vec3   tipColor{0.52f, 0.63f, 0.28f};  // of grass
+    float       maxSlope = 35.0f;    // degrees
+    float       patches  = 1.0f;     // 0 to 1: the part of the ground on which it grows, in irregular patches
+    float       wind     = 1.0f;     // how much it moves in Environment::wind
+    float       distance = 70.0f;    // metres up to which it is seen
+    float       trunk    = 0.0f;     // metres: the radius that is solid; 0 = one can walk through
+    uint32_t    seed     = 1;
+
+    static const char* kindName(Kind kind);  // "grass"
+    void               setKind(Kind kind);   // with everything that suits it, except the layer
+
+    bool operator==(const TerrainPlant&) const = default;
+};
+
+// Hills and plains around the entity, with several materials. Solid together with a static RigidBody.
+struct Terrain {
+    TerrainPtr                ground = terrain::standard();  // never null
+    std::vector<TerrainLayer> layers = standardLayers();     // 1 to TerrainData::kLayers; the ground is made of the first unless painted
+    std::vector<TerrainPlant> plants;                        // at most kMostPlants
+
+    static constexpr size_t kMostPlants = 16;
+
+    static std::vector<TerrainLayer> standardLayers();  // grass, rock, earth and sand, without textures
+
+    // In the world, for an entity that is there. Nothing beside the terrain.
+    std::optional<float>       heightAt(const WorldTransform& at, const glm::vec3& point) const;
+    int                        layerAt(const WorldTransform& at, const glm::vec3& point) const;  // the one that there is most of; -1 = beside it
+    glm::vec4                  sphere(const WorldTransform& at) const;                          // centre and radius of all of it
+    std::optional<float>       raycast(const WorldTransform& at, const glm::vec3& origin, const glm::vec3& direction, float farthest) const;
+
+    bool operator==(const Terrain&) const = default;
+};
+
 // ---- Scripts ---------------------------------------------------------------------------------------------------------
 
 struct EntityRef {
@@ -537,7 +599,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Scripts, NetworkObject, PrefabPart, Locked>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Locked>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {
@@ -575,3 +637,5 @@ TextureSlot guessTextureSlot(const std::string& path);
 // Assigns a texture and neutralises the values it is multiplied with. An empty path removes it.
 // Returns false with `error` set if the file cannot be loaded; the surface is then unchanged.
 bool assignTexture(Surface& s, TextureSlot slot, const std::string& path, std::string& error);
+bool assignTexture(TerrainLayer& layer, TextureSlot slot, const std::string& path, std::string& error);
+const Surface::TextureRef& textureRef(const TerrainLayer& layer, TextureSlot slot);

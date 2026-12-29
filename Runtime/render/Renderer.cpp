@@ -11,6 +11,7 @@
 #include <imgui.h>
 #include <imgui_impl_vulkan.h>
 
+#include <glm/gtc/packing.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -42,6 +43,12 @@ constexpr uint32_t shadowVert[] = {
 };
 constexpr uint32_t shadowFrag[] = {
 #include "shaders/shadow.frag.inc"
+};
+constexpr uint32_t grassVert[] = {
+#include "shaders/grass.vert.inc"
+};
+constexpr uint32_t pyramidComp[] = {
+#include "shaders/pyramid.comp.inc"
 };
 constexpr uint32_t cullComp[] = {
 #include "shaders/cull.comp.inc"
@@ -110,6 +117,9 @@ struct FrameUBO {
     glm::vec4  depthLens;
     glm::vec4  skyMap;
     glm::vec4  skyShape[9];
+    glm::vec4  wind;      // where it blows to along X and Z, m/s, time
+    glm::mat4  lastViewProj;
+    glm::uvec4 pyramid;
     glm::mat4  shadowViewProj[32];
 };
 
@@ -142,7 +152,7 @@ struct PushData {
 };
 // -----------------------------------------------------
 
-enum ShadingMode : int { kLit = 0, kLitGradient = 1, kPlain = 2, kUnlit = 3 };
+enum ShadingMode : int { kLit = 0, kLitGradient = 1, kPlain = 2, kUnlit = 3, kTerrain = 4 };
 
 constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -324,7 +334,7 @@ void memoryBarrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccess
 }  // namespace
 
 Renderer::Renderer(VulkanContext& ctx, Window& window)
-    : ctx_(ctx), window_(window), swapchain_(ctx, window.native(), window.framebufferExtent()), gpuScene_(ctx), post_(ctx), sky_(ctx) {
+    : ctx_(ctx), window_(window), swapchain_(ctx, window.native(), window.framebufferExtent()), gpuScene_(ctx), gpuTerrains_(ctx, gpuScene_), gpuPlants_(ctx), post_(ctx), sky_(ctx) {
     setQuality(Quality::of(suggestedQuality()));
     createShadowSampler();
     createDescriptors();
@@ -340,10 +350,11 @@ Renderer::~Renderer() {
         vkDestroyFence(d, f.inFlight, nullptr);
         vkDestroySemaphore(d, f.imageAvailable, nullptr);
         vkDestroyQueryPool(d, f.timestamps, nullptr);
-        for (GpuBuffer* b : {&f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.drawn}) ctx_.destroy(*b);
+        for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.later, &f.drawn}) ctx_.destroy(*b);
     }
     ctx_.destroy(captureBuffer_);
     ctx_.destroy(particleBuffer_);
+    ctx_.destroy(pyramid_);
     vkDestroyCommandPool(d, commandPool_, nullptr);
     vkDestroySampler(d, shadowSampler_, nullptr);
     for (ShadowMap* m : {&sunMap_, &lightMaps_}) {
@@ -432,13 +443,17 @@ void Renderer::createDescriptors() {
         {15, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kCompute, nullptr},                                 // groups of particles
         {16, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},   // all particles
         {17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},     // ambient occlusion
-        {18, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},     // depth of the scene
+        {18, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // depth of the scene
         {19, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},  // reflections of the sky
         {20, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},     // the sky
+        {21, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},  // terrains
+        {22, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},              // tufts of grass
+        {23, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},             // depth pyramid
+        {24, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},             // instances that seem to be hidden
     };
     // Pictures only exist while something needs them.
     std::array<VkDescriptorBindingFlags, std::size(bindings)> flags{};
-    for (size_t i = 0; i < flags.size(); ++i) if (bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    for (size_t i = 0; i < flags.size(); ++i) if (bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || bindings[i].binding >= 22) flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo fi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
     fi.bindingCount  = static_cast<uint32_t>(flags.size());
     fi.pBindingFlags = flags.data();
@@ -450,7 +465,7 @@ void Renderer::createDescriptors() {
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14 * kFramesInFlight}};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 18 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
     pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
@@ -477,8 +492,8 @@ VkShaderModule Renderer::loadShader(std::span<const uint32_t> code) {
 }
 
 void Renderer::destroyPipelines() {
-    for (VkPipeline* p : {&solidPipeline_, &cutoutPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_,
-                          &cullPipeline_, &lightsPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &particlesPipeline_}) {
+    for (VkPipeline* p : {&solidPipeline_, &cutoutPipeline_, &grassPipeline_, &terrainPipeline_, &earlyTerrainPipeline_, &shadowTerrainPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_,
+                          &cullPipeline_, &pyramidPipeline_, &lightsPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &particlesPipeline_}) {
         vkDestroyPipeline(ctx_.device, *p, nullptr);
         *p = VK_NULL_HANDLE;
     }
@@ -500,7 +515,14 @@ void Renderer::createPipelines() {
     if (ctx_.wireframeSupported) wirePipeline_ = createPipeline({.polygonMode = VK_POLYGON_MODE_LINE, .depthBias = true}, vert, frag);
     shadowPipeline_       = createPipeline({.shadowMap = true}, shadow, VK_NULL_HANDLE);
     shadowCutoutPipeline_ = createPipeline({.shadowMap = true}, shadow, shadowCutout);
+    terrainPipeline_       = createPipeline({.terrain = true}, vert, frag);
+    earlyTerrainPipeline_  = createPipeline({.terrain = true, .early = true}, vert, VK_NULL_HANDLE);
+    shadowTerrainPipeline_ = createPipeline({.shadowMap = true, .terrain = true}, shadow, VK_NULL_HANDLE);
+    VkShaderModule grass = loadShader(shaders::grassVert);
+    grassPipeline_       = createPipeline({.grass = true}, grass, frag);
+    vkDestroyShaderModule(ctx_.device, grass, nullptr);
     cullPipeline_         = createComputePipeline(shaders::cullComp);
+    pyramidPipeline_      = createComputePipeline(shaders::pyramidComp);
     lightsPipeline_       = createComputePipeline(shaders::lightsComp);
     VkShaderModule uiVert = loadShader(shaders::uiVert);
     VkShaderModule uiFrag = loadShader(shaders::uiFrag);
@@ -541,10 +563,10 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = frag;
     stages[1].pName  = "main";
-    const VkBool32                 cutout = desc.cutout;
-    const VkSpecializationMapEntry entry{0, 0, sizeof(cutout)};
-    const VkSpecializationInfo     constants{1, &entry, sizeof(cutout), &cutout};
-    if (!desc.shadowMap && !desc.sky && !desc.early && !desc.overlay && !desc.lines && !desc.particles) stages[1].pSpecializationInfo = &constants;
+    const VkBool32                 choices[] = {desc.cutout, desc.terrain, desc.grass};
+    const VkSpecializationMapEntry entries[] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}, {2, 2 * sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkSpecializationInfo     constants{3, entries, sizeof(choices), choices};
+    stages[0].pSpecializationInfo = stages[1].pSpecializationInfo = &constants;  // those without them ignore it
 
     VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription attributes[] = {
@@ -560,7 +582,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     const VkVertexInputAttributeDescription shadowAttributes[] = {attributes[0], attributes[2], attributes[4]};
     vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(desc.shadowMap ? std::size(shadowAttributes) : std::size(attributes));
     vertexInput.pVertexAttributeDescriptions    = desc.shadowMap ? shadowAttributes : attributes;
-    if (desc.overlay || desc.particles || desc.sky) vertexInput.vertexBindingDescriptionCount = vertexInput.vertexAttributeDescriptionCount = 0;
+    if (desc.overlay || desc.particles || desc.sky || desc.grass) vertexInput.vertexBindingDescriptionCount = vertexInput.vertexAttributeDescriptionCount = 0;
     const VkVertexInputAttributeDescription lineAttributes[] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(DebugLine, from)},
         {1, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(DebugLine, color)},
@@ -747,7 +769,7 @@ VkExtent2D Renderer::sceneExtent() const {
 }
 
 // Makes sure that there is what this frame is drawn into, and that its descriptors refer to it. Before anything uses them.
-void Renderer::preparePictures(Frame& frame, const Environment& env, const Prepared& p) {
+void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p) {
     PostProcess::Setup s;
     s.window        = swapchain_.extent;
     s.scene         = sceneExtent();
@@ -757,9 +779,28 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, const Prepa
     s.fineOcclusion = s.occlusion && quality_.fineOcclusion;
     // Particles come and go, but the depth for them stays until something else changes.
     s.depth   = s.occlusion || (quality_.softParticles && (!p.particles.empty() || post_.setup().depth));
+    if (p.culled >= (post_.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
     s.bloom   = env.bloom > 0.0f;
     s.overlay = hdr();
     if (post_.prepare(s)) ++pictures_;
+    const glm::uvec2 finest(std::bit_floor(std::max(s.scene.width, 2u)) / 2, std::bit_floor(std::max(s.scene.height, 2u)) / 2);
+    if (s.depth && finest != pyramidSize_) {
+        if (pyramid_.buffer) frame.garbage.buffers.push_back(pyramid_);
+        pyramid_       = ctx_.createBuffer((VkDeviceSize(finest.x) * finest.y * 2 + 64) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+        pyramidSize_   = finest;
+        pyramidLevels_ = static_cast<uint32_t>(std::bit_width(std::max(finest.x, finest.y)));
+        pyramidMade_   = false;
+    }
+    p.hides = s.depth && p.culled >= 200;  // with fewer, looking for them takes longer than drawing them
+    if (p.hides) {
+        if (frame.pyramid != pyramid_.buffer) bind(frame, frame.pyramid = pyramid_.buffer, 23);
+        reserve(frame, frame.later, 24, p.culled * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+    }
+    auto& ubo        = *reinterpret_cast<FrameUBO*>(frame.uniforms.mapped);
+    ubo.lastViewProj = lastViewProj_;
+    ubo.pyramid      = p.hides ? glm::uvec4(pyramidSize_, pyramidLevels_, pyramidMade_ ? 1 : 0) : glm::uvec4(0);
+    lastViewProj_    = ubo.viewProj;
+    pyramidMade_     = p.hides;
     const VkFormat overlay = s.overlay ? PostProcess::kOverlayFormat : swapchain_.format;
     if (s.samples != samples_ || overlay != overlayFormat_ || !solidPipeline_) {
         vkDeviceWaitIdle(ctx_.device);
@@ -1162,6 +1203,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         ubo.skyMap         = {std::cos(turned), std::sin(turned), env.skyBrightness, static_cast<float>(SkyMap::kLevels - 1)};
         for (int i = 0; i < 9; ++i) ubo.skyShape[i] = glm::vec4(SkyLibrary::get(env.skyId).light[static_cast<size_t>(i)], 0.0f);
     }
+    const float windTo = glm::radians(env.windDirection);
+    ubo.wind   = {std::sin(windTo), -std::cos(windTo), env.wind, std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start_).count(), 3600.0f)};
     ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), 0, 0, 0);
     std::memcpy(frame.uniforms.mapped, &ubo, sizeof(ubo));
 
@@ -1236,6 +1279,113 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         for (size_t i = 0; i < levels; ++i) counts[i] += c.counts[i];
     }
 
+    // Trees and the like, each part with its own mesh and level of detail.
+    struct Planted {
+        uint32_t level;
+        Instance instance;
+    };
+    gpuPlants_.update(frame.cmd, frame.garbage, scene, world_, eye, quality_.plants, !captures_.empty());
+    if (gpuPlants_.tufts() && frame.tufts != gpuPlants_.tufts()) bind(frame, frame.tufts = gpuPlants_.tufts(), 22);
+    std::vector<std::pair<const GpuPlants::Group*, const GpuPlants::Cell*>> plantCells;
+    std::vector<Instance>                                                   grassSettings;
+    const float shadowReach = env.shadowDistance * quality_.distance * 1.3f;
+    for (const GpuPlants::Group& g : gpuPlants_.groups()) {
+        const bool grass = g.plant->kind == TerrainPlant::Kind::Grass;
+        for (const GpuPlants::Cell* c : g.cells) {
+            const glm::vec3 centre(c->sphere);
+            const bool      seen = view.contains(centre, c->sphere.w);
+            const float     away = glm::distance(centre, eye) - c->sphere.w;
+            if (!grass) {
+                bool casts = away < shadowReach;
+                for (const Reach& r : reaches) casts = casts || (r.sphere && glm::distance(centre, glm::vec3(r.bounds)) < r.bounds.w + c->sphere.w);
+                if (seen || casts) plantCells.push_back({&g, c});
+                continue;
+            }
+            const float part = glm::mix(1.0f, 0.3f, std::clamp(away / g.distance, 0.0f, 1.0f));
+            if (!seen || away > g.distance) continue;
+            p.grass.push_back({static_cast<uint32_t>(grassSettings.size()), c->slot * GpuPlants::kTufts, c->tufts, std::min(c->tufts, static_cast<uint32_t>(std::ceil(static_cast<float>(c->tufts) * part))), away < 14.0f ? 9u : 3u});
+        }
+        if (!grass) continue;
+        Instance i{};
+        i.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+        i.scale    = glm::vec3(1.0f, g.plant->height * g.at->scale.y, 1.0f);
+        i.color    = glm::vec4(toLinear(g.plant->color), 1.0f);
+        i.emissive = glm::vec4(toLinear(g.plant->tipColor), 0.0f);
+        i.params   = {float(kLit), g.plant->wind, 0.0f, g.distance};
+        i.pose     = kNoPose;
+        grassSettings.push_back(i);
+    }
+    std::vector<std::vector<Planted>> planted(plantCells.size());
+    jobs::parallelFor(plantCells.size(), 2, [&](size_t begin, size_t end) {
+        for (size_t k = begin; k < end; ++k) {
+            const auto&         [group, cell] = plantCells[k];
+            const TerrainPlant& plant = *group->plant;
+            const bool          model = plant.kind == TerrainPlant::Kind::Model;
+            const float         own   = model ? MeshLibrary::get(plant.modelId).halfExtents.y * 2.0f : 1.0f, metres = plants::metresHigh(plant);
+            MeshRenderer        mesh;
+            mesh.modelId = plant.modelId;
+            Surface surface = defaultSurface(&mesh);
+            surface.color   = plant.color;
+            for (const plants::Place& at : cell->places) {
+                WorldTransform t;
+                const float    high = metres * at.size;
+                t.position          = group->at->position + group->at->rotation * (group->at->scale * at.at);
+                const float away    = glm::distance(t.position, eye);
+                if (away > group->distance) continue;
+                const float shown = std::clamp((1.0f - away / group->distance) * 12.0f, 0.05f, 1.0f);  // grows as one comes nearer, instead of popping up
+                t.rotation        = group->at->rotation * glm::angleAxis(at.yaw, glm::vec3(0, 1, 0));
+                t.scale           = glm::vec3(high / std::max(own, 1e-3f) * shown) * std::abs(group->at->scale.y);
+                t.position += group->at->rotation * glm::vec3(0.0f, own * t.scale.y * (plant.kind == TerrainPlant::Kind::Rock ? 0.25f : 0.5f), 0.0f);
+                const uint32_t sways = plant.wind > 0.0f ? glm::packHalf2x16(glm::vec2(plant.wind * 0.0035f * high, 1.0f / std::max(own, 1e-3f))) : 0;
+                if (model) {
+                    writer.write(group->entity, t, mesh, &surface, nullptr, 0, [&](Instance& i, uint32_t d) {
+                        if (drawables[d].alphaMode == AlphaMode::Blend) return;
+                        i.skinOffset = sways;
+                        planted[k].push_back({d * kMaxLods + writer.lod(d, t, i.radius), i});
+                    });
+                    continue;
+                }
+                Instance i{};
+                i.rotation    = {t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w};
+                i.position    = t.position;
+                i.scale       = t.scale;
+                i.entity      = entt::to_integral(group->entity);
+                i.radius      = 0.8f * t.scale.y;
+                i.pose        = kNoPose;
+                i.skinOffset  = sways;
+                i.extra.x     = 1.0f;
+                i.maps.z      = GpuScene::kFlatNormal;
+                const auto part = [&](plants::Part which, const glm::vec3& color, float roughness) {
+                    const uint32_t d = gpuScene_.plant(which);
+                    i.color          = glm::vec4(color, 1.0f);
+                    i.params         = {float(kLit), roughness, 0.0f, 0.0f};
+                    planted[k].push_back({d * kMaxLods + writer.lod(d, t, i.radius), i});
+                };
+                const glm::vec3 color = toLinear(plant.color) * (0.8f + 0.4f * at.tint), bark = toLinear({0.36f, 0.27f, 0.20f}) * (0.8f + 0.4f * at.tint);
+                switch (plant.kind) {
+                    case TerrainPlant::Kind::Tree: part(plants::Part::TreeCrown, color, 0.85f), part(plants::Part::TreeTrunk, bark, 0.95f); break;
+                    case TerrainPlant::Kind::Conifer: part(plants::Part::ConiferCrown, color, 0.85f), part(plants::Part::ConiferTrunk, bark, 0.95f); break;
+                    case TerrainPlant::Kind::Bush: part(plants::Part::Bush, color, 0.85f); break;
+                    default: part(plants::Part::Rock, color, 0.9f); break;
+                }
+            }
+        }
+    });
+    const uint32_t firstPlant = p.culled;
+    for (const auto& list : planted) {
+        for (const Planted& x : list) ++counts[x.level];
+        p.culled += static_cast<uint32_t>(list.size());
+    }
+
+    // Of terrains, what is near in small patches, and what is far away in large ones.
+    std::vector<GpuTerrain>         terrains;
+    std::vector<GpuTerrains::Patch> patches;
+    gpuTerrains_.choose(scene, world_, eye, 1.0f, terrains, patches);
+    reserve(frame, frame.terrains, 21, std::max<size_t>(terrains.size(), 1) * sizeof(GpuTerrain), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    if (!terrains.empty()) std::memcpy(frame.terrains.mapped, terrains.data(), terrains.size() * sizeof(GpuTerrain));
+    const uint32_t firstPatch = p.culled;
+    p.culled += static_cast<uint32_t>(patches.size());
+
     // One command for each that is in use: opaque ones first, then those with cut-outs.
     std::vector<VkDrawIndexedIndirectCommand> commands;
     std::vector<uint32_t>                     commandOf(levels, 0);
@@ -1250,6 +1400,11 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             instanceOffset += counts[i];
         }
         if (mode == AlphaMode::Opaque) p.opaqueCommands = static_cast<uint32_t>(commands.size());
+    }
+    p.cutoutCommands = static_cast<uint32_t>(commands.size()) - p.opaqueCommands;
+    if (!patches.empty()) {
+        const GpuScene::Drawable& d = drawables[gpuScene_.patch()];
+        commands.push_back({d.levels[0].indexCount, 0, d.levels[0].firstIndex, d.vertexOffset, instanceOffset});
     }
     p.commandCount = static_cast<uint32_t>(commands.size());
 
@@ -1268,7 +1423,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         blendedMax = 0;
         for (const size_t n : perChunk) blendedMax += n;
     }
-    reserve(frame, frame.instances, 3, (p.culled + blendedMax + maxOutline + 3) * sizeof(Instance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    reserve(frame, frame.instances, 3, (p.culled + blendedMax + maxOutline + 3 + grassSettings.size()) * sizeof(Instance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     auto store = [&](uint32_t index, const Instance& i) { std::memcpy(frame.instances.mapped + size_t(index) * sizeof(Instance), &i, sizeof(i)); };
 
     const uint32_t hidden = settings.gameView ? entt::to_integral(settings.hidden) : kNobody;
@@ -1306,9 +1461,56 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         }
     });
 
+    std::vector<uint64_t> patchChecksums(reaches.size(), 0);
+    {
+        std::vector<uint32_t> firsts(planted.size());
+        uint32_t              at = firstPlant;
+        for (size_t k = 0; k < planted.size(); ++k) firsts[k] = at, at += static_cast<uint32_t>(planted[k].size());
+        std::vector<std::vector<uint64_t>> sums(planted.size());
+        jobs::parallelFor(planted.size(), 2, [&](size_t begin, size_t end) {
+            for (size_t k = begin; k < end; ++k) {
+                sums[k].assign(reaches.size(), 0);
+                for (size_t n = 0; n < planted[k].size(); ++n) {
+                    Planted& x         = planted[k][n];
+                    x.instance.command = commandOf[x.level];
+                    store(firsts[k] + static_cast<uint32_t>(n), x.instance);
+                    if (reaches.empty()) continue;
+                    const uint64_t checksum = shadowChecksum(x.instance, x.level);
+                    for (size_t r = 0; r < reaches.size(); ++r) {
+                        const glm::vec3 to    = x.instance.position - glm::vec3(reaches[r].bounds);
+                        const float     limit = x.instance.radius + reaches[r].bounds.w;
+                        if (reaches[r].sphere ? glm::dot(to, to) <= limit * limit : reaches[r].frustum.contains(x.instance.position, x.instance.radius)) sums[k][r] += checksum;
+                    }
+                }
+            }
+        });
+        for (const auto& s : sums) for (size_t r = 0; r < s.size(); ++r) patchChecksums[r] += s[r];
+    }
+    for (uint32_t k = 0; k < patches.size(); ++k) {
+        const GpuTerrains::Patch& patch = patches[k];
+        Instance                  i{};
+        i.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+        i.position = glm::vec3(patch.sphere);
+        i.radius   = patch.sphere.w;
+        i.scale    = glm::vec3(1.0f);
+        i.command  = p.commandCount - 1;
+        i.entity   = entt::to_integral(patch.entity);
+        i.color    = patch.part;
+        i.params.x = float(kTerrain);
+        i.maps.x   = patch.terrain;
+        i.pose     = kNoPose;
+        store(firstPatch + k, i);
+        const uint64_t checksum = mix(shadowChecksum(i, patch.terrain), patch.form ^ (uint64_t(patch.part.x) << 40 | uint64_t(patch.part.y) << 20 | uint64_t(patch.part.z)));
+        for (size_t r = 0; r < reaches.size(); ++r) {
+            const glm::vec3 to    = i.position - glm::vec3(reaches[r].bounds);
+            const float     limit = i.radius + reaches[r].bounds.w;
+            if (reaches[r].sphere ? glm::dot(to, to) <= limit * limit : reaches[r].frustum.contains(i.position, i.radius)) patchChecksums[r] += checksum;
+        }
+    }
+
     // ---- Which shadow maps are out of date ----
     for (size_t r = 0; r < reaches.size(); ++r) {
-        uint64_t checksum = mix(gpuScene_.version(), 1);
+        uint64_t checksum = mix(gpuScene_.version(), 1) + patchChecksums[r];
         for (const Chunk& c : chunks) checksum += c.checksums[r];
         for (const int layer : reaches[r].layers) {
             ShadowState&     state  = layer < 0 ? sunShadows_[static_cast<size_t>(-1 - layer)] : layerShadows_[static_cast<size_t>(layer)];
@@ -1330,7 +1532,11 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
     std::stable_sort(p.blended.begin(), p.blended.end(), [](const Direct& a, const Direct& b) { return a.distance > b.distance; });
 
-    if (settings.showGrid && !settings.gameView) {
+    const uint32_t firstSettings = next;
+    for (const Instance& i : grassSettings) store(next++, i);
+    for (Tufts& t : p.grass) t.settings += firstSettings;
+
+    if (settings.showGrid && !settings.gameView && scene.registry().view<const Terrain>().empty()) {
         const glm::vec3 colors[] = {{0.24f, 0.25f, 0.28f}, {0.80f, 0.27f, 0.27f}, {0.27f, 0.45f, 0.85f}};
         for (int i = 0; i < 3; ++i) {
             Instance line{};
@@ -1364,7 +1570,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
 
     // ---- For the culling: the views, and the commands of each, still without instances ----
-    const uint32_t viewCount = 1 + static_cast<uint32_t>(p.shadows.size());
+    const uint32_t viewCount = 2 + static_cast<uint32_t>(p.shadows.size());  // the last one is for what the camera sees after all
     const size_t   total     = std::max<size_t>(size_t(viewCount) * p.commandCount, 1);
     const size_t   size      = total * sizeof(VkDrawIndexedIndirectCommand);
     reserve(frame, frame.views, 8, viewCount * sizeof(CullView), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
@@ -1372,13 +1578,14 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     reserve(frame, frame.commands, 7, size,
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu);
     reserve(frame, frame.visible, 4, std::max<size_t>(size_t(viewCount) * p.culled, 1) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
-    reserve(frame, frame.drawn, 0, std::max<size_t>(p.commandCount, 1) * sizeof(VkDrawIndexedIndirectCommand), VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+    reserve(frame, frame.drawn, 0, 2 * std::max<size_t>(p.commandCount, 1) * sizeof(VkDrawIndexedIndirectCommand), VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
     for (uint32_t v = 0; v < viewCount; ++v) {
         CullView      out{};
-        const Frustum f = v ? Frustum(p.shadows[v - 1].viewProj) : view;
+        const bool    s = v && v + 1 < viewCount;
+        const Frustum f = s ? Frustum(p.shadows[v - 1].viewProj) : view;
         std::copy(f.planes.begin(), f.planes.end(), out.planes);
-        out.eye      = glm::vec4(eye, v ? 0.0f : 0.25f / pixels);  // smaller than half a pixel across: not visible
-        out.excluded = v ? p.shadows[v - 1].excluded : hidden;
+        out.eye      = glm::vec4(eye, s ? 0.0f : 0.25f / pixels);  // smaller than half a pixel across: not visible
+        out.excluded = s ? p.shadows[v - 1].excluded : hidden;
         std::memcpy(frame.views.mapped + v * sizeof(CullView), &out, sizeof(out));
         for (uint32_t c = 0; c < p.commandCount; ++c) {
             VkDrawIndexedIndirectCommand command = commands[c];
@@ -1393,13 +1600,15 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     frame.stats.drawn       = static_cast<uint32_t>(p.blended.size());
     frame.stats.drawCalls   = static_cast<uint32_t>(p.blended.size() + p.grid.size() + p.outline.size());
     frame.stats.triangles   = 0;
+    frame.stats.drawCalls += static_cast<uint32_t>(p.grass.size());
+    for (const Tufts& t : p.grass) frame.stats.triangles += uint64_t(t.count) * 5 * t.corners / 3;
     for (const Direct& d : p.blended) frame.stats.triangles += drawables[d.drawable].levels[d.lod].indexCount / 3;
     return p;
 }
 
 void Renderer::readStats(Frame& frame) {
     if (frame.drawn.mapped) {
-        std::vector<VkDrawIndexedIndirectCommand> commands(frame.commandCount);
+        std::vector<VkDrawIndexedIndirectCommand> commands(size_t(frame.commandCount) * 2);
         if (!commands.empty()) std::memcpy(commands.data(), frame.drawn.mapped, commands.size() * sizeof(commands[0]));
         for (const auto& c : commands) {
             frame.stats.drawn += c.instanceCount;
@@ -1425,7 +1634,7 @@ void Renderer::readStats(Frame& frame) {
     frame.commandCount = 0;
 }
 
-void Renderer::drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout) {
+void Renderer::drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout, VkPipeline terrain) {
     const PushData push{shadowLayer, 0, 0, 0, 0};
     vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
     constexpr uint32_t kStride = sizeof(VkDrawIndexedIndirectCommand);
@@ -1434,9 +1643,14 @@ void Renderer::drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepa
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque);
         vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first, p.opaqueCommands, kStride);
     }
-    if (p.commandCount > p.opaqueCommands) {
+    if (p.cutoutCommands) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout);
-        vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first + VkDeviceSize(p.opaqueCommands) * kStride, p.commandCount - p.opaqueCommands, kStride);
+        vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first + VkDeviceSize(p.opaqueCommands) * kStride, p.cutoutCommands, kStride);
+    }
+    const uint32_t others = p.opaqueCommands + p.cutoutCommands;
+    if (p.commandCount > others) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, terrain);
+        vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first + VkDeviceSize(others) * kStride, p.commandCount - others, kStride);
     }
 }
 
@@ -1509,7 +1723,7 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
         const VkViewport vp{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &area);
-        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, shadowPipeline_, shadowCutoutPipeline_);
+        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, shadowPipeline_, shadowCutoutPipeline_, shadowTerrainPipeline_);
         vkCmdEndRendering(cmd);
     }
     addAll(false);
@@ -1607,7 +1821,7 @@ void Renderer::drawTransparent(VkCommandBuffer cmd, const Prepared& p) {
 }
 
 // How far everything is, before the scene is drawn: for ambient occlusion and for particles that fade in front of things.
-void Renderer::recordEarlyDepth(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, const Environment& env) {
+void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepared& p, const Environment& env) {
     constexpr VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     constexpr VkPipelineStageFlags2 kReaders     = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -1638,8 +1852,9 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, const Frame& frame, const P
     const VkViewport viewport{0.0f, 0.0f, float(pass.renderArea.extent.width), float(pass.renderArea.extent.height), 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
-    drawIndirect(cmd, frame, p, 0, 0, earlyPipeline_, earlyCutoutPipeline_);
+    drawIndirect(cmd, frame, p, 0, 0, earlyPipeline_, earlyCutoutPipeline_, earlyTerrainPipeline_);
     vkCmdEndRendering(cmd);
+    const VkImageMemoryBarrier2 toDraw = b;
 
     b.srcStageMask  = kDepthStages;
     b.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -1648,6 +1863,36 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, const Frame& frame, const P
     b.oldLayout     = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     b.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     vkCmdPipelineBarrier2(cmd, &dep);
+    if (p.hides) {
+        // The depth so far, in ever larger parts, and then what seemed to be hidden.
+        const VkImageMemoryBarrier2 toRead = b;
+        constexpr VkAccessFlags2 kBoth = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pyramidPipeline_);
+        for (uint32_t l = 0; l < pyramidLevels_; ++l) {
+            const PushData push{static_cast<int32_t>(l), 0, 0, 0, 0};
+            vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+            memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kBoth);
+            vkCmdDispatch(cmd, (std::max(pyramidSize_.x >> l, 1u) + 7) / 8, (std::max(pyramidSize_.y >> l, 1u) + 7) / 8, 1);
+        }
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kBoth);
+        const PushData again{1, 0, p.culled, 1 + static_cast<uint32_t>(p.shadows.size()), p.commandCount};
+        vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(again), &again);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline_);
+        vkCmdDispatch(cmd, (p.culled + 63) / 64, 1, 1);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                      VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
+        b               = toDraw;
+        b.srcStageMask  = kReaders | kDepthStages;
+        b.oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier2(cmd, &dep);
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        vkCmdBeginRendering(cmd, &pass);
+        drawIndirect(cmd, frame, p, again.viewCount, 0, earlyPipeline_, earlyCutoutPipeline_, earlyTerrainPipeline_);
+        vkCmdEndRendering(cmd);
+        b = toRead;
+        vkCmdPipelineBarrier2(cmd, &dep);
+    }
     if (env.occlusion > 0.0f && post_.setup().occlusion) post_.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach);
 }
 
@@ -1664,6 +1909,7 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
 
     // A picture for an agent or a file should be complete.
     gpuScene_.update(cmd, frame.garbage, !captures_.empty());
+    gpuTerrains_.update(cmd, frame.garbage, scene);
     if (sky_.update(cmd, frame.garbage, env.skyId)) ++pictures_;
     Prepared p         = prepare(frame, scene, camera);
     frame.commandCount = p.commandCount;
@@ -1680,13 +1926,16 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     }
     const PushData cull{0, 0, p.culled, 1 + static_cast<uint32_t>(p.shadows.size()), p.commandCount};
     if (p.commandCount) {
-        const VkBufferCopy all{0, 0, VkDeviceSize(cull.viewCount) * p.commandCount * sizeof(VkDrawIndexedIndirectCommand)};
+        const VkBufferCopy all{0, 0, VkDeviceSize(cull.viewCount + 1) * p.commandCount * sizeof(VkDrawIndexedIndirectCommand)};
         vkCmdCopyBuffer(cmd, frame.commandTemplate.buffer, frame.commands.buffer, 1, &all);
         memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                       VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     }
     vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(cull), &cull);
     if (p.culled) {
+        if (p.hides) {  // the depth of the last picture
+            memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cullPipeline_);
         vkCmdDispatch(cmd, (p.culled + 63) / 64, 1, 1);
     }
@@ -1702,11 +1951,6 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
-    if (p.commandCount) {
-        const VkBufferCopy main{0, 0, VkDeviceSize(p.commandCount) * sizeof(VkDrawIndexedIndirectCommand)};
-        vkCmdCopyBuffer(cmd, frame.commands.buffer, frame.drawn.buffer, 1, &main);
-        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-    }
     timestamp(1);
 
     const VkBuffer     vertices = gpuScene_.vertices();
@@ -1716,6 +1960,12 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     recordShadows(cmd, frame, p);
     timestamp(2);
     if (post_.setup().depth) recordEarlyDepth(cmd, frame, p, env);
+    if (p.commandCount) {
+        const VkDeviceSize one    = VkDeviceSize(p.commandCount) * sizeof(VkDrawIndexedIndirectCommand);
+        const VkBufferCopy main[] = {{0, 0, one}, {one * cull.viewCount, one, one}};
+        vkCmdCopyBuffer(cmd, frame.commands.buffer, frame.drawn.buffer, 2, main);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+    }
     timestamp(3);
 
     // Transition attachments into rendering layouts.
@@ -1780,7 +2030,16 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    drawIndirect(cmd, frame, p, 0, 0, solidPipeline_, cutoutPipeline_);
+    drawIndirect(cmd, frame, p, 0, 0, solidPipeline_, cutoutPipeline_, terrainPipeline_);
+    if (p.hides) drawIndirect(cmd, frame, p, cull.viewCount, 0, solidPipeline_, cutoutPipeline_, terrainPipeline_);
+    if (!p.grass.empty()) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, grassPipeline_);
+        for (const Tufts& t : p.grass) {
+            const PushData push{static_cast<int32_t>(t.settings), 1, t.all, t.corners, t.first};
+            vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+            vkCmdDraw(cmd, t.corners * 5, t.count, 0, t.first);
+        }
+    }
     if (sky_.ready()) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline_);
         vkCmdDraw(cmd, 3, 1, 0, 0);

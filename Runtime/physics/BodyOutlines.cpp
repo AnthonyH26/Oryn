@@ -63,14 +63,15 @@ void BodyOutlines::collect(const Scene& scene, const PhysicsWorld* playing, cons
     const auto add = [&](entt::entity e) {
         const MeshRenderer*  mesh  = scene.find<MeshRenderer>(e);
         const RigidBody*     body  = scene.find<RigidBody>(e);
+        const Terrain*       land  = scene.find<Terrain>(e);
         const WorldTransform world = scene.world(e);
         const shapes::Use    use   = shapes::useOf(scene, e, world.scale);
         const Cache::Shape*  shape = nullptr;
         if (const JPH::Shape* low = playing ? playing->crouchedShape(scene, e) : nullptr; low && shapes::walks(scene, e)) {
             shape = crouched.emplace_back(std::make_unique<Cache::Shape>(Cache::of(*low))).get();
         } else {
-            const auto [it, isNew] = cache_->shapes.try_emplace(shapes::keyOf(mesh, body, world.scale, use));
-            if (isNew) if (const auto made = shapes::make(mesh, body, world.scale, use)) it->second = Cache::of(*made);
+            const auto [it, isNew] = cache_->shapes.try_emplace(shapes::keyOf(mesh, body, world.scale, use, land));
+            if (isNew) if (const auto made = shapes::make(mesh, body, world.scale, use, land)) it->second = Cache::of(*made);
             shape = &it->second;
         }
         const glm::vec4 centre(world.position + world.rotation * shape->centre, 1.0f);

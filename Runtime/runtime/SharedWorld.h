@@ -61,6 +61,7 @@ public:
     void sounds(EntityId e, float volume, uint32_t except = 0);
     void silent(EntityId e, float fadeSeconds);
     void burst(EntityId e, int count);
+    void ground(EntityId e, nlohmann::ordered_json change, const std::string& folder);  // of a terrain; also for those who join later
     void sound(uint32_t id, const AudioSource& settings, const std::optional<glm::vec3>& position);
     void soundStops(uint32_t id, float fadeSeconds);
     // Calls a function of a script on the server, or from there at one player or everybody (0). False if it is too large, or there is no such entity there.
@@ -138,6 +139,7 @@ private:
     void   writeWorld();
     void   writeCreated(uint32_t number);
     void   writeAnswers();
+    void   writeShaped(uint32_t index);
     void   writeTold();
     const NetworkObject* rules(entt::entity e) const;  // its own, or of what is above it
     void   beginStep();
@@ -195,6 +197,12 @@ private:
         std::function<void()> write;
     };
     std::vector<Told>                      told_;          // since the last look
+    struct Shaped {
+        EntityId    entity;
+        std::string change;
+    };
+    std::vector<Shaped>                    shaped_;        // since the scene began
+    uint32_t                               shapedHere_ = 0;  // on the others: how many of them have been done
     std::unordered_set<uint32_t>           everywhere_;    // sounds without an entity that the others hear, too
     std::map<uint32_t, Pilot>              pilots_;        // by player
 

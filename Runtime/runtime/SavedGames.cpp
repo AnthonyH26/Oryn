@@ -52,7 +52,9 @@ bool SavedGames::exists(const std::string& name) const {
 
 bool SavedGames::remove(const std::string& name) const {
     std::error_code ec;
-    return exists(name) && fs::remove(files::toPath(path(name)), ec);
+    if (!exists(name)) return false;
+    fs::remove(files::toPath(groundFile(name)), ec);
+    return fs::remove(files::toPath(path(name)), ec);
 }
 
 void SavedGames::write(const oryn::SavedGame& about, const json& content) const {
@@ -71,6 +73,14 @@ void SavedGames::write(const oryn::SavedGame& about, const json& content) const 
         if (!out) throw std::runtime_error("the file could not be written");
     }
     fs::rename(temp, file);
+}
+
+std::string SavedGames::groundFile(const std::string& name) const { return files::normalized(files::toUtf8(files::toPath(folder_) / files::toPath(name + ".terrain"))); }
+
+void SavedGames::keepGrounds(const std::string& name, const std::vector<TerrainPtr>& grounds) const {
+    std::error_code ec;
+    if (grounds.empty()) fs::remove(files::toPath(groundFile(name)), ec);
+    else terrain::save(groundFile(name), grounds);
 }
 
 SavedGames::json SavedGames::read(const std::string& name, oryn::SavedGame& about) const {

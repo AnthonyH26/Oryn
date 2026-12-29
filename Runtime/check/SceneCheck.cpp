@@ -1,5 +1,7 @@
 #include "check/SceneCheck.h"
 
+#include "terrain/Plants.h"
+
 #include "animation/Animation.h"
 #include "assets/Files.h"
 #include "navigation/NavMesh.h"
@@ -43,6 +45,16 @@ public:
             if (const auto* s = scene_.find<AudioSource>(e)) {
                 if (!s->path.empty() && s->soundId < 0) missing(e, s->path, "sound");
                 if (s->path.empty()) add(Level::Warning, "nothing to play", e, name(e) + " has a sound without a file");
+            }
+            if (const auto* t = scene_.find<Terrain>(e)) {
+                if (plants::trunks(*t).size() >= plants::kMostTrunks) add(Level::Warning, "plants", e, name(e) + " has more than 100,000 solid plants: one can walk through the others. Less amount, or trunk 0 for some of them, helps");
+                for (const TerrainPlant& p : t->plants) {
+                    if (p.kind == TerrainPlant::Kind::Model && p.modelId < 0) missing(e, p.modelPath, "model");
+                    if (!p.layer.empty() && std::none_of(t->layers.begin(), t->layers.end(), [&](const TerrainLayer& l) { return l.name == p.layer; })) {
+                        add(Level::Warning, "plants", e, name(e) + " has the plant \"" + p.name + "\" for the material \"" + p.layer + "\", which it doesn't have, so there are none");
+                    }
+                }
+                for (const TerrainLayer& l : t->layers) for (const auto* map : {&l.colorMap, &l.normalMap, &l.metallicRoughnessMap}) if (!map->path.empty() && map->id < 0) missing(e, map->path, "texture");
             }
             if (const auto* u = scene_.find<UiElement>(e); u && !u->image.empty() && u->imageId < 0) missing(e, u->image, "picture");
             if (const auto* p = scene_.find<ParticleEmitter>(e); p && !p->texture.empty() && p->textureId < 0) missing(e, p->texture, "texture");
@@ -112,7 +124,7 @@ public:
             const auto b = placement::box(scene_, e, false);
             if (!b || !scene_.has<MeshRenderer>(e)) continue;
             const RigidBody* body = scene_.find<RigidBody>(e);
-            if (scene_.environment.groundCollision && b->high.y < -0.01f && scene_.parent(e) == entt::null) {
+            if (scene_.floor() && b->high.y < -0.01f && scene_.parent(e) == entt::null) {
                 add(Level::Warning, "below the floor", e, name(e) + " is entirely below the floor");
                 continue;
             }

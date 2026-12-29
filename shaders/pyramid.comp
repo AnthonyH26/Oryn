@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+#include "pyramid.glsl"
+
+// How far away the farthest surface is in each part of the picture, in ever larger parts. pc.view = the level to make.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 18) uniform sampler2D sceneDepth;
+layout(std430, set = 0, binding = 23) buffer Pyramid { float farthest[]; };
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = pyramidSize(pc.view);
+    if (any(greaterThanEqual(at, size))) return;
+    float far = 0.0;
+    if (pc.view == 0) {
+        ivec2 all = textureSize(sceneDepth, 0), from = at * all / size, to = ((at + 1) * all + size - 1) / size;
+        for (int y = from.y; y < to.y; ++y) for (int x = from.x; x < to.x; ++x) far = max(far, texelFetch(sceneDepth, ivec2(x, y), 0).r);
+    } else {
+        ivec2 finer = pyramidSize(pc.view - 1);
+        int   start = pyramidStart(pc.view - 1);
+        for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+            ivec2 p = min(at * 2 + ivec2(x, y), finer - 1);
+            far     = max(far, farthest[start + p.y * finer.x + p.x]);
+        }
+    }
+    farthest[pyramidStart(pc.view) + at.y * size.x + at.x] = far;
+}

@@ -345,7 +345,10 @@ bool save(Scene& scene, entt::entity e, const std::string& requested, std::strin
         if (exists && !again) throw std::runtime_error("there is a file with this name already");
         // Parts of this copy keep their numbers.
         std::vector<EntityData> branch;
-        for (const entt::entity x : scene.subtree(e)) branch.push_back(scene.data(x));
+        for (const entt::entity x : scene.subtree(e)) {
+            if (scene.has<Terrain>(x)) throw std::runtime_error("a terrain belongs to its scene, and cannot be a part of a prefab");
+            branch.push_back(scene.data(x));
+        }
         branch.front().parent = 0;
         Ids                                    numbers;  // entity -> part
         EntityId                               next = again ? before->next : 1;

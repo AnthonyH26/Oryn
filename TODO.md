@@ -5,22 +5,18 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Larger worlds and terrain](#1-larger-worlds-and-terrain) | **Next.** Landscapes, and speed in large scenes |
+| **1** | [Larger worlds](#1-larger-worlds) | **Next.** Loading in pieces, memory, and speed in large scenes. Terrain, plants and hidden objects are [done](#terrain-and-plants) |
 | 2 | [More for the picture](#2-more-for-the-picture) | Decals, water and glass, mirrors, materials as files |
 | 3 | [Editor](#3-editor) | Working faster, and visual tools |
 | 4 | [Automatic builds and tests](#4-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer. Refinements are listed there |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
 
-## 1. Larger worlds and terrain
+## 1. Larger worlds
 
-- [ ] **Terrain**: hills from a height map with several materials, and tools to shape and paint them.
-- [ ] **Grass and trees** in large numbers, which move in the wind.
-- [ ] **Occlusion culling**: objects hidden behind others are still drawn. Matters most for indoor scenes and cities.
-      Idea: test against a depth pyramid of the previous frame in `shaders/cull.comp`.
 - [ ] **Streaming**: large worlds cannot be loaded in pieces, and textures are always loaded at full size.
 - [ ] **Compressed textures in GPU memory** in the editor, too. Finished games have them.
 - [ ] **Transparent objects** are sorted on the CPU and drawn one by one (`Renderer::prepare`, `drawDirect`).
@@ -43,7 +39,7 @@ What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 - [ ] **Volumetric light**: beams of the sun and of lamps in fog and dust, and fog that lies low or only in some places. Fog only depends on the distance today.
 - [ ] **Shadows that get softer with distance** from what casts them, by the size of the light. Their edges are equally soft everywhere today.
 - [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
-- [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. The same noise is for terrain (step 1) and for scripts.
+- [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. `Runtime/core/Noise.h` has it for landscapes already; scripts could use it, too.
 - [ ] **A sky without a picture**: sun, blue sky and clouds by the time of day.
 
 ## 3. Editor
@@ -90,6 +86,18 @@ and go during a game.
 - [ ] **Tags** for entities, to find "all enemies". Game code can only look for a name or go through all of them.
 - [ ] **More ways to look around**: spheres and boxes that are swept through the world, and everything within a radius. There are only ray casts.
 - [ ] **Vibration** of gamepads. GLFW cannot do it, so it needs another library or the functions of Windows.
+
+### Terrain and plants
+
+Done: terrain with brushes, landscapes from a seed or a picture, materials by paint or by rule, plants that grow on them and move in the wind, collisions, walkable ground, scripts, saved games, multiplayer and
+agents; and objects hidden behind others are no longer drawn.
+
+- [ ] **The ground of a loaded saved game** for those who join: they get changes made during the game, but not those that were in the saved game.
+- [ ] **Holes** for caves and cellars.
+- [ ] **Plants that can be cut down**, or placed and removed one by one. Today they only follow the paint and the rules.
+- [ ] **Leaves and distant trees**: crowns are closed shapes without single leaves, and far trees are simpler models instead of pictures.
+- [ ] **Hidden grass** behind hills is still drawn, and shadow maps draw what is hidden.
+- [ ] **Water** for lakes and rivers; see step 2.
 
 ### Multiplayer
 

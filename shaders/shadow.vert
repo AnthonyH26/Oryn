@@ -1,7 +1,12 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
 #include "frame.glsl"
 #include "vertex.glsl"
+
+layout(set = 1, binding = 0) uniform sampler2D textures[];
+layout(constant_id = 1) const bool TERRAIN = false;
+#include "terrain_shape.glsl"
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 2) in vec2 inUv;
@@ -19,7 +24,8 @@ void main() {
     vec3 position = inPosition, normal = vec3(0, 1, 0);
     vec4 tangent  = vec4(0);
     applyPose(i, position, normal, tangent);
-    vec4 world = vec4(worldPosition(i, position), 1.0);
+    vec2 at;
+    vec4 world = vec4(TERRAIN ? terrainVertex(i, inPosition.xz, at) : worldPosition(i, position), 1.0);
     if (pc.view < 0) gl_Position = frame.sunViewProj[-1 - pc.view] * world;
     else gl_Position = frame.shadowViewProj[pc.view] * world;
 }

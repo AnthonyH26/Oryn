@@ -25,4 +25,15 @@ Image shrinkImage(const Image& image, int maxSize);
 
 std::vector<uint8_t> encodePng(const Image& image);
 
+// A picture as brightness from 0 to 1 by row, with all of its 16 bits if it has them. Also .r16 and .raw, a square of numbers without anything else.
+struct Greyscale {
+    int                width = 0, height = 0;
+    std::vector<float> values;
+};
+Greyscale loadGreyscale(const std::string& path);  // throws std::runtime_error
+
+// Compresses any data without loss, and back. The latter throws std::runtime_error unless the result has the expected size.
+std::vector<uint8_t> deflate(const std::vector<uint8_t>& data);
+std::vector<uint8_t> inflate(const uint8_t* data, size_t size, size_t expected);
+
 constexpr int kMaxTextureSize = 4096;  // every Vulkan device supports this

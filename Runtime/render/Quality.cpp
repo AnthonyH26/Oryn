@@ -8,9 +8,9 @@
 
 Quality Quality::of(Level level) {
     switch (level) {
-        case Level::Low: return {.samples = 2, .scale = 0.75f, .sunShadows = 1024, .sunRanges = 2, .distance = 0.5f, .lightShadows = 512, .occlusion = 0, .softParticles = false, .textures = 1024};
-        case Level::Medium: return {.samples = 2, .sunShadows = 1536, .sunRanges = 3, .distance = 0.75f, .lightShadows = 768, .occlusion = 2, .textures = 2048};
-        case Level::VeryHigh: return {.samples = 8, .sunShadows = 3072, .lightShadows = 1536, .occlusion = 4, .fineOcclusion = true};
+        case Level::Low: return {.samples = 2, .scale = 0.75f, .sunShadows = 1024, .sunRanges = 2, .distance = 0.5f, .plants = 0.5f, .lightShadows = 512, .occlusion = 0, .softParticles = false, .textures = 1024};
+        case Level::Medium: return {.samples = 2, .sunShadows = 1536, .sunRanges = 3, .distance = 0.75f, .plants = 0.75f, .lightShadows = 768, .occlusion = 2, .textures = 2048};
+        case Level::VeryHigh: return {.samples = 8, .sunShadows = 3072, .plants = 1.4f, .lightShadows = 1536, .occlusion = 4, .fineOcclusion = true};
         default: return {};
     }
 }

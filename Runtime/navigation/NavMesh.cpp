@@ -3,9 +3,9 @@
 #include "core/Jobs.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/Shapes.h"
-#include "physics/Shapes.h"
 #include "render/MeshLibrary.h"
 #include "scene/Scene.h"
+#include "terrain/Plants.h"
 
 #include <DetourNavMesh.h>
 #include <DetourNavMeshBuilder.h>
@@ -17,8 +17,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <memory>
-#include <optional>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -48,11 +46,14 @@ struct Solid {
     int            model = -1;
     PrimitiveType  shape = PrimitiveType::Cube;
     bool           mesh  = false;  // or a box
+    TerrainPtr                                    ground;
+    std::shared_ptr<const std::vector<plants::Trunk>> trunks;  // on it
+    uint64_t                                      trunkKey = 0;
     std::optional<shapes::Key>                    key;  // of a body with a shape of its own
     std::shared_ptr<const std::vector<glm::vec3>> own;  // its triangles, relative to the entity but as large as in the world
     Bounds         bounds;
     bool operator==(const Solid& o) const {
-        return world.position == o.world.position && world.rotation == o.world.rotation && world.scale == o.world.scale && model == o.model && shape == o.shape && mesh == o.mesh && key == o.key;
+        return world.position == o.world.position && world.rotation == o.world.rotation && world.scale == o.world.scale && model == o.model && shape == o.shape && mesh == o.mesh && key == o.key && (ground ? ground->form : 0) == (o.ground ? o.ground->form : 0) && trunkKey == o.trunkKey;
     }
 };
 
@@ -130,6 +131,39 @@ Data buildTile(const Config& c, int tx, int tz, const std::vector<const Solid*>&
     std::vector<glm::vec3> moved;
     for (const Solid* s : solids) {
         if (!s->bounds.overlaps(area)) continue;
+        if (s->ground) {
+            // Only what is above or below the tile. If it is tilted, that can be anything.
+            const TerrainData& g    = *s->ground;
+            glm::vec2          low(0.0f), high(static_cast<float>(g.side() - 1));
+            if (std::abs((s->world.rotation * glm::vec3(0, 1, 0)).y) > 0.99999f) {
+                Bounds under;
+                for (int i = 0; i < 4; ++i) {
+                    const glm::vec3 p = glm::conjugate(s->world.rotation) * (glm::vec3(i & 1 ? area.min.x : area.max.x, s->world.position.y, i & 2 ? area.min.z : area.max.z) - s->world.position) / s->world.scale;
+                    under.add(p);
+                }
+                low  = glm::max(low, glm::floor(g.toSamples({under.min.x, under.min.z})));
+                high = glm::min(high, glm::ceil(g.toSamples({under.max.x, under.max.z})));
+            }
+            const auto at = [&](int x, int z) {
+                const glm::vec2 p = g.toPlace(glm::vec2(x, z));
+                return inWorld(s->world, {p.x, g.height(x, z), p.y});
+            };
+            for (int z = static_cast<int>(low.y); z < static_cast<int>(high.y); ++z) for (int x = static_cast<int>(low.x); x < static_cast<int>(high.x); ++x) {
+                const glm::vec3 a = at(x, z), b = at(x + 1, z + 1);
+                triangle(a, at(x, z + 1), b);
+                triangle(a, b, at(x + 1, z));
+            }
+            if (s->trunks) for (const plants::Trunk& t : *s->trunks) {  // as boxes
+                const glm::vec3 middle = inWorld(s->world, t.at);
+                const float     r      = t.radius * std::max(std::abs(s->world.scale.x), std::abs(s->world.scale.z));
+                if (middle.x + r < area.min.x || middle.x - r > area.max.x || middle.z + r < area.min.z || middle.z - r > area.max.z) continue;
+                glm::vec3 box[8];
+                for (int i = 0; i < 8; ++i) box[i] = inWorld(s->world, t.at + glm::vec3(i & 1 ? t.radius : -t.radius, i & 2 ? t.height : -0.2f, i & 4 ? t.radius : -t.radius) * glm::vec3(0.9f, 1.0f, 0.9f));
+                static constexpr int kSides[12][3] = {{0, 2, 1}, {1, 2, 3}, {4, 5, 6}, {5, 7, 6}, {0, 1, 4}, {1, 5, 4}, {2, 6, 3}, {3, 6, 7}, {0, 4, 2}, {2, 4, 6}, {1, 3, 5}, {3, 7, 5}};
+                for (const auto& f : kSides) triangle(box[f[0]], box[f[1]], box[f[2]]);
+            }
+            continue;
+        }
         const bool mirrored = s->world.scale.x * s->world.scale.y * s->world.scale.z < 0.0f;
         if (s->own) {
             const auto at = [&](size_t i) { return s->world.position + s->world.rotation * (*s->own)[i]; };
@@ -242,6 +276,7 @@ bool NavMesh::update(const Scene& scene) {
         Solid s;
         s.world = scene.world(e);
         if (const MeshRenderer* mesh = scene.find<MeshRenderer>(e)) s.mesh = true, s.model = mesh->modelId, s.shape = mesh->shape;
+        const Terrain* land = scene.find<Terrain>(e);
         if (body.shape != RigidBody::Shape::Mesh) {
             const MeshRenderer* mesh = scene.find<MeshRenderer>(e);
             s.key                    = shapes::keyOf(mesh, &body, s.world.scale, shapes::Use::Surface);
@@ -255,12 +290,26 @@ bool NavMesh::update(const Scene& scene) {
             now.emplace(scene.id(e), s);
             continue;
         }
+        if (land) {
+            s.ground          = land->ground;
+            s.trunkKey        = plants::trunkKey(*land);
+            if (s.trunkKey) {
+                const auto same = w.solids.find(scene.id(e));
+                if (same != w.solids.end() && same->second.trunkKey == s.trunkKey && same->second.ground && same->second.ground->form == s.ground->form) s.trunks = same->second.trunks;
+                else s.trunks = std::make_shared<const std::vector<plants::Trunk>>(plants::trunks(*land));
+            }
+            const float size  = s.ground->size() * 0.5f;
+            for (int i = 0; i < 8; ++i) s.bounds.add(inWorld(s.world, {i & 1 ? size : -size, i & 2 ? s.ground->low() : s.ground->high(), i & 4 ? size : -size}));
+            all.add(s.bounds.min), all.add(s.bounds.max);
+            now.emplace(scene.id(e), s);
+            continue;
+        }
         const glm::vec3 half = s.mesh && s.model >= 0 ? MeshLibrary::get(s.model).halfExtents : glm::vec3(0.5f);
         for (int i = 0; i < 8; ++i) s.bounds.add(inWorld(s.world, half * glm::vec3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1)));
         all.add(s.bounds.min), all.add(s.bounds.max);
         now.emplace(scene.id(e), s);
     }
-    const bool floor = scene.environment.groundCollision;
+    const bool floor = scene.floor();
     if (floor) {
         for (const entt::entity e : scene.entities()) {
             if (scene.parent(e) != entt::null) continue;
@@ -295,6 +344,20 @@ bool NavMesh::update(const Scene& scene) {
     for (const auto& [id, s] : now) {
         const auto old = w.solids.find(id);
         if (old != w.solids.end() && old->second == s) continue;
+        if (old != w.solids.end() && s.ground && old->second.ground && old->second.trunkKey == s.trunkKey && old->second.ground->tiles == s.ground->tiles && old->second.ground->spacing == s.ground->spacing &&
+            old->second.world.position == s.world.position && old->second.world.rotation == s.world.rotation && old->second.world.scale == s.world.scale) {
+            // Only those parts of the ground that have another shape now.
+            const TerrainData &before = *old->second.ground, &after = *s.ground;
+            for (size_t i = 0; i < after.heights.size(); ++i) {
+                if (before.heights[i] == after.heights[i]) continue;
+                const glm::vec2 from = after.toPlace(glm::vec2(static_cast<int>(i) % after.tiles, static_cast<int>(i) / after.tiles) * float(TerrainData::kTile) - 1.0f), to = from + (TerrainData::kTile + 1.0f) * after.spacing;
+                const float     low = std::min(before.heights[i]->low, after.heights[i]->low), high = std::max(before.heights[i]->high, after.heights[i]->high);
+                Bounds          b;
+                for (int k = 0; k < 8; ++k) b.add(inWorld(s.world, {k & 1 ? from.x : to.x, k & 2 ? low : high, k & 4 ? from.y : to.y}));
+                changed.push_back(b);
+            }
+            continue;
+        }
         changed.push_back(s.bounds);
         if (old != w.solids.end()) changed.push_back(old->second.bounds);
     }

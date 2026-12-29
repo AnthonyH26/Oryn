@@ -3,6 +3,7 @@
 #include "render/GpuTextures.h"
 #include "render/Material.h"
 #include "render/Mesh.h"
+#include "terrain/Plants.h"
 #include "render/VulkanContext.h"
 
 #include <vk_mem_alloc.h>
@@ -55,6 +56,8 @@ public:
     const std::vector<Drawable>& drawables() const { return drawables_; }
     uint32_t                     primitive(PrimitiveType type) const { return static_cast<uint32_t>(type); }
     uint32_t                     grid(int part) const { return kPrimitiveCount + static_cast<uint32_t>(part); }  // lines, x axis, z axis
+    uint32_t                     patch() const { return kPrimitiveCount + 3; }  // of terrains, see GpuTerrains
+    uint32_t                     plant(plants::Part part) const { return patch() + 1 + static_cast<uint32_t>(part); }
     uint32_t                     model(int id) const { return firstDrawable_[static_cast<size_t>(id)]; }  // the whole; its parts follow
 
     static constexpr uint32_t kWhite = 0, kFlatNormal = 1;
@@ -63,6 +66,7 @@ public:
         const uint32_t slot = textures_[static_cast<size_t>(id)].slot;
         return slot ? slot : fallback;
     }
+    uint32_t addTexture(const GpuImage& image, const SamplerDesc& sampler);  // gives its slot; it is given back with GpuGarbage::textureSlots
     uint64_t version() const { return version_; }  // changes with the geometry
 
     // Added to the index of a vertex of the model, this gives its index in skins().
@@ -98,7 +102,6 @@ private:
     void      updateSkins(VkCommandBuffer cmd, GpuGarbage& garbage);
     void      updateMeshes(VkCommandBuffer cmd, GpuGarbage& garbage);
     void      updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, bool everything);
-    uint32_t  addTexture(const GpuImage& image, const SamplerDesc& sampler);
     VkSampler sampler(const SamplerDesc& desc);
 
     VulkanContext& ctx_;

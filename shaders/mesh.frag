@@ -27,6 +27,11 @@ layout(set = 1, binding = 0) uniform sampler2D textures[];
 
 // Without cut-outs, the GPU can skip hidden pixels before running this shader.
 layout(constant_id = 0) const bool CUTOUT = false;
+layout(constant_id = 1) const bool TERRAIN = false;
+layout(constant_id = 2) const bool GRASS = false;
+
+vec3 shadowAt;  // where this place is in the shadow maps: plants stand still there
+#include "terrain_surface.glsl"
 
 #define material instances[vInstance]
 vec4 map(uint index) { return texture(textures[nonuniformEXT(index)], vUv); }
@@ -64,7 +69,7 @@ float sunVisibility(vec3 N, float NdotL) {
     // The first map that contains the place, and near its edge a mixture with the next one.
     for (int i = 0; i < int(frame.params.z) && left > 0.0; ++i) {
         // Look up slightly off the surface, more at grazing angles, to avoid self-shadowing.
-        vec3  p      = (frame.sunViewProj[i] * vec4(vWorldPos + N * frame.sunTexels[i] * (1.0 + 2.0 * (1.0 - NdotL)), 1.0)).xyz;
+        vec3  p      = (frame.sunViewProj[i] * vec4(shadowAt + N * frame.sunTexels[i] * (1.0 + 2.0 * (1.0 - NdotL)), 1.0)).xyz;
         float inside = clamp((0.99 - max(max(abs(p.x), abs(p.y)), p.z)) * 12.0, 0.0, 1.0);  // also not behind it
         if (inside <= 0.0) continue;
         float sum = 0.0;
@@ -90,7 +95,7 @@ float lightVisibility(int i, vec3 N, vec3 fromLight, float NdotL) {
         else if (a.y >= a.z) layer += fromLight.y > 0.0 ? 2 : 3;
         else layer += fromLight.z > 0.0 ? 4 : 5;
     }
-    vec4 clip = frame.shadowViewProj[layer] * vec4(vWorldPos + N * texel * (1.0 + 2.0 * (1.0 - NdotL)), 1.0);
+    vec4 clip = frame.shadowViewProj[layer] * vec4(shadowAt + N * texel * (1.0 + 2.0 * (1.0 - NdotL)), 1.0);
     if (clip.w <= 0.0) return 1.0;
     vec3 p  = clip.xyz / clip.w;
     vec2 uv = p.xy * 0.5 + 0.5;
@@ -160,36 +165,15 @@ vec3 surfaceNormal() {
     return normalize(T * n.x + B * n.y + N * max(n.z, 1e-3));
 }
 
-void main() {
-    int mode = int(material.params.x + 0.5);
-    if (mode == MODE_PLAIN) {
-        outColor = vec4(lightOf(material.color.rgb, int(frame.screen.z + 0.5)), 1.0);
-        return;
-    }
-
-    vec4 base = material.color * vColor * map(material.maps.x);
-    vec3 N    = surfaceNormal();
-    vec3 mr   = map(material.maps.y).rgb;
-    vec3 glow = material.emissive.rgb * map(material.emissiveMap).rgb;
-    float occlusion = mix(1.0, map(material.maps.w).r, material.extra.y);
-    if (CUTOUT && base.a < material.emissive.w) discard;
-    if (mode == MODE_RAINBOW) base.rgb = toLinear(rainbow(vObjectPos));
-    float opacity = material.extra.w > 0.5 ? base.a : 1.0;
-    if (mode == MODE_UNLIT) {
-        outColor = vec4(finish(base.rgb + glow), opacity);
-        return;
-    }
-
-    vec3  albedo    = base.rgb;
-    float roughness = clamp(material.params.y * mr.g, 0.05, 1.0);
-    float metallic  = clamp(material.params.z * mr.b, 0.0, 1.0);
+// Everything that arrives at the camera from a surface.
+vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, bool transparent, vec3 glow) {
     vec3  F0        = mix(vec3(0.04), albedo, metallic);
     float alpha     = roughness * roughness;
 
-    if (!gl_FrontFacing) N = -N;  // two-sided (planes seen from below)
+    if (!GRASS && !gl_FrontFacing) N = -N;  // two-sided (planes seen from below)
     vec3  V     = normalize(frame.cameraPos.xyz - vWorldPos);
     float depth = dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
-    if (material.extra.w < 0.5) occlusion *= openSky(depth);  // what is transparent isn't in that picture
+    if (!transparent) occlusion *= openSky(depth);  // what is transparent isn't in that picture
 
     // Ambient: diffuse sky light plus a cheap reflection of the same sky.
     vec3 fresnel = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
@@ -223,6 +207,52 @@ void main() {
         }
     }
 
-    color += albedo * material.extra.z + glow;
-    outColor = vec4(finish(color), opacity);
+    return finish(color + glow);
+}
+
+void main() {
+    int mode = int(material.params.x + 0.5);
+    shadowAt = vWorldPos;
+    if (!TERRAIN && !GRASS && material.pose == NO_POSE && material.skinOffset != 0u) {
+        vec3 p = vObjectPos * material.scale;
+        vec4 q = material.rotation;
+        shadowAt = p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p) + material.position;
+    }
+    if (GRASS) {
+        // Some of the light from behind comes through the blades.
+        vec3  V = normalize(frame.cameraPos.xyz - vWorldPos);
+        float through = pow(max(dot(-V, frame.toSun.xyz), 0.0), 3.0) * vUv.y * 0.5;
+        // Those that are turned away would otherwise be black.
+        vec3  N = normalize(vNormal);
+        N       = normalize(N + V * max(0.3 - dot(N, V), 0.0));
+        outColor = vec4(lit(N, vColor.rgb, 0.75, 0.0, mix(0.6, 1.0, vUv.y), true, vColor.rgb * frame.sunColor.rgb * through), 1.0);
+        return;
+    }
+    if (TERRAIN) {
+        uint t  = material.maps.x;
+        vec3 at = vWorldPos - terrains[t].position.xyz;
+        vec4 q  = terrains[t].rotation;
+        Ground g = groundAt(t, vUv, rotate(vec4(-q.xyz, q.w), at));
+        outColor = vec4(lit(g.normal, g.color, g.roughness, g.metallic, 1.0, false, vec3(0.0)), 1.0);
+        return;
+    }
+    if (mode == MODE_PLAIN) {
+        outColor = vec4(lightOf(material.color.rgb, int(frame.screen.z + 0.5)), 1.0);
+        return;
+    }
+
+    vec4 base = material.color * vColor * map(material.maps.x);
+    vec3 N    = surfaceNormal();
+    vec3 mr   = map(material.maps.y).rgb;
+    vec3 glow = material.emissive.rgb * map(material.emissiveMap).rgb;
+    float occlusion = mix(1.0, map(material.maps.w).r, material.extra.y);
+    if (CUTOUT && base.a < material.emissive.w) discard;
+    if (mode == MODE_RAINBOW) base.rgb = toLinear(rainbow(vObjectPos));
+    float opacity = material.extra.w > 0.5 ? base.a : 1.0;
+    if (mode == MODE_UNLIT) {
+        outColor = vec4(finish(base.rgb + glow), opacity);
+        return;
+    }
+
+    outColor = vec4(lit(N, base.rgb, clamp(material.params.y * mr.g, 0.05, 1.0), clamp(material.params.z * mr.b, 0.0, 1.0), occlusion, material.extra.w > 0.5, base.rgb * material.extra.z + glow), opacity);
 }

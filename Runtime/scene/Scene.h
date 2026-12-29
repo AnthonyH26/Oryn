@@ -82,6 +82,9 @@ struct Environment {
     float       skyBrightness = 1.0f;
     float       skyRotation   = 0.0f;  // degrees around the vertical axis
 
+    float     wind          = 3.0f;  // m/s; moves the plants of terrains
+    float     windDirection = 60.0f;  // degrees: where it blows to; 0 = along -Z, 90 = along +X
+
     float     fog      = 0.0f;  // density per metre; 0 = none
     glm::vec3 fogColor{0.105f, 0.11f, 0.125f};  // sRGB
 
@@ -176,6 +179,7 @@ public:
     entt::entity addUi(UiElement::Kind kind, entt::entity parent = entt::null);  // with a sample text, if it has one
     entt::entity addModel(int modelId, const glm::vec3& position, const std::string& name = "");  // called like the file by default
     entt::entity addBlock(const BuildingBlock& block, const glm::vec3& position);  // standing there; static
+    entt::entity addTerrain(const glm::vec3& position);  // flat; static
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
     // Both include everything beneath the entity, and do nothing for null.
     entt::entity duplicate(entt::entity e);
@@ -186,6 +190,7 @@ public:
 
     // The oldest directional light, or null. It has the sharpest shadows, and the sky only shines together with it.
     entt::entity sun() const;
+    bool floor() const;  // whether there is an invisible one at y = 0: a terrain replaces it
     // Strength of the light from all sides: of the sky map if there is one, otherwise only while there is a sun.
     float        skyLight() const { return environment.skyId >= 0 ? environment.ambient * environment.skyBrightness : sun() == entt::null ? 0.0f : environment.ambient; }
 

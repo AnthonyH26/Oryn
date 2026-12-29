@@ -27,7 +27,7 @@ json toJson(const glm::vec3& v);
 json toJson(const glm::quat& q);  // w, x, y, z
 
 // Everything that the text of a scene file refers to, by the path as written there. `owner` is the JSON object that contains it.
-enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script, Sky };
+enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script, Sky, Terrain };
 void forEachFile(json& scene, const std::function<void(FileUse use, json& path, json& owner)>& f);
 
 // {"name", "parent" (an id, if any), "position", "rotation", "scale"} plus one object per component: "mesh", "material", "light", "rigidBody"
@@ -36,6 +36,9 @@ json toJson(const EntityData& e, const std::filesystem::path& baseDir);
 json toJson(const Environment& env, const std::filesystem::path& baseDir);
 json toJson(const AudioSettings& audio);
 json toJson(const CollisionLayers& layers);  // for each one the names of those that it passes through
+
+// The name of the file beside a scene that has the ground of its terrains. Only saveScene() writes it, and refers to it in the scene.
+std::string terrainFile(const std::string& scene);
 
 void read(const json& j, const char* key, glm::vec3& out);
 void read(const json& j, const char* key, float& out, float min, float max);
