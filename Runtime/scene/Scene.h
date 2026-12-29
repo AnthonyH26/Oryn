@@ -106,6 +106,9 @@ struct BoneSocket {
     WorldTransform at;
 };
 
+// Set by SharedWorld for entities that the server of a multiplayer game decides about: they only go where they are told to. Not saved.
+struct RemoteEntity {};
+
 // The live scene: an EnTT registry with the components of Components.h, plus the order of the entities in the
 // hierarchy and in files: each entity is directly followed by its children and theirs. Systems use registry() views. Create and destroy entities only through this class.
 class Scene {

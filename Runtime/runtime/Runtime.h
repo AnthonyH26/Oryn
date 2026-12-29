@@ -8,6 +8,7 @@
 #include "particles/Particles.h"
 #include "physics/PhysicsWorld.h"
 #include "project/Project.h"
+#include "runtime/SharedWorld.h"
 #include "scene/CameraDirector.h"
 #include "ui/GameUi.h"
 
@@ -39,6 +40,11 @@ public:
     virtual void update(float deltaSeconds)   = 0;
     virtual void event(const oryn::Event& e)  = 0;
     virtual void changed(EntityId entity)     = 0;  // it was created, or its component has changed
+    // In multiplayer games: the server decides about the entity from now on, or no longer (see RemoteEntity). And what its scripts share:
+    // by their place in the component and name, or null.
+    virtual void remoteChanged(EntityId entity)             = 0;
+    virtual json shared(EntityId entity)                    = 0;
+    virtual void share(EntityId entity, const json& values) = 0;
     virtual void reload()                     = 0;  // after files have changed; running scripts keep their values
 
     struct Status {
@@ -88,6 +94,7 @@ public:
     // Whether and how games are played together from now on. `game` is the name of the project.
     static void             keepMultiplayer(const Project::Multiplayer& multiplayer, const std::string& game);
     // The next game starts as a server on which nobody plays; its constructor throws if that is impossible. Port 0 = that of the project.
+    void                    type(const std::string& text);  // what the user has typed; see GameUi::type()
     static void             startServer(int port = 0, bool local = false);
     // `local`: only for players on this computer. Port 0 = that of the project.
     bool                    host(const std::string& player, bool dedicated, int port, bool local, std::string& problem);
@@ -145,6 +152,7 @@ public:
 private:
     friend class oryn::Game;
     friend class oryn::Entity;
+    friend class SharedWorld;
 
     struct Timer {
         oryn::TimerId         id;
@@ -179,6 +187,7 @@ private:
     void changeGame();  // saves or loads one, if game code asked for it
     void tell(const std::vector<std::string>& problems);
     std::filesystem::path root() const;
+    void serversTurn(const std::string& what);  // tells that a player has tried what only the server can do
 
     Scene&                             scene_;
     Camera&                            camera_;
@@ -216,6 +225,7 @@ private:
     nlohmann::ordered_json             scriptData_;  // while the scene changes
     std::map<std::string, ScriptValue> values_;
     network::Session                   session_;
+    std::unique_ptr<SharedWorld>       shared_;  // if the project has multiplayer
     int                                sceneChanges_ = 0;
     bool                               simulated_ = false, quit_ = false;
     std::unique_ptr<ScriptRunner>      scripts_;  // the first to go

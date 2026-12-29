@@ -66,6 +66,7 @@ void UiElement::setKind(Kind k) {
         case Kind::Button: size = {320.0f, 72.0f}, padding = 12.0f, radius = 12.0f, color = {0.23f, 0.51f, 0.96f}, opacity = 1.0f; break;
         case Kind::Slider: size = {320.0f, 36.0f}, radius = 8.0f, color = glm::vec3(0.35f, 0.38f, 0.45f), opacity = 1.0f; break;
         case Kind::Toggle: align = Align::Left, color = glm::vec3(0.35f, 0.38f, 0.45f), opacity = 1.0f; break;
+        case Kind::Field: size = {420.0f, 64.0f}, padding = 14.0f, radius = 10.0f, align = Align::Left, color = {0.16f, 0.18f, 0.24f}, opacity = 1.0f; break;
         case Kind::Bar: size = {320.0f, 32.0f}, padding = 4.0f, radius = 10.0f, fontSize = 20.0f, fillColor = {0.30f, 0.78f, 0.42f}; break;
         default: break;
     }

@@ -117,7 +117,8 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
             "text_color", "font_size", "align", "image", "value", "min", "max", "step", "fill_color", "setting"}},
     {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "size",
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
-    {"scripts", {"files"}}};
+    {"scripts", {"files"}},
+    {"network", {"movement", "animation"}}};
 
 const std::vector<const char*>& propertiesOf(const std::string& component) {
     for (const auto& [name, list] : kProperties) if (name == component) return list;
@@ -208,6 +209,7 @@ struct PyEvent {
     std::string           type, name, otherName, text;
     float                 time = 0.0f, speed = 0.0f;
     uint32_t              player = 0;
+    nb::object            data;
     std::optional<PyEntity> entity, other;
     glm::vec3             point{0.0f}, normal{0.0f};
 };
@@ -289,7 +291,7 @@ nb::object toPython(const json& j) {
         case json::value_t::number_float: return nb::float_(j.get<double>());
         case json::value_t::string: return nb::cast(j.get<std::string>());
         case json::value_t::array: {
-            if (j.size() == 3 && std::all_of(j.begin(), j.end(), [](const json& x) { return x.is_number(); })) return nb::cast(glm::vec3(j[0], j[1], j[2]));
+            if (j.size() == 3 && std::all_of(j.begin(), j.end(), [](const json& x) { return x.is_number() && std::abs(x.get<double>()) < 1e30; })) return nb::cast(glm::vec3(j[0], j[1], j[2]));
             nb::list list;
             for (const json& x : j) list.append(toPython(x));
             return list;
@@ -300,6 +302,39 @@ nb::object toPython(const json& j) {
             return dict;
         }
     }
+}
+
+// Like messages, but entities stay entities, tuples stay tuples, and lists of three numbers stay lists.
+json toShared(nb::handle value) {
+    if (nb::isinstance<PyEntity>(value)) return {{"$entity", nb::inst_ptr<PyEntity>(value)->id}};
+    if (nb::isinstance<Vec3>(value)) return {{"$vec", toJson(value)}};
+    if (nb::isinstance<nb::dict>(value)) {
+        json j = json::array();
+        for (const auto& [k, v] : nb::borrow<nb::dict>(value)) j.push_back(json::array({toShared(k), toShared(v)}));
+        return {{"$dict", std::move(j)}};
+    }
+    const bool tuple = nb::isinstance<nb::tuple>(value);
+    if (!tuple && !nb::isinstance<nb::list>(value)) return toJson(value);
+    json j = json::array();
+    for (const nb::handle x : value) j.push_back(toShared(x));
+    return tuple ? json{{"$tuple", std::move(j)}} : j;
+}
+
+nb::object fromShared(const json& j) {
+    if (j.is_array()) {
+        nb::list list;
+        for (const json& x : j) list.append(fromShared(x));
+        return list;
+    }
+    if (!j.is_object()) return toPython(j);
+    if (const auto it = j.find("$entity"); it != j.end() && it->is_number_unsigned()) return wrap(game().entity(it->get<EntityId>()));
+    if (const auto it = j.find("$vec"); it != j.end()) return toPython(*it);
+    if (const auto it = j.find("$tuple"); it != j.end()) return nb::tuple(fromShared(*it));
+    nb::dict dict;
+    if (const auto it = j.find("$dict"); it != j.end() && it->is_array()) {
+        for (const json& pair : *it) if (pair.is_array() && pair.size() == 2 && !pair[0].is_structured()) dict[fromShared(pair[0])] = fromShared(pair[1]);
+    }
+    return dict;
 }
 
 json toJson(nb::handle value) {
@@ -324,7 +359,7 @@ json toJson(nb::handle value) {
         for (const nb::handle x : value) j.push_back(toJson(x));
         return j;
     }
-    throw nb::type_error("a component cannot contain a value of this type");
+    throw nb::type_error("a value of this type cannot be used here");
 }
 
 nb::object toPython(const oryn::Event& e, EntityId self) {
@@ -335,6 +370,7 @@ nb::object toPython(const oryn::Event& e, EntityId self) {
     out.speed        = e.speed;
     out.text         = e.text;
     out.player       = e.player;
+    out.data         = e.type == oryn::Event::Type::Message ? toPython(json::parse(e.text)) : nb::none();
     out.point        = e.point;
     out.normal       = other ? -e.normal : e.normal;
     out.name         = other ? e.otherName : e.name;
@@ -494,7 +530,7 @@ NB_MODULE(oryn, m) {
         .def_ro("type", &PyEvent::type).def_ro("time", &PyEvent::time).def_ro("entity", &PyEvent::entity).def_ro("other", &PyEvent::other)
         .def_ro("name", &PyEvent::name).def_ro("other_name", &PyEvent::otherName).def_prop_ro("point", [](const PyEvent& e) { return e.point; })
         .def_prop_ro("normal", [](const PyEvent& e) { return e.normal; }).def_ro("speed", &PyEvent::speed).def_ro("text", &PyEvent::text)
-        .def_ro("player", &PyEvent::player);
+        .def_ro("player", &PyEvent::player).def_prop_ro("data", [](const PyEvent& e) { return e.data; });
     nb::class_<PyHit>(m, "Hit")
         .def_ro("entity", &PyHit::entity).def_prop_ro("point", [](const PyHit& h) { return h.point; }).def_prop_ro("normal", [](const PyHit& h) { return h.normal; })
         .def_ro("distance", &PyHit::distance);
@@ -602,9 +638,14 @@ NB_MODULE(oryn, m) {
                 std::string problem;
                 if (!game().join(address, name, problem)) throw std::runtime_error(problem); }, "address"_a, "name"_a = "")
         .def("leave", [](const PyNetwork&) { game().leave(); })
+        .def("send", [](const PyNetwork&, const std::string& name, nb::handle data, uint32_t to, bool fast) {
+                std::string problem;
+                if (!game().send(name, toJson(data).dump(), to, fast, problem)) throw nb::value_error(problem.c_str()); },
+             "name"_a, "data"_a.none() = nb::none(), "to"_a = 0, "fast"_a = false)
         .def_prop_ro("state", [](const PyNetwork&) { return std::string(network::stateName(game().session().state())); })
         .def_prop_ro("is_server", [](const PyNetwork&) { return game().server(); })
         .def_prop_ro("is_dedicated", [](const PyNetwork&) { return game().session().dedicated(); })
+        .def_prop_rw("open", [](const PyNetwork&) { return game().session().open(); }, [](const PyNetwork&, bool open) { game().setOpen(open); })
         .def_prop_ro("me", [](const PyNetwork&) { return game().session().me(); })
         .def_prop_ro("players", [](const PyNetwork&) { return game().session().players(); });
 

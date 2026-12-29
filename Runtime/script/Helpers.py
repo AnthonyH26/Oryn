@@ -13,7 +13,7 @@ import types as _types
 
 _CALLBACKS = ("start", "update", "on_collision", "on_collision_end", "on_trigger_enter", "on_trigger_exit",
               "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_setting",
-              "on_connected", "on_disconnected", "on_player_join", "on_player_leave", "on_load", "on_destroy")
+              "on_connected", "on_disconnected", "on_player_join", "on_player_leave", "on_message", "on_load", "on_destroy")
 _folders = set()
 
 
@@ -101,6 +101,17 @@ def _load(path):
     if not classes:
         raise TypeError(f"{file} has no class that derives from oryn.Script")
     return classes[-1]
+
+
+def _everywhere(script):
+    return getattr(type(script), "everywhere", False) is True
+
+
+def _shares(script):
+    names = getattr(type(script), "shared", ())
+    if not isinstance(names, (tuple, list)):
+        return []
+    return [n for n in names if isinstance(n, str) and n.isidentifier() and not n.startswith("__") and n not in ("entity", "shared", "everywhere")]
 
 
 def _attach(cls, entity):
@@ -407,7 +418,7 @@ def _describe(source, path):
                 target, annotation = n.target, n.annotation
             else:
                 continue
-            if not isinstance(target, _ast.Name) or target.id.startswith("_") or target.id.isupper() or target.id == "entity":
+            if not isinstance(target, _ast.Name) or target.id.startswith("_") or target.id.isupper() or target.id in ("entity", "everywhere"):
                 continue
             if annotation is not None and "Entity" in _ast.unparse(annotation):
                 value = ("entity", None)

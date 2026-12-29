@@ -7,6 +7,7 @@
 #include "ui/Font.h"
 #include "ui/GameUi.h"
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 
@@ -107,6 +108,44 @@ void testText() {
     CHECK(TextureLibrary::get(font::texture()).version == version + 1);
     TextureLibrary::releaseUnused({});
     CHECK(TextureLibrary::get(font::texture()).loaded);
+}
+
+void testField() {
+    Menu   m;
+    GameUi ui;
+    const entt::entity field = m.add(Kind::Field), button = m.add(Kind::Button);
+    m.el(button).offset = {0, 200};
+    std::vector<GameUi::Action> actions;
+    const auto frame = [&](std::initializer_list<S> held, std::optional<glm::vec2> pointer = {}) {
+        RawInput raw = keys(held);
+        ui.layout(m.scene, {1920, 1080});
+        ui.input(m.scene, raw, pointer, 0.016f, actions);
+        return raw;
+    };
+    const glm::vec2 middle(960, 540), below(960, 740);
+    ui.type(m.scene, "x", actions);
+    CHECK(actions.empty() && m.el(field).text.empty());
+    frame({}, middle), frame({S::MouseLeft}, middle), frame({}, middle);
+    CHECK(ui.typing() == m.scene.id(field) && actions.empty());
+    ui.type(m.scene, "Zo\xC3\xAB\xC3\xAB\b", actions);
+    CHECK(m.el(field).text == "Zo\xC3\xAB" && actions.size() == 1 && actions[0].changed);
+    CHECK(frame({S::W, S::Space, S::Escape}, middle)[static_cast<size_t>(S::W)] == 0.0f && ui.typing() && actions.size() == 1);  // the game doesn't get them, and they press nothing
+    CHECK(!ui.draw(m.scene, {}).empty());
+    ui.type(m.scene, std::string(500, 'a'), actions);
+    CHECK(m.el(field).text.size() == 200);
+    const auto quads = ui.draw(m.scene, {});  // stays within
+    CHECK(std::ranges::all_of(quads, [&](const UiQuad& q) { return q.params.y != UiQuad::Character || (q.rect.x > 960 - 215 && q.rect.x + q.rect.z < 960 + 215); }));
+    ui.type(m.scene, std::string(300, '\b') + "ok\n", actions);
+    CHECK(m.el(field).text == "ok" && !ui.typing() && actions.size() == 4 && !actions[3].changed && actions[3].entity == m.scene.id(field));
+    frame({S::Enter}, middle), frame({}, middle);
+    CHECK(!ui.typing() && actions.size() == 4);
+    std::string why;
+    CHECK(ui.press(m.scene, m.scene.id(field), actions, why) && ui.typing());
+    frame({}, below), frame({S::MouseLeft}, below);
+    CHECK(!ui.typing());
+    m.el(field).visible = false;
+    ui.type(m.scene, "x", actions);
+    CHECK(m.el(field).text == "ok");
 }
 
 void testPointer() {
@@ -249,6 +288,7 @@ void testUiFiles() {
 void testGameUi() {
     testLayout();
     testText();
+    testField();
     testPointer();
     testKeys();
     testTime();

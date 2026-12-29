@@ -65,6 +65,18 @@ std::string current(const Scene& scene, entt::entity e, size_t layer = 0);  // n
 bool        setParameter(Scene& scene, entt::entity e, const std::string& name, float value);  // triggers and bools: 0 or 1
 float       parameter(const Scene& scene, entt::entity e, const std::string& name);
 
+// For a RemoteEntity, whose states and parameters come from elsewhere: what plays, by layer.
+struct Played {
+    uint32_t    count = 0;   // changes whenever something else begins, or the same again
+    int         state = -1;  // -1: the clip
+    std::string clip;
+    float       phase = 0.0f, fade = 0.0f;
+};
+std::vector<Played> played(const Scene& scene, entt::entity e);
+void                follow(Scene& scene, entt::entity e, size_t layer, const Played& p);
+std::vector<float>  parameters(const Scene& scene, entt::entity e);  // in the order of the Animator
+void                setParameters(Scene& scene, entt::entity e, const std::vector<float>& values);
+
 // Where a bone is in the world, without the scale of the bone.
 std::optional<WorldTransform> bone(const Scene& scene, entt::entity e, const std::string& name);
 // Positions of the vertices in the pose, in the space of the mesh.

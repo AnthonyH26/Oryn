@@ -129,6 +129,7 @@ template <> constexpr const char* kKey<AudioListener>    = "listener";
 template <> constexpr const char* kKey<UiElement>        = "ui";
 template <> constexpr const char* kKey<ParticleEmitter>  = "particles";
 template <> constexpr const char* kKey<Scripts>          = "scripts";
+template <> constexpr const char* kKey<NetworkObject>    = "network";
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
     if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
@@ -303,7 +304,7 @@ void read(const json& j, Joint& c, Context&) {
 const char* const kSettingKinds[] = {"toggle", "number", "choice", "keys"};
 const char*       settingKindName(int i) { return kSettingKinds[i]; }
 
-const char* const kUiKinds[] = {"panel", "text", "image", "button", "slider", "toggle", "bar"};
+const char* const kUiKinds[] = {"panel", "text", "image", "button", "slider", "toggle", "bar", "field"};
 const char* const kLayouts[] = {"free", "column", "row"};
 const char* const kAligns[]  = {"left", "center", "right"};
 const char*       uiKindName(int i) { return kUiKinds[i]; }
@@ -576,6 +577,12 @@ void read(const json& j, Scripts& c, Context& ctx) {
         if (std::any_of(c.files.begin(), c.files.end(), [&](const ScriptFile& other) { return other.path == f.path; })) throw std::runtime_error("\"" + file + "\" is there twice");
         c.files.push_back(std::move(f));
     }
+}
+
+json toJson(const NetworkObject& c, const std::filesystem::path&) { return {{"movement", c.movement}, {"animation", c.animation}}; }
+void read(const json& j, NetworkObject& c, Context&) {
+    read(j, "movement", c.movement);
+    read(j, "animation", c.animation);
 }
 
 json toJson(const BoneAttachment& c, const std::filesystem::path&) { return {{"bone", c.bone}}; }
@@ -863,6 +870,21 @@ void SceneJson::read(const json& j, EntityData& e, const std::filesystem::path& 
         }
         ::read(*it, *c, ctx);
     });
+}
+
+bool SceneJson::harmless(const std::string& text) {
+    int  depth = 0;
+    bool inText = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (inText) {
+            if (c == '\\') ++i;
+            else if (c == '"') inText = false;
+        } else if (c == '"') inText = true;
+        else if ((c == '[' || c == '{') && ++depth > 32) return false;
+        else if (c == ']' || c == '}') --depth;
+    }
+    return json::accept(text);
 }
 
 bool SceneJson::has(const Scene& scene, entt::entity e, const std::string& key) {

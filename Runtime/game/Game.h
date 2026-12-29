@@ -112,7 +112,7 @@ private:
 };
 
 struct Event {
-    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Log, Error, Connected, Disconnected, PlayerJoin, PlayerLeave, Count };
+    enum class Type : int { CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Created, Destroyed, Animation, SoundStart, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Log, Error, Connected, Disconnected, PlayerJoin, PlayerLeave, Message, Count };
 
     Type        type = Type::Log;
     float       time = 0.0f;  // seconds since the start of the game
@@ -122,7 +122,7 @@ struct Event {
     glm::vec3   point{0.0f}, normal{0.0f};  // of a collision: where, and the direction from `entity` to `other`
     float       speed = 0.0f;               // of a collision, in m/s
     std::string text;                       // of a log message or an error in a script; name of an animation event; file name of a sound; Arrive: "" or "unreachable"; Change: the new value; Setting: that of the setting `name`; Disconnected: why, or "" if this game wanted it
-    uint32_t    player = 0;                 // PlayerJoin, PlayerLeave and Connected (this one); their `name` is that of the player
+    uint32_t    player = 0;                 // PlayerJoin, PlayerLeave and Connected (this one); their `name` is that of the player. Message: who sent it, 0 = the server; `name` is that of the message, `text` its JSON
 };
 const char* eventTypeName(Event::Type type);
 
@@ -234,6 +234,10 @@ public:
     bool host(const std::string& playerName, std::string& problem);                               // others can join this game
     bool join(const std::string& address, const std::string& playerName, std::string& problem);  // such as "192.168.1.20" or "example.com:7777"
     void leave();
+    // Tells the others something: the event Message. Players can only tell the server, which tells one player, or all with 0. `json`: any value in this
+    // format. `fast`: may get lost or be overtaken, for what is soon out of date, such as positions. Does nothing without a connection.
+    bool send(const std::string& name, const std::string& json, uint32_t to, bool fast, std::string& problem);
+    void setOpen(bool open);  // while hosting: whether others can still join, until the connection ends
     const network::Session& session() const;
     // Whether this computer decides what happens: while hosting, on a dedicated server, and in a game that nobody else is in.
     bool                    server() const;

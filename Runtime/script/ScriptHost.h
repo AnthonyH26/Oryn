@@ -12,6 +12,7 @@ struct Later {
     PyObject*             f;
     std::filesystem::path folder;
     ScriptHost*           host;
+    std::shared_ptr<bool> asleep;  // of the script that wanted it, if any: then it is not called
 
     explicit Later(nb::handle function);
     Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* host);
@@ -34,6 +35,9 @@ public:
     void                update(float deltaSeconds) override;
     void                event(const oryn::Event& e) override;
     void                changed(EntityId entity) override;
+    void                remoteChanged(EntityId entity) override;
+    json                shared(EntityId entity) override;
+    void                share(EntityId entity, const json& values) override;
     void                reload() override;
     std::vector<Status> status() const override;
 
@@ -50,7 +54,7 @@ public:
     void          setSharedData(nb::handle dict);
 
 private:
-    enum Callback { Start, Update, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Connected, Disconnected, PlayerJoin, PlayerLeave, Load, Destroy, kCallbacks };
+    enum Callback { Start, Update, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Connected, Disconnected, PlayerJoin, PlayerLeave, Message, Load, Destroy, kCallbacks };
     static const char* const kNames[kCallbacks];
 
     struct Module {
@@ -66,6 +70,8 @@ private:
         nb::object  callbacks[kCallbacks];
         bool        started = false, gone = false;
         Problem     problem;  // it has stopped, if there is one
+        std::shared_ptr<bool>    asleep = std::make_shared<bool>(false);  // runs on the server instead
+        std::vector<std::string> shares;  // attributes that everybody has
     };
 
     struct Registered {
@@ -88,6 +94,8 @@ private:
     void    assign(Instance& i, const std::map<std::string, ScriptValue>& before);
     void    call(Instance& i, Callback callback, nb::handle argument = {});
     void    fail(Instance& i, Problem problem);
+    void    begin(Instance& i);  // unless it is asleep or has begun already
+    void    sleep(Instance& i);  // if the server decides about its entity
     void    sweep();
 
     Runtime&                                              runtime_;
@@ -100,6 +108,8 @@ private:
     nb::object                                            data_;     // game.data, once somebody has asked for it
     json                                                  kept_;     // until then
     bool                                                  swept_ = true;
+    std::shared_ptr<bool>                                 running_;  // `asleep` of the script that runs now
+    friend struct Later;
     int                                                   depth_ = 0;  // of loops over the instances
 };
 

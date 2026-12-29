@@ -229,13 +229,14 @@ void GameUi::activate(Scene& scene, const Item& item, std::vector<Action>& actio
         el.value = el.value > 0.5f ? 0.0f : 1.0f;
         actions.push_back({item.id, true});
     } else if (el.kind == Kind::Button) actions.push_back({item.id, false});
+    else if (el.kind == Kind::Field) typing_ = item.id;
 }
 
 bool GameUi::press(Scene& scene, EntityId id, std::vector<Action>& actions, std::string& problem) {
     const Item*      item = find(id);
     const UiElement* el   = item ? scene.find<UiElement>(item->entity) : nullptr;
     if (!el) problem = "it is not shown";
-    else if (el->kind != Kind::Button && el->kind != Kind::Toggle) problem = "only buttons and toggles can be clicked";
+    else if (el->kind != Kind::Button && el->kind != Kind::Toggle && el->kind != Kind::Field) problem = "only buttons, toggles and fields can be clicked";
     else if (!item->enabled) problem = "it is not enabled";
     else if (const glm::vec2 c = item->position + item->size * 0.5f; c.x < 0.0f || c.y < 0.0f || c.x > units_.x || c.y > units_.y) problem = "it is outside of the screen";
     else if (!reachable(scene, *item)) problem = "it is covered by another element";
@@ -272,6 +273,37 @@ bool GameUi::moveFocus(const Scene& scene, const glm::vec2& direction) {
     return best != nullptr;
 }
 
+void GameUi::type(Scene& scene, const std::string& text, std::vector<Action>& actions) {
+    constexpr size_t kMost = 200;  // bytes
+    const Item*      item  = find(typing_);
+    UiElement*       el    = item && item->enabled ? scene.find<UiElement>(item->entity) : nullptr;
+    if (!el || el->kind != Kind::Field) return;
+    const std::string before = el->text;
+    bool              done   = false;
+    for (size_t i = 0; i < text.size() && !done; ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c == '\b') {
+            while (!el->text.empty() && (static_cast<unsigned char>(el->text.back()) & 0xC0) == 0x80) el->text.pop_back();
+            if (!el->text.empty()) el->text.pop_back();
+        } else if (c == '\n' || c == 0x1B) {
+            done = true;
+        } else if (c >= 0x20 && c != 0x7F) {
+            size_t n = 1;
+            while (i + n < text.size() && (static_cast<unsigned char>(text[i + n]) & 0xC0) == 0x80) ++n;
+            if (el->text.size() + n <= kMost) el->text.append(text, i, n);
+            i += n - 1;
+        }
+        if (done) {
+            if (el->text != before) actions.push_back({typing_, true});
+            if (c == '\n') actions.push_back({typing_, false});
+            typing_  = 0;
+            keyDown_ = true;  // the key that ended it does nothing else
+            return;
+        }
+    }
+    if (el->text != before) actions.push_back({typing_, true});
+}
+
 void GameUi::ignoreInput() {
     pointerWasDown_ = keyDown_ = true;
     pressed_ = 0, pressedByKey_ = false;
@@ -293,7 +325,7 @@ void GameUi::input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& 
     };
     const bool down = value(S::MouseLeft) > 0.5f;
     if (!interactive_) {
-        hovered_ = pressed_ = focus_ = 0;
+        hovered_ = pressed_ = focus_ = typing_ = 0;
         pointerWasDown_ = keyDown_ = fresh_ = true;  // what is held down when a menu appears doesn't click it
         lastPointer_ = glm::vec2(-1.0f);
         return finish();
@@ -310,7 +342,7 @@ void GameUi::input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& 
         }
         if (*pointer != lastPointer_ && lastPointer_.x >= 0.0f) focus_ = 0;  // the mouse is used again
         lastPointer_ = *pointer;
-        if (down && !pointerWasDown_) pressed_ = under ? under->id : 0, pressedByKey_ = false;
+        if (down && !pointerWasDown_) pressed_ = under ? under->id : 0, pressedByKey_ = false, typing_ = typing_ == pressed_ ? typing_ : 0;
         if (const Item* i = usable(find(pressed_)); i && down && !pressedByKey_) {
             const UiElement& el = *scene.find<UiElement>(i->entity);
             if (el.kind == Kind::Slider && i->size.x > i->size.y) {
@@ -325,6 +357,10 @@ void GameUi::input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& 
         pressed_ = 0;
     }
     pointerWasDown_ = down;
+
+    // While somebody writes, the keys are for that only.
+    if (typing_ && !usable(find(typing_))) typing_ = 0;
+    if (typing_) for (int k = 0; k <= static_cast<int>(S::Escape); ++k) take(static_cast<S>(k)), raw[static_cast<size_t>(k)] = 0.0f;
 
     // Keyboard and gamepads.
     glm::vec2 direction(value(S::Right) + value(S::PadRight) - value(S::Left) - value(S::PadLeft), value(S::Down) + value(S::PadDown) - value(S::Up) - value(S::PadUp));
@@ -434,6 +470,27 @@ const std::vector<UiQuad>& GameUi::draw(const Scene& scene, const glm::vec2& ori
                 box(textAt, {textSize.x * part(el), textSize.y}, el.fillColor, alpha, std::max(el.radius - el.padding, 0.0f));
                 write(el, i.position, i.size, align, alpha);
                 break;
+            case Kind::Field: {  // one line, of which the end can be seen
+                UiElement shown = el;
+                float     width = 0.0f;
+                for (std::u32string line = font::decode(el.text);;) {
+                    width         = 0.0f;
+                    char32_t last = 0;
+                    for (const char32_t c : line) width += (font::glyph(c).advance + (last ? font::kerning(last, c) : 0.0f)) * el.fontSize, last = c;
+                    if (width <= textSize.x || line.empty()) break;
+                    line.erase(0, 1);
+                    size_t n = 1;
+                    while (n < shown.text.size() && (static_cast<unsigned char>(shown.text[n]) & 0xC0) == 0x80) ++n;
+                    shown.text.erase(0, n);
+                }
+                box(i.position, i.size, lighter(el.color, light), el.opacity * alpha, el.radius);
+                write(shown, textAt, {textSize.x + 1.0f, textSize.y}, align, alpha);
+                if (typing_ == i.id) {
+                    box(i.position, i.size, el.fillColor, alpha, el.radius, 3.0f);
+                    box({textAt.x + (textSize.x - width) * align + width + 2.0f, textAt.y + (textSize.y - el.fontSize) * 0.5f}, {3.0f, el.fontSize}, el.textColor, alpha, 0.0f);
+                }
+                break;
+            }
             default:
                 box(i.position, i.size, lighter(el.color, light), el.opacity * alpha, el.radius);
                 write(el, textAt, textSize, align, alpha);

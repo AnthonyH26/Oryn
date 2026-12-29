@@ -18,6 +18,9 @@ class Entity;
 
 namespace SceneJson {
 
+// Whether a text from elsewhere is JSON that can be read: valid, and not so deep that it could crash anything.
+bool harmless(const std::string& text);
+
 using json = nlohmann::ordered_json;
 
 json toJson(const glm::vec3& v);

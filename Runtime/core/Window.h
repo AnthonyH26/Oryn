@@ -40,6 +40,8 @@ public:
     // Files dropped onto the window since the last call, as UTF-8 paths, and the pointer position at that time.
     std::vector<std::string> takeDroppedFiles(glm::vec2& position);
 
+    // What was typed since the last call, UTF-8: also '\b' for backspace, '\n' for Enter, '\x1b' for Esc, and what Ctrl+V pastes.
+    std::string takeTyped();
     float takeScroll();  // of the mouse wheel since the last call
 
     // Returns true once after the framebuffer has been resized.
@@ -52,6 +54,9 @@ private:
     GLFWmonitor* display() const;
     static void onFramebufferResize(GLFWwindow* window, int width, int height);
 
+    void        typed(const std::string& text);
+    static void onCharacter(GLFWwindow* window, unsigned int c);
+    static void onKey(GLFWwindow* window, int key, int code, int action, int mods);
     static void onScroll(GLFWwindow* window, double x, double y);
     static void onDrop(GLFWwindow* window, int count, const char** paths);
 
@@ -59,5 +64,6 @@ private:
     std::vector<std::string> dropped_;
     glm::vec2                dropPosition_{0.0f};
     float scroll_ = 0.0f;
+    std::string typed_;
     bool resized_ = false;
 };

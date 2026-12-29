@@ -672,6 +672,7 @@ void Editor::drawInspector() {
     if (componentSection<GameCamera>(e, "Camera")) drawCamera(e);
     if (componentSection<AudioSource>(e, "Sound")) drawSound(e);
     if (componentSection<Scripts>(e, "Scripts")) drawScripts(e);
+    if (componentSection<NetworkObject>(e, "Network")) drawNetworkObject(e);
     if (componentSection<AudioListener>(e, "Listener")) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("The game is heard from here instead of from the camera.");
@@ -766,6 +767,7 @@ void Editor::drawAddComponent(entt::entity e) {
     item.operator()<Scripts>("Scripts", "Game code in Python");
     item.operator()<UiElement>("User Interface", "A part of the game's menus and displays, drawn over the picture");
     item.operator()<AudioListener>("Listener", "Where the game is heard from; otherwise that is the camera");
+    if (project_.multiplayer.kind != Project::Multiplayer::Kind::Off) item.operator()<NetworkObject>("Network", "The same for everybody in a multiplayer game: the server decides, the others see it");
     if (animation::rigOf(scene_.find<MeshRenderer>(e))) item.operator()<Animator>("Animation", "Plays the clips of the model");
     const entt::entity parent = scene_.parent(e);
     if (parent != entt::null && animation::rigOf(scene_.find<MeshRenderer>(parent))) item.operator()<BoneAttachment>("Bone", "Follows a bone of the parent, such as a sword a hand");

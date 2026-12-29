@@ -370,13 +370,13 @@ class Parity(Script):
         for name in ("Vec3", "Entity", "Event", "Hit", "Game", "Input"):
             real = {n for n in dir(getattr(oryn, name)) if not n.startswith("_")}
             assert members(classes[name]) == real, (name, members(classes[name]) ^ real)
-        assert members(classes["Script"]) - {"entity"} == set(oryn._CALLBACKS)
+        assert members(classes["Script"]) - {"entity", "shared", "everywhere"} == set(oryn._CALLBACKS)
         public = {n for n in vars(oryn) if not n.startswith("_")}
         listed = {n for n in classes if hasattr(oryn, n)} | {"game", "input"}
         assert public == listed, public ^ listed
         for line in self.known.splitlines():
             key, *names = line.split()
-            name = "".join(p.capitalize() for p in key.split("_"))
+            name = "".join(p.capitalize() for p in key.split("_")) + ("Object" if key == "network" else "")
             assert members(classes[name]) == set(names), (name, members(classes[name]) ^ set(names))
             assert hasattr(oryn.Entity, key)
             setattr(self.entity, key, {})
@@ -399,7 +399,7 @@ class Parity(Script):
     Play p;
     p.add("Parity", {{path, {{"source", scripting::api()}, {"known", known}}}});
     p.run(0.05f);
-    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 15);
+    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 16);
 }
 
 // A menu with one script for all of its buttons.

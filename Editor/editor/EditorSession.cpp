@@ -351,10 +351,12 @@ void Editor::updatePlay(float deltaSeconds) {
         runtime_->updateNetwork();
         runtime_->flush();
     }
+    const std::string typed = window_.takeTyped();
     if (!playing() || paused_) return;
 
     RawInput       input = devices_.read();
     const ImGuiIO& io    = ImGui::GetIO();
+    if (!io.WantTextInput) runtime_->type(typed);
     auto           mute  = [&](InputSource first, InputSource last) { std::fill(input.begin() + static_cast<int>(first), input.begin() + static_cast<int>(last) + 1, 0.0f); };
     if (io.WantTextInput) mute(InputSource::A, InputSource::Escape);
     if (io.KeyCtrl) for (const InputSource s : {InputSource::N, InputSource::O, InputSource::P}) mute(s, s);  // shortcuts of the editor

@@ -79,6 +79,8 @@ Window::Window(int width, int height, const char* title, bool fullscreen) {
     glfwSetWindowUserPointer(window_, this);
     glfwSetFramebufferSizeCallback(window_, onFramebufferResize);
     glfwSetDropCallback(window_, onDrop);
+    glfwSetCharCallback(window_, onCharacter);
+    glfwSetKeyCallback(window_, onKey);
     glfwSetScrollCallback(window_, onScroll);  // the UI adds itself in front of this
 
     if (mode) {
@@ -206,6 +208,35 @@ void Window::onDrop(GLFWwindow* window, int count, const char** paths) {
     glfwGetCursorPos(window, &x, &y);
     self->dropPosition_ = {static_cast<float>(x), static_cast<float>(y)};
     self->dropped_.insert(self->dropped_.end(), paths, paths + count);
+}
+
+std::string Window::takeTyped() { return std::exchange(typed_, {}); }
+
+void Window::typed(const std::string& text) {
+    if (typed_.size() + text.size() <= 1000) typed_ += text;  // nobody may ask for it
+}
+
+void Window::onCharacter(GLFWwindow* window, unsigned int c) {
+    std::string s;
+    if (c < 0x80) s = {static_cast<char>(c)};
+    else if (c < 0x800) s = {static_cast<char>(0xC0 | c >> 6), static_cast<char>(0x80 | (c & 63))};
+    else if (c < 0x10000) s = {static_cast<char>(0xE0 | c >> 12), static_cast<char>(0x80 | (c >> 6 & 63)), static_cast<char>(0x80 | (c & 63))};
+    else s = {static_cast<char>(0xF0 | c >> 18), static_cast<char>(0x80 | (c >> 12 & 63)), static_cast<char>(0x80 | (c >> 6 & 63)), static_cast<char>(0x80 | (c & 63))};
+    static_cast<Window*>(glfwGetWindowUserPointer(window))->typed(s);
+}
+
+void Window::onKey(GLFWwindow* window, int key, int, int action, int mods) {
+    if (action == GLFW_RELEASE) return;
+    Window& w = *static_cast<Window*>(glfwGetWindowUserPointer(window));
+    if (key == GLFW_KEY_BACKSPACE) w.typed("\b");
+    else if (action != GLFW_PRESS) return;
+    else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) w.typed("\n");
+    else if (key == GLFW_KEY_ESCAPE) w.typed("\x1b");
+    else if (key == GLFW_KEY_V && mods == GLFW_MOD_CONTROL) {
+        std::string pasted = glfwGetClipboardString(window) ? glfwGetClipboardString(window) : "";
+        std::erase_if(pasted, [](char c) { return static_cast<unsigned char>(c) < 0x20; });
+        w.typed(pasted);
+    }
 }
 
 float Window::takeScroll() { return std::exchange(scroll_, 0.0f); }

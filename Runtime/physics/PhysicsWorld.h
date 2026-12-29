@@ -68,7 +68,8 @@ public:
     // beneath it again. They keep their velocity.
     void refresh(const Scene& scene, entt::entity e);
     // After its position or rotation changed, or that of its parent.
-    void moved(const Scene& scene, entt::entity e);
+    // `smooth`: a RemoteEntity moves there within the next step, so that it pushes others instead of being put there.
+    void moved(const Scene& scene, entt::entity e, bool smooth = false);
     // Before an entity is destroyed, or gets another parent. Returns the entity whose body it was a part of, or null;
     // refresh() that one afterwards.
     entt::entity remove(const Scene& scene, entt::entity e);

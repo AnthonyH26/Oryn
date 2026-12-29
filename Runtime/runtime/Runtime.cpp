@@ -72,7 +72,7 @@ bool oryn::onGameStart(std::function<void(Game&)> f) {
 }
 
 const char* oryn::eventTypeName(Event::Type type) {
-    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error", "connected", "disconnected", "playerJoin", "playerLeave"};
+    static const char* const kNames[] = {"collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed", "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error", "connected", "disconnected", "playerJoin", "playerLeave", "message"};
     return kNames[static_cast<int>(type)];
 }
 
@@ -94,6 +94,7 @@ void releaseUnusedAssets(const Scene& scene) {
 
 Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::string& sceneFile)
     : scene_(scene), camera_(camera), output_(output), settings_(savedSettings()), game_(*this), sceneFile_(sceneFile.empty() ? "" : files::normalized(sceneFile)) {
+    if (together().settings.kind != Project::Multiplayer::Kind::Off) shared_ = std::make_unique<SharedWorld>(*this);
     if (const auto port = std::exchange(together().server, std::nullopt)) {
         std::string problem;
         if (!host("", true, *port, together().local, problem)) throw std::runtime_error(problem);
@@ -103,6 +104,7 @@ Runtime::Runtime(Scene& scene, Camera& camera, AudioOutput* output, const std::s
 
 void Runtime::begin(const nlohmann::ordered_json* saved) {
     restored_ = saved != nullptr;
+    if (shared_) shared_->sceneStarted(!saved);
     physics_.emplace(scene_, saved ? &saved->at("physics") : nullptr);
     navigators_.emplace();
     if (!scene_.registry().view<Navigator>().empty()) navigators_->ground(scene_);  // while nobody waits for it
@@ -153,6 +155,7 @@ void Runtime::changeScene() {
         e.type = oryn::Event::Type::Error;
         e.text = "The scene " + files::fileName(path) + " could not be loaded: " + message;
         emit(std::move(e));
+        if (shared_) shared_->sceneMissing();
         return deliver();
     }
     std::vector<std::string> problems;
@@ -198,26 +201,52 @@ bool Runtime::host(const std::string& player, bool dedicated, int port, bool loc
         problem = dedicated ? "This project has no dedicated servers: one of the players hosts" : "Players of this project cannot host, only join dedicated servers";
         return false;
     }
+    if (!shared_) shared_ = std::make_unique<SharedWorld>(*this);  // it was turned on just now
     return session_.host(rules(), player, dedicated, port ? port : m.port, local, problem);
 }
 bool Runtime::join(const std::string& address, const std::string& player, std::string& problem) {
     const Project::Multiplayer& m = together().settings;
     if (m.kind == Project::Multiplayer::Kind::Off) return problem = kNoMultiplayer, false;
+    if (!shared_) shared_ = std::make_unique<SharedWorld>(*this);
     return session_.join(rules(), player, address, m.port, problem);
 }
 void Runtime::leave() { session_.leave(); }
+
+void Runtime::serversTurn(const std::string& what) {
+    oryn::Event e;
+    e.type = oryn::Event::Type::Error;
+    e.text = "Only the server can " + what;
+    emit(std::move(e));
+}
 
 void Runtime::updateNetwork() {
     for (network::Session::Happened& h : session_.update()) {
         using K = network::Session::Happened::Kind;
         using T = oryn::Event::Type;
         oryn::Event e;
+        if (h.kind == K::State) {
+            shared_->received(std::move(h.text));
+            continue;
+        }
+        if (h.kind == K::Message) {
+            if (!SceneJson::harmless(h.text)) continue;  // from a program that isn't this one
+            e.type   = T::Message;
+            e.player = h.player;
+            e.name   = std::move(h.name);
+            e.text   = std::move(h.text);
+            emit(std::move(e));
+            continue;
+        }
         e.type   = h.kind == K::Connected ? T::Connected : h.kind == K::Disconnected ? T::Disconnected : h.kind == K::PlayerJoined ? T::PlayerJoin : T::PlayerLeave;
         e.player = h.player;
         e.name   = std::move(h.name);
-        e.text   = std::move(h.reason);
+        e.text   = std::move(h.text);
+        if (shared_ && h.kind == K::Connected) shared_->connected();
+        if (shared_ && h.kind == K::Disconnected) shared_->disconnected();
+        if (shared_ && h.kind == K::PlayerJoined) shared_->joined(h.player);
         emit(std::move(e));
     }
+    if (shared_) shared_->welcome();
 }
 
 bool Runtime::setSetting(const std::string& name, const ScriptValue& value, std::string& problem) {
@@ -488,6 +517,13 @@ GameUi& Runtime::layoutUi() {
     return ui_;
 }
 
+void Runtime::type(const std::string& text) {
+    if (text.empty() || !ui_.typing()) return;
+    std::vector<GameUi::Action> actions;
+    layoutUi().type(scene_, text, actions);
+    report(actions);
+}
+
 bool Runtime::click(EntityId element, std::string& problem) {
     std::vector<GameUi::Action> actions;
     if (!layoutUi().press(scene_, element, actions, problem)) return false;
@@ -503,9 +539,10 @@ void Runtime::report(const std::vector<GameUi::Action>& actions) {
         e.entity = a.entity;
         e.name   = scene_.name(x);
         if (a.changed) {
-            char number[32];
-            std::snprintf(number, sizeof(number), "%g", static_cast<double>(scene_.find<UiElement>(x)->value));
-            e.text = number;
+            const UiElement& el = *scene_.find<UiElement>(x);
+            char             number[32];
+            std::snprintf(number, sizeof(number), "%g", static_cast<double>(el.value));
+            e.text = el.kind == UiElement::Kind::Field ? el.text : number;
         }
         emit(std::move(e));
         operate(a);
@@ -529,6 +566,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     delta_ = deltaSeconds;
     time_ += deltaSeconds;
     updateNetwork();
+    if (shared_) shared_->receive(realSeconds);
 
     // Cameras that the user turns, and the view that circles the player without a camera.
     if (mouseLook() || director_.active() == 0) {
@@ -567,6 +605,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     updateView(deltaSeconds);
     updateAudio(realSeconds);
     particles_.update(scene_, deltaSeconds, true);
+    if (shared_) shared_->send(realSeconds);
     if (!nextSave_.empty() || !nextGame_.empty()) changeGame();
     if (!nextScene_.empty()) changeScene();
     showSettings();
@@ -712,6 +751,7 @@ void Runtime::deliver() {
                 if (!l.ended && l.type == e.type && (l.entity == 0 || l.entity == e.entity || l.entity == e.other)) l.f(e);
             }
         }
+        std::erase_if(now, [](const oryn::Event& e) { return e.type == oryn::Event::Type::Message; });  // there are too many to list them
         eventCount_ += now.size();
         const size_t keep = std::min(now.size(), kMaxEvents);
         events_.insert(events_.end(), std::make_move_iterator(now.end() - static_cast<std::ptrdiff_t>(keep)), std::make_move_iterator(now.end()));
@@ -947,6 +987,7 @@ ORYN_COMPONENT(AudioListener);
 ORYN_COMPONENT(UiElement);
 ORYN_COMPONENT(ParticleEmitter);
 ORYN_COMPONENT(Scripts);
+ORYN_COMPONENT(NetworkObject);
 #undef ORYN_COMPONENT
 
 glm::vec3 Entity::velocity() const {
@@ -1032,6 +1073,7 @@ glm::vec3 Entity::bonePosition(const std::string& bone) const {
 }
 void Entity::destroy() {
     ORYN_ENTITY();
+    if (scene.has<RemoteEntity>(e)) return runtime_->serversTurn("remove \"" + scene.name(e) + "\"");
     runtime_->destroy(e);
 }
 #undef ORYN_ENTITY
@@ -1165,7 +1207,12 @@ bool Game::loadScene(const std::string& file) {
     }
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) return false;
-    runtime_.nextScene_ = files::normalized(files::toUtf8(path));
+    const std::string to = files::normalized(files::toUtf8(path));
+    if (runtime_.shared_ && runtime_.shared_->following()) {
+        if (to != runtime_.sceneFile_ && to != runtime_.nextScene_) runtime_.serversTurn("change the scene");
+        return true;  // everybody is where the server is
+    }
+    runtime_.nextScene_ = to;
     return true;
 }
 std::string Game::scene() const { return files::toUtf8(files::toPath(runtime_.sceneFile_).stem()); }
@@ -1173,13 +1220,15 @@ void        Game::quit() { runtime_.quit_ = true; }
 
 bool Game::saveGame(const std::string& name) {
     if (saves().folder.empty() || !SavedGames::nameProblem(name).empty()) return false;
-    runtime_.nextSave_ = name;
+    if (runtime_.shared_ && runtime_.shared_->following()) runtime_.serversTurn("save the game");
+    else runtime_.nextSave_ = name;
     return true;
 }
 bool Game::loadGame(const std::string& name) {
     // One that is saved in this frame exists soon.
     if (!SavedGames(saves().folder).exists(name) && (name.empty() || runtime_.nextSave_ != name)) return false;
-    runtime_.nextGame_ = name;
+    if (runtime_.shared_ && runtime_.shared_->following()) runtime_.serversTurn("load a game");
+    else runtime_.nextGame_ = name;
     return true;
 }
 std::vector<SavedGame> Game::savedGames() const { return SavedGames(saves().folder).list(); }
@@ -1206,6 +1255,8 @@ bool Game::setKey(const std::string& binding, InputSource key) {
 bool Game::host(const std::string& playerName, std::string& problem) { return runtime_.host(playerName, false, 0, false, problem); }
 bool Game::join(const std::string& address, const std::string& playerName, std::string& problem) { return runtime_.join(address, playerName, problem); }
 void Game::leave() { runtime_.leave(); }
+void Game::setOpen(bool open) { runtime_.session_.setOpen(open); }
+bool Game::send(const std::string& name, const std::string& json, uint32_t to, bool fast, std::string& problem) { return runtime_.session_.send(to, fast, name, json, problem); }
 const network::Session& Game::session() const { return runtime_.session(); }
 bool Game::server() const { return session().state() == network::Session::State::Off || session().server(); }
 

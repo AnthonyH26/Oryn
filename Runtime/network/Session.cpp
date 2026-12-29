@@ -28,11 +28,14 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr uint32_t kProtocol  = 1;  // goes up when messages change
+constexpr uint32_t kProtocol  = 3;  // goes up when messages change
 constexpr size_t   kNameBytes = 64, kTextBytes = 200;
 constexpr auto     kHelloTime = std::chrono::seconds(10);  // for which somebody can be connected without saying who they are
 
-enum class Message : uint8_t { Hello, Welcome, Joined, Left };
+enum class Message : uint8_t { Hello, Welcome, Joined, Left, Game, State };
+
+// How many messages a player can send: so many per second, after so many at once.
+constexpr float kMessageRate = 500.0f, kMessageStore = 5000.0f;
 
 // Why a connection ends. Only these numbers count: texts from elsewhere are not shown to anybody.
 enum Reason : int {
@@ -43,11 +46,13 @@ enum Reason : int {
     kOtherVersion,
     kOtherEngine,
     kNonsense,
+    kClosed,
 };
 std::string reasonText(int reason, bool wasJoined) {
     switch (reason) {
         case kServerEnded: return "The server has ended the game";
         case kFull: return "The game is full";
+        case kClosed: return "The server lets nobody in at the moment";
         case kOtherGame: return "This is another game";
         case kOtherVersion: return "The server has another version of the game";
         case kOtherEngine: return "The server was made with another version of the engine";
@@ -150,11 +155,12 @@ struct Session::Impl {
     struct Guest {  // on the server: somebody who is connected
         uint32_t          player = 0;  // 0: has not said who they are yet
         Clock::time_point since;
+        float             messages = kMessageStore;  // that are left
     };
     int64                                number = 0;
     State                                state  = State::Off;
     Rules                                rules;
-    bool                                 dedicated = false;
+    bool                                 dedicated = false, open = true;
     int                                  port = 0;
     std::string                          name;
     uint32_t                             me = 0, nextPlayer = 1;
@@ -165,18 +171,22 @@ struct Session::Impl {
     HSteamNetConnection                  server   = k_HSteamNetConnection_Invalid;
     std::shared_ptr<Lookup>              lookup;
     std::vector<Happened>                happened;
+    Clock::time_point                    updated = Clock::now();
 
     static ISteamNetworkingSockets& sockets() { return *SteamNetworkingSockets(); }
 
-    std::array<SteamNetworkingConfigValue_t, 2> options() const {
-        std::array<SteamNetworkingConfigValue_t, 2> o;
+    std::array<SteamNetworkingConfigValue_t, 4> options() const {
+        std::array<SteamNetworkingConfigValue_t, 4> o;
         o[0].SetInt64(k_ESteamNetworkingConfig_ConnectionUserData, number);
         o[1].SetInt32(k_ESteamNetworkingConfig_IP_AllowWithoutAuth, 2);
+        // Whoever joins gets everything at once.
+        o[2].SetInt32(k_ESteamNetworkingConfig_SendBufferSize, 32 << 20);
+        o[3].SetInt32(k_ESteamNetworkingConfig_RecvBufferSize, 32 << 20);
         return o;
     }
 
-    void send(HSteamNetConnection to, const Writer& w) const {
-        sockets().SendMessageToConnection(to, w.bytes().data(), static_cast<uint32>(w.bytes().size()), k_nSteamNetworkingSend_Reliable, nullptr);
+    void send(HSteamNetConnection to, const Writer& w, int how = k_nSteamNetworkingSend_Reliable) const {
+        sockets().SendMessageToConnection(to, w.bytes().data(), static_cast<uint32>(w.bytes().size()), how, nullptr);
     }
     void sendAll(const Writer& w, HSteamNetConnection except = k_HSteamNetConnection_Invalid) const {
         for (const auto& [connection, guest] : guests) if (guest.player && connection != except) send(connection, w);
@@ -208,6 +218,7 @@ struct Session::Impl {
         me        = 0;
         port      = 0;
         dedicated = false;
+        open      = true;
         state     = State::Off;
     }
     void disconnected(int reason) {
@@ -264,10 +275,22 @@ struct Session::Impl {
         } else if (c.state == k_ESteamNetworkingConnectionState_ClosedByPeer || c.state == k_ESteamNetworkingConnectionState_ProblemDetectedLocally) drop(c.connection, 0);
     }
 
+    bool fromGame(Reader& r, uint32_t player) {
+        Happened h{Happened::Kind::Message, player, r.text(kNameBytes), r.text(kMessageBytes)};
+        if (!r.finished() || h.name.empty() || cleanName(h.name) != h.name) return false;
+        happened.push_back(std::move(h));
+        return true;
+    }
+
     void fromGuest(HSteamNetConnection connection, Reader r) {
         const auto it = guests.find(connection);
         if (it == guests.end()) return;
         const auto type = r.read<uint8_t>();
+        if (type == static_cast<uint8_t>(Message::Game) && it->second.player) {
+            Guest& g = it->second;
+            if (!fromGame(r, g.player) || (g.messages -= 1.0f) < 0.0f) drop(connection, kNonsense);
+            return;
+        }
         if (type != static_cast<uint8_t>(Message::Hello) || it->second.player) return drop(connection, kNonsense);
         const auto protocol = r.read<uint32_t>();
         if (r.ok() && protocol != kProtocol) return drop(connection, kOtherEngine);  // the rest may look different
@@ -275,6 +298,7 @@ struct Session::Impl {
         if (!r.finished()) return drop(connection, kNonsense);
         if (game != rules.game) return drop(connection, kOtherGame);
         if (version != rules.version) return drop(connection, kOtherVersion);
+        if (!open) return drop(connection, kClosed);
         if (players.size() >= static_cast<size_t>(rules.maxPlayers)) return drop(connection, kFull);
         const uint32_t id     = nextPlayer++;
         const Player   player = {id, freeName(wanted, id), -1};
@@ -309,7 +333,12 @@ struct Session::Impl {
     void fromServer(Reader r) {
         const auto type = static_cast<Message>(r.read<uint8_t>());
         bool       ok   = false;
-        if (state == State::Joining && type == Message::Welcome) {
+        if (type == Message::Game) ok = state == State::Joining || fromGame(r, 0);  // a fast one can overtake the welcome
+        else if (type == Message::State) {
+            ok = true;
+            if (state == State::Joined) happened.push_back({Happened::Kind::State, 0, "", r.rest()});
+        }
+        else if (state == State::Joining && type == Message::Welcome) {
             me               = r.read<uint32_t>();
             const auto count = r.read<uint32_t>();
             ok               = count >= 1 && count <= kMaxPlayers;
@@ -432,10 +461,36 @@ bool Session::join(const Rules& rules, const std::string& player, const std::str
     return true;
 }
 
-void Session::leave() {
+void Session::leave(const std::string& why) {
     if (impl_->state == State::Off) return;
     impl_->end(impl_->state == State::Hosting ? kServerEnded : kLeft);
-    impl_->happened.push_back({Happened::Kind::Disconnected, 0, "", ""});
+    impl_->happened.push_back({Happened::Kind::Disconnected, 0, "", why});
+}
+
+bool Session::sendState(uint32_t to, bool fast, const std::vector<uint8_t>& state) {
+    const Impl& s = *impl_;
+    if (state.size() > kStateBytes) return false;
+    if (s.state != State::Hosting) return true;
+    Writer w;
+    w << Message::State;
+    w.append(state);
+    const int how = fast ? k_nSteamNetworkingSend_UnreliableNoDelay : k_nSteamNetworkingSend_Reliable;
+    for (const auto& [connection, guest] : s.guests) if (guest.player && (!to || guest.player == to)) s.send(connection, w, how);
+    return true;
+}
+
+bool Session::send(uint32_t to, bool fast, const std::string& name, const std::string& text, std::string& problem) {
+    const Impl& s = *impl_;
+    if (name.empty() || name.size() > kNameBytes || cleanName(name) != name) return problem = "the name of a message is a text of up to 64 characters", false;
+    if (text.size() > kMessageBytes) return problem = "a message can have up to 60000 characters", false;
+    if (s.state != State::Hosting && to) return problem = "only the server can send to a certain player", false;
+    if (s.state != State::Hosting && s.state != State::Joined) return true;
+    Writer w;
+    w << Message::Game << name << text;
+    const int how = fast ? k_nSteamNetworkingSend_UnreliableNoDelay : k_nSteamNetworkingSend_Reliable;
+    if (s.state == State::Joined) s.send(s.server, w, how);
+    else for (const auto& [connection, guest] : s.guests) if (guest.player && (!to || guest.player == to)) s.send(connection, w, how);
+    return true;
 }
 
 std::vector<Session::Happened> Session::update() {
@@ -460,6 +515,10 @@ std::vector<Session::Happened> Session::update() {
         std::vector<HSteamNetConnection> silent;
         for (const auto& [connection, guest] : s.guests) if (!guest.player && Clock::now() - guest.since > kHelloTime) silent.push_back(connection);
         for (const HSteamNetConnection connection : silent) s.drop(connection, kNonsense);
+        const auto now = Clock::now();
+        const float passed = std::chrono::duration<float>(now - s.updated).count();
+        s.updated          = now;
+        for (auto& [connection, guest] : s.guests) guest.messages = std::min(guest.messages + passed * kMessageRate, kMessageStore);
         s.measure();
     }
     return std::exchange(s.happened, {});
@@ -467,6 +526,8 @@ std::vector<Session::Happened> Session::update() {
 
 Session::State             Session::state() const { return impl_->state; }
 bool                       Session::dedicated() const { return impl_->dedicated; }
+bool                       Session::open() const { return impl_->open; }
+void                       Session::setOpen(bool open) { if (impl_->state == State::Hosting) impl_->open = open; }
 int                        Session::port() const { return impl_->port; }
 uint32_t                   Session::me() const { return impl_->me; }
 const std::vector<Player>& Session::players() const { return impl_->players; }

@@ -359,6 +359,7 @@ add_library(runtime STATIC
     Runtime/audio/GameAudio.cpp
     Runtime/network/Session.cpp
     Runtime/runtime/Runtime.cpp
+    Runtime/runtime/SharedWorld.cpp
     Runtime/runtime/SavedGames.cpp
     Runtime/project/Project.cpp
     Runtime/render/MeshLibrary.cpp

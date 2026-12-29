@@ -43,6 +43,9 @@ void        print(const std::string& text);
 
 nb::object        toPython(const SceneJson::json& j);  // lists of 3 numbers become a Vec3
 SceneJson::json   toJson(nb::handle value);
+// For attributes that scripts share in multiplayer games: everything arrives as what it was, also entities.
+nb::object        fromShared(const SceneJson::json& j);
+SceneJson::json   toShared(nb::handle value);
 
 // An entity in Python. Only a number, as Python may keep it for longer than the game exists.
 struct PyEntity {

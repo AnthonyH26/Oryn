@@ -261,6 +261,8 @@ json makeEntityProperties() {
                  {"spatial", flag("Default true: comes from the entity and fades with the distance. false: heard everywhere, such as music")},
                  {"fullDistance", number("Metres up to which it has its full volume, default 2", 0.01, 10000)},
                  {"range", number("Metres from which on it cannot be heard, default 30", 0.1, 100000)}})},
+            {"network", component("For projects with multiplayer (see set_project): the entity is the same for everybody. The server decides about it and runs its scripts; the others see it move, with its animations and all changes of its components, also when a script on the server creates or destroys it. Attributes that a script lists in `shared` reach everybody. What is beneath it only moves along. Not for players yet: each one's own character is only at their computer",
+                {{"movement", flag("Default true: its place, rotation and scale")}, {"animation", flag("Default true: states and parameters of its animation")}})},
             {"scripts", component("Game code in Python that the entity runs while playing; see get_script_api",
                 {{"files", {{"type", "array"}, {"maxItems", 100}, {"description", "Replaces the whole list"},
                             {"items", {{"type", "object"}, {"required", {"file"}}, {"additionalProperties", false},
@@ -305,7 +307,7 @@ json makeEntityProperties() {
                  {"pushForce", number("Newtons against dynamic bodies in its way, default 300", 0, 1000000)},
                  {"turnSpeed", number("Degrees per second at which it turns its +Z to where it walks; default 0 = keeps its direction, but 720 for new players that are characters", 0, 100000)}})},
             {"ui", component("A part of the game's menus and displays, over the picture. It lies within its parent, if that has a ui too, and otherwise on the screen, which is 1080 units high whatever its size (and usually 1920 wide). A menu is a panel with buttons as children, which it puts in a column. The kind sets fitting looks and a size. Clicks cause the event click, and on_click in a script of the button or anything above it. While something can be clicked, the pointer is free and the mouse doesn't turn the view. See get_ui",
-                {{"kind", choice("Default panel. A bar shows a value; a slider and a toggle change theirs", {"panel", "text", "image", "button", "slider", "toggle", "bar"})},
+                {{"kind", choice("Default panel. A bar shows a value; a slider and a toggle change theirs. A field is a text that the player writes: on_change, and on_click after Enter", {"panel", "text", "image", "button", "slider", "toggle", "bar", "field"})},
                  {"visible", flag("Default true; with everything in it")}, {"enabled", flag("Default true; otherwise it is dim and doesn't react")},
                  {"order", {{"type", "integer"}, {"description", "Higher ones are in front, or come later in a column; default 0: as in the hierarchy"}}},
                  {"anchor", vector2("Where in the parent or on the screen: [0,0] upper left corner, [0.5,0.5] centre (default), [1,1] lower right corner. In a column, only the first number counts, in a row the second")},
@@ -543,7 +545,8 @@ json makeDefinitions() {
               {"change", {{"type", "array"}, {"items", gameItem(true)}, {"maxItems", kMaxBatch}, {"description", "Like update_entities, plus velocity, angularVelocity and impulse. A new position moves things there at once"}}},
               {"destroy", {{"type", "array"}, {"items", entityRef()}, {"maxItems", kMaxBatch}}},
               {"volumes", {{"type", "object"}, {"description", "Of sound groups by name; Master is that of everything"}}},
-              {"click", {{"type", "array"}, {"items", entityRef()}, {"maxItems", kMaxBatch}, {"description", "Buttons and toggles of the game's user interface that the player clicks, one after the other; see get_ui"}}}}, none),
+              {"click", {{"type", "array"}, {"items", entityRef()}, {"maxItems", kMaxBatch}, {"description", "Buttons, toggles and fields of the game's user interface that the player clicks, one after the other; see get_ui"}}},
+              {"type", text("What the player then types into the field that was clicked; \\n = Enter, \\b = backspace")}}, none),
         tool("saved_games", "Saved games",
              "Saves the running game with everything that goes on in it, or goes on in a saved one, such as to try out the same moment again and again, or to test that the scripts of a game can be saved. "
              "Loading starts the game if it is not running, and leaves it paused. Returns the list of saved games, and in `warning` what scripts have that cannot be saved.",
@@ -1713,7 +1716,14 @@ json AgentTools::changeGame(const json& args, std::string& summary) {
         runtime->flush();
         result["clicked"].push_back(scene.name(e));
     });
-    if (count == 0) throw std::runtime_error("give \"click\", \"create\", \"change\", \"destroy\" or \"volumes\"");
+    if (args.contains("type")) {
+        if (!runtime->ui().typing()) throw std::runtime_error("nothing can be typed: click a field first");
+        runtime->type(args["type"].get<std::string>());
+        runtime->flush();
+        result["typed"] = true;
+        ++count;
+    }
+    if (count == 0) throw std::runtime_error("give \"click\", \"type\", \"create\", \"change\", \"destroy\" or \"volumes\"");
     summary = "changed the running game";
     return result;
 }

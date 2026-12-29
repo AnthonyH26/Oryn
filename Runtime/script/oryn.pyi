@@ -80,8 +80,16 @@ class Vec3:
 type Vec3Like = Vec3 | tuple[float, float, float] | list[float]
 
 class Script:
-    """Base class of all scripts. All of these methods are optional."""
+    """Base class of all scripts. All of these methods are optional.
+
+    In a multiplayer game, scripts of entities with a network component only run on the server; elsewhere they are there, but nothing
+    of them is called. Two things in the class change that:
+        shared = ("health", "target")   # these attributes are the same for everybody: game.find("Boss").get_script("Boss").health
+        everywhere = True               # it runs on all computers, and asks game.network.is_server before it decides anything
+    Shared attributes can be what messages can be, and entities. Only the server should change them; the others get them soon after."""
     entity: Entity
+    shared: tuple[str, ...]
+    everywhere: bool
     def start(self) -> None:
         """At the start of the game, or when the entity is created. All other scripts exist already."""
     def update(self, dt: float) -> None:
@@ -101,7 +109,8 @@ class Script:
         """A button was clicked: of this entity, or anywhere beneath it. So one script on a menu can serve all of its
         buttons: if event.name == "Start": game.load_scene("Level1")"""
     def on_change(self, event: Event) -> None:
-        """A slider or toggle was moved, on this entity or beneath it: event.entity.ui.value"""
+        """A slider or toggle was moved, on this entity or beneath it: event.entity.ui.value. Or somebody writes in a text field:
+        event.entity.ui.text; Enter then calls on_click()."""
     def on_setting(self, event: Event) -> None:
         """The player has changed a setting: event.name, such as "volume" or one of your own. Every script hears of it.
         game.settings[event.name] is the new value; for the keys, the name is "keys"."""
@@ -113,6 +122,9 @@ class Script:
     def on_player_join(self, event: Event) -> None:
         """Somebody else is here now: event.player and event.name."""
     def on_player_leave(self, event: Event) -> None: ...
+    def on_message(self, event: Event) -> None:
+        """Somebody has used game.network.send(): event.name, event.data, and the number of the sender in event.player, where 0 is the
+        server. On the server, check what players say before believing it."""
     def on_load(self) -> None:
         """A saved game was loaded, instead of start(). All attributes have their values again, and timers and listeners go on; only
         what cannot be saved, such as an open file, has to be set again. self.entity and everything else exists already."""
@@ -218,7 +230,7 @@ class Ui(Component):
     pointer is free and the player's mouse doesn't turn the view.
         label = game.spawn(name="Score", ui={"kind": "text", "text": "0", "anchor": (1, 0), "offset": (-40, 30), "font_size": 48})
         label.ui.text = str(score)"""
-    kind: Literal["panel", "text", "image", "button", "slider", "toggle", "bar"]
+    kind: Literal["panel", "text", "image", "button", "slider", "toggle", "bar", "field"]  # field: a text that the player writes
     visible: bool  # with everything in it
     enabled: bool
     order: int  # higher ones are in front, or come later in a column
@@ -325,6 +337,13 @@ class Sound(Component):
 
 class Listener(Component): ...
 
+class NetworkObject(Component):
+    """The entity is the same for everybody in a multiplayer game: the server decides about it, and the others see it move and change.
+        game.spawn("Sphere", (0, 5, 0), network={})   # on the server
+    Entities with this component that a script on the server creates or destroys come and go everywhere."""
+    movement: bool
+    animation: bool
+
 class Scripts(Component):
     files: list[dict[str, Any]]
 
@@ -399,6 +418,7 @@ class Entity:
     sound: Sound | None
     listener: Listener | None
     scripts: Scripts | None
+    network: NetworkObject | None
 
     # Physics, for dynamic bodies.
     @property
@@ -488,7 +508,10 @@ class Event:
         """Name of an animation event, file of a sound, or a message."""
     @property
     def player(self) -> int:
-        """The number of the player who joined or left, whose name is `name`."""
+        """The number of the player who joined or left, whose name is `name`, or who sent the message; 0 = the server."""
+    @property
+    def data(self) -> Any:
+        """What was sent with a message. Three numbers become a Vec3, tuples a list."""
 
 class Hit:
     @property
@@ -503,7 +526,7 @@ class Hit:
 
 type EventType = Literal["collisionBegin", "collisionEnd", "triggerEnter", "triggerExit", "created", "destroyed",
                          "animation", "soundStart", "soundEnd", "jointBreak", "arrive", "click", "change", "setting", "log", "error",
-                         "connected", "disconnected", "playerJoin", "playerLeave"]
+                         "connected", "disconnected", "playerJoin", "playerLeave", "message"]
 
 class SavedGame:
     name: str
@@ -550,6 +573,10 @@ class Network:
     def join(self, address: str, name: str = "") -> None:
         """Joins the game at an address such as "192.168.1.20" or "example.com:7777". on_connected() or on_disconnected() follows."""
     def leave(self) -> None: ...
+    def send(self, name: str, data: Any = None, to: int = 0, fast: bool = False) -> None:
+        """Calls on_message() in all scripts elsewhere, not here. Players can only tell the server; the server tells everybody, or the player
+        `to`. data can be numbers, texts, bools, Vec3, and lists and dicts of them. fast: may get lost or come late, which is right for what is
+        soon out of date: send("position", self.entity.position, fast=True). Does nothing without a connection."""
     @property
     def state(self) -> Literal["off", "hosting", "joining", "joined"]: ...
     @property
@@ -558,6 +585,9 @@ class Network:
     @property
     def is_dedicated(self) -> bool:
         """A server on which nobody plays: started with --server."""
+    open: bool
+    """On the server: whether others can join. For whoever tries while it is False, on_disconnected() has the text
+    "The server lets nobody in at the moment". True again after leave()."""
     @property
     def me(self) -> int:
         """The number of the player at this computer; 0 without a connection and on a dedicated server."""
@@ -618,7 +648,7 @@ class Game:
         """The name of the current scene, such as "Level1"."""
     def load_scene(self, file: str) -> None:
         """Goes on in another scene after this frame: load_scene("Level2") for one in the same folder as the current one. Nothing of
-        the current scene stays, and its scripts end without on_destroy()."""
+        the current scene stays, and its scripts end without on_destroy(). In a multiplayer game, only the server can do it, and takes everybody along."""
     data: dict[Any, Any]
     """For whatever belongs to the whole game, such as the score: it stays when another scene is loaded (except for entities), and
     is a part of saved games. game.data["coins"] = game.data.get("coins", 0) + 1"""

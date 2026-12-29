@@ -269,7 +269,7 @@ entt::entity Scene::addEffect(ParticleEmitter::Effect effect, const glm::vec3& p
 }
 
 entt::entity Scene::addUi(UiElement::Kind kind, entt::entity parent) {
-    static const char* const kNames[] = {"Panel", "Text", "Picture", "Button", "Slider", "Toggle", "Bar"};
+    static const char* const kNames[] = {"Panel", "Text", "Picture", "Button", "Slider", "Toggle", "Bar", "Field"};
     EntityData d;
     d.name        = uniqueName(kNames[static_cast<int>(kind)]);
     UiElement& ui = d.get<UiElement>().emplace();

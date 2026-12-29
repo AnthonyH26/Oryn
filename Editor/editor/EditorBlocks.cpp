@@ -170,6 +170,22 @@ void Editor::drawNavigator(entt::entity e) {
     if (ImGui::Button(showWalkable_ ? "Hide walkable ground" : "Show walkable ground", ImVec2(-FLT_MIN, 0))) showWalkable_ = !showWalkable_;
 }
 
+void Editor::drawNetworkObject(entt::entity e) {
+    NetworkObject& n = *scene_.find<NetworkObject>(e);
+    ImGui::PushTextWrapPos(0.0f);
+    if (project_.multiplayer.kind == Project::Multiplayer::Kind::Off) ImGui::TextDisabled("Has no effect: multiplayer is off in View > Project.");
+    else ImGui::TextDisabled("The server decides about it, and runs its scripts. The others see the same.");
+    ImGui::PopTextWrapPos();
+    ui::propertyLabel("Movement");
+    checkbox("##netMovement", &n.movement);
+    ImGui::SetItemTooltip("Everybody sees where it moves. Off for what never does, or moves by itself everywhere");
+    if (scene_.has<Animator>(e)) {
+        ui::propertyLabel("Animation");
+        checkbox("##netAnimation", &n.animation);
+        ImGui::SetItemTooltip("Everybody sees the same states and parameters");
+    }
+}
+
 // ---- Particles ----
 
 void Editor::drawAddParticlesMenu() {
@@ -254,6 +270,7 @@ void Editor::drawAddUiMenu() {
     item("Picture", Kind::Picture, "An image file");
     item("Slider", Kind::Slider, "Such as the volume: on_change() in a script");
     item("Toggle", Kind::Toggle, "On or off");
+    item("Text field", Kind::Field, "The player can write in it, such as a name: on_change() in a script, and on_click() after Enter");
     item("Bar", Kind::Bar, "Such as health or progress; scripts set its value");
     ImGui::Separator();
     if (ImGui::MenuItem("Settings menu")) {
@@ -278,7 +295,7 @@ void Editor::drawUi(entt::entity e) {
     using Kind   = UiElement::Kind;
     UiElement& u = *scene_.find<UiElement>(e);
     Kind       kind = u.kind;
-    combo("Kind", kind, "Panel\0Text\0Picture\0Button\0Slider\0Toggle\0Bar\0", "What it is");
+    combo("Kind", kind, "Panel\0Text\0Picture\0Button\0Slider\0Toggle\0Bar\0Text field\0", "What it is");
     if (kind != u.kind) u.setKind(kind);
     ui::propertyLabel("Visible");
     checkbox("##visible", &u.visible);
@@ -286,7 +303,7 @@ void Editor::drawUi(entt::entity e) {
     ui::propertyLabel("Enabled");
     checkbox("##enabled", &u.enabled);
 
-    if (u.kind != Kind::Panel && u.kind != Kind::Picture) chooseSetting(u.setting, u.kind);
+    if (u.kind != Kind::Panel && u.kind != Kind::Picture && u.kind != Kind::Field) chooseSetting(u.setting, u.kind);
     const char* const texts = "Text";
     ui::propertyLabel(texts);
     ImGui::InputTextMultiline("##text", &u.text, ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetTextLineHeight() * 2.0f + ImGui::GetStyle().FramePadding.y * 2.0f));

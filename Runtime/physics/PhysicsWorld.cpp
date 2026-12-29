@@ -221,6 +221,10 @@ struct PhysicsWorld::Impl {
         float     turn   = 0.0f;
         bool      pushed = false, wasPushed = false;
 
+        bool remote = false;  // a RemoteEntity: goes where it is told, and never changes the transform
+        int  drive  = 0;      // steps in which it still has to move, or to stop
+        Pose goal;
+
         bool           child = false, carried = false;  // has a parent; which moves
         WorldTransform parent;                          // unless carried
     };
@@ -486,6 +490,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const RigidBody* component = scene.find<RigidBody>(e);
         const bool       player    = walks(scene, e);
         const RigidBody  body      = component ? *component : RigidBody{};
+        const bool       remote    = scene.has<RemoteEntity>(e);
         const bool       dynamic   = item.mover == e;
         const auto       before    = kept.find(e);
         Pose             pose{item.world.position, item.world.rotation}, previous = pose;
@@ -508,7 +513,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
                 const RigidBody* part = scene.find<RigidBody>(items[i].entity);
                 if (part->type == RigidBody::Type::Dynamic) mass += part->mass;
             }
-            if (player) {}  // puts them together itself
+            if (player && !remote) {}  // puts them together itself
             else if (auto result = compound.Create(); result.IsValid()) shape = result.Get();
         }
 
@@ -525,11 +530,13 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
             b.moved      = before != kept.end();
             b.child      = parent != entt::null;
             b.carried    = follows;
+            b.remote     = remote;
+            b.goal       = pose;
             if (b.child) b.parent = scene.frame(e);
             carriedChanged |= follows;
             return b;
         };
-        if (player) {
+        if (player && !remote) {
             const Character::State state = before != kept.end() && before->second.character ? *before->second.character : Character::State{};
             auto character = std::make_unique<Character>(system->physics, static_cast<JPH::ObjectLayer>(kMovingLayer + layerOf(body.layer)), kTriggerLayer, Character::Shape{shape, std::move(worn)}, mass,
                                                          pose.position - glm::vec3(0.0f, state.step, 0.0f), pose.rotation, state);
@@ -545,7 +552,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const JPH::EAllowedDOFs free  = freeOf(body);
         const bool              fixed = free == JPH::EAllowedDOFs::None;
         JPH::BodyCreationSettings s(shape, toJoltPosition(pose.position), toJolt(pose.rotation),
-                                    dynamic && !fixed ? JPH::EMotionType::Dynamic : item.trigger || dynamic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
+                                    dynamic && !fixed && !remote ? JPH::EMotionType::Dynamic : item.trigger || dynamic ? JPH::EMotionType::Kinematic : JPH::EMotionType::Static,
                                     static_cast<JPH::ObjectLayer>((dynamic ? kMovingLayer : item.trigger ? kTriggerLayer : kStaticLayer) + layerOf(body.layer)));
         s.mFriction    = body.friction;
         s.mRestitution = body.bounciness;
@@ -1102,7 +1109,7 @@ void PhysicsWorld::refresh(const Scene& scene, entt::entity e) {
     w.system->physics.OptimizeBroadPhase();
 }
 
-void PhysicsWorld::moved(const Scene& scene, entt::entity e) {
+void PhysicsWorld::moved(const Scene& scene, entt::entity e, bool smooth) {
     Impl&              w     = *impl_;
     const entt::entity mover = moverOf(scene, e);
     if (mover != entt::null && mover != e) return refresh(scene, e);  // another place within a body
@@ -1119,6 +1126,12 @@ void PhysicsWorld::moved(const Scene& scene, entt::entity e) {
             if (!stays) b.previous.position = b.current.position = b.written = now.position;
             if (b.child) b.parent = scene.frame(x);
             continue;
+        }
+        if (it->second.moving != SIZE_MAX && w.moving[it->second.moving].remote) {
+            Impl::Body& b = w.moving[it->second.moving];
+            b.goal        = {now.position, now.rotation};
+            b.drive       = smooth ? 2 : 0;
+            if (smooth) continue;
         }
         w.interface().SetPositionAndRotation(it->second.id, toJoltPosition(now.position), toJolt(now.rotation), JPH::EActivation::Activate);
         if (it->second.moving == SIZE_MAX) continue;
@@ -1268,7 +1281,11 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         const int left = static_cast<int>(w.accumulator / kStep) + 1;  // steps in this frame, with this one
         const CharacterInput wanted{input.move, w.jumpQueued, input.sprint, input.crouch, input.walk};
         for (Impl::Body& b : w.moving) {
-            if (b.character) {
+            if (b.remote) {
+                if (b.drive <= 0) continue;
+                w.interface().MoveKinematic(b.id, toJoltPosition(b.goal.position), toJolt(b.goal.rotation), kStep * static_cast<float>(left));
+                if (left == 1) --b.drive;
+            } else if (b.character) {
                 const PlayerController* player = scene.find<PlayerController>(b.entity);
                 const auto              guided = moves.find(b.entity);
                 if (scene.has<Navigator>(b.entity)) {
@@ -1319,7 +1336,7 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
     jobs::parallelFor(w.moving.size(), 256, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             Impl::Body& b = w.moving[i];
-            if (b.moved && !b.carried) write(b);  // else asleep
+            if (b.moved && !b.carried && !b.remote) write(b);  // else asleep
         }
     });
     // Those beneath other moving bodies come after them, and change even when they stand still.
@@ -1329,5 +1346,5 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         for (size_t i = 0; i < w.moving.size(); ++i) if (w.moving[i].carried) w.carried.push_back(i);
         std::stable_sort(w.carried.begin(), w.carried.end(), [&](size_t x, size_t y) { return scene.depth(w.moving[x].entity) < scene.depth(w.moving[y].entity); });
     }
-    for (const size_t i : w.carried) write(w.moving[i]);
+    for (const size_t i : w.carried) if (!w.moving[i].remote) write(w.moving[i]);
 }

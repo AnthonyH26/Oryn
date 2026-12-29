@@ -395,7 +395,7 @@ struct AudioListener {
 // A part of menus and displays, drawn over the picture; see GameUi. It lies within its parent, if that is one too, and
 // otherwise on the screen, which is 1080 units high whatever its size. The Transform doesn't matter.
 struct UiElement {
-    enum class Kind : int { Panel, Text, Picture, Button, Slider, Toggle, Bar, Count };
+    enum class Kind : int { Panel, Text, Picture, Button, Slider, Toggle, Bar, Field, Count };  // Field: a text that the player can write
     enum class Layout : int { Free, Column, Row, Count };  // of those within it: each at its place, or one after the other
     enum class Align : int { Left, Centre, Right, Count };
 
@@ -493,6 +493,15 @@ struct Scripts {
     bool operator==(const Scripts&) const = default;
 };
 
+// In a multiplayer game, the entity is the same for everybody: the server decides about it, and the others see what happens to it there.
+// Without a connection, it is like any other. See SharedWorld.
+struct NetworkObject {
+    bool movement  = true;  // place, rotation and scale
+    bool animation = true;  // what the Animator plays, and its parameters
+
+    bool operator==(const NetworkObject&) const = default;
+};
+
 template <typename... C>
 struct ComponentList {
     using Optionals = std::tuple<std::optional<C>...>;
@@ -503,7 +512,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Scripts>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Scripts, NetworkObject>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {

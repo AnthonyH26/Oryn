@@ -24,6 +24,8 @@ public:
         bytes_.insert(bytes_.end(), s.begin(), s.end());
         return *this;
     }
+    void append(const std::vector<uint8_t>& bytes) { bytes_.insert(bytes_.end(), bytes.begin(), bytes.end()); }
+    void clear() { bytes_.clear(); }
     const std::vector<uint8_t>& bytes() const { return bytes_; }
 
 private:
@@ -49,6 +51,10 @@ public:
         if (size > most) ok_ = false;
         if (!take(size)) return {};
         return {reinterpret_cast<const char*>(at_ - size), size};
+    }
+    std::string rest() {
+        const size_t n = left_;
+        return take(n) ? std::string(reinterpret_cast<const char*>(at_ - n), n) : std::string();
     }
     bool ok() const { return ok_; }
     bool finished() const { return ok_ && left_ == 0; }  // everything was as expected, and nothing is left

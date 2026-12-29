@@ -615,6 +615,9 @@ void testBlockTools() {
     CHECK(r["elements"].size() == 4 && r["screen"] == json::array({1920.0, 1080.0}) && r["elements"][2]["clickable"] == true && r["elements"][2]["parent"] == "Menu" && !r["elements"][2].contains("problem"));
     CHECK(r["elements"][3]["problem"].get<std::string>().find("screen") != std::string::npos && r["elements"][3]["value"] == 1 && r["elements"][1]["size"][0] > 200);
     CHECK(call("create_entities", {{"entities", {{{"ui", {{"kind", "window"}}}}}}}).is_string());
+    r = call("create_entities", {{"entities", {{{"name", "Same"}, {"network", {{"animation", false}}}}}}});
+    CHECK(host.theScene.find<NetworkObject>(host.theScene.entities().back())->movement && !host.theScene.find<NetworkObject>(host.theScene.entities().back())->animation);
+    call("delete_entities", {{"entities", {"Same"}}});
     call("step_simulation", {{"seconds", 0.1}});
     call("player_settings", {{"set", {{"volume", 0.25}}}});
     call("step_simulation", {{"seconds", 0.02}});  // events come with the next frame
@@ -622,6 +625,12 @@ void testBlockTools() {
     CHECK(std::any_of(r["list"].begin(), r["list"].end(), [](const json& e) { return e["type"] == "setting" && e["setting"] == "volume" && e["text"] == "25 %" && !e.contains("entity"); }));
     r = call("change_game", {{"click", {"Play"}}});
     CHECK(r["clicked"] == json::array({"Play"}) && host.game->events().back().type == oryn::Event::Type::Click);
+    CHECK(call("change_game", {{"type", "x"}}).get<std::string>().find("click a field") != std::string::npos);
+    call("change_game", {{"create", {{{"name", "Who"}, {"ui", {{"kind", "field"}, {"anchor", {0, 1}}}}}}}});
+    r = call("change_game", {{"click", {"Who"}}, {"type", "Adam\b"}});
+    CHECK(r["typed"] == true);
+    r = call("get_ui", json::object());
+    CHECK(std::any_of(r["elements"].begin(), r["elements"].end(), [](const json& e) { return e["name"] == "Who" && e.value("text", "") == "Ada"; }));
     CHECK(call("change_game", {{"click", {"Title"}}}).get<std::string>().find("only buttons") != std::string::npos);
     CHECK(call("change_game", {{"click", {"Lost"}}}).get<std::string>().find("outside") != std::string::npos);
     r = call("change_game", {{"change", {{{"entity", "Title"}, {"ui", {{"text", "Well done"}}}}}}});

@@ -85,6 +85,7 @@ struct AnimatorState {
     uint64_t                          generation = 0;   // of the MeshLibrary, for which `rig` is right
     Resolved                          names;
     std::vector<std::vector<Playing>> layers;
+    std::vector<uint32_t>             entered;    // for each layer: how often something has begun to play
     std::vector<float>                parameters;
     std::vector<float>                lift;       // of feet on the ground, smoothed
     std::vector<std::string>          fired;
@@ -412,7 +413,8 @@ void addTravel(AnimatorState& s, const Animator& a, const Rig& rig, size_t l) {
     s.travels |= travels && weight > 0.0f;
 }
 
-void advance(AnimatorState& s, const Animator& a, const Rig& rig, float dt) {
+// `remote`: what comes next is decided elsewhere.
+void advance(AnimatorState& s, const Animator& a, const Rig& rig, float dt, bool remote) {
     s.travel  = {};
     s.travels = false;
     for (size_t l = 0; l < s.layers.size(); ++l) {
@@ -425,7 +427,7 @@ void advance(AnimatorState& s, const Animator& a, const Rig& rig, float dt) {
             if (!loops(a, l, p)) p.phase = std::clamp(p.phase, 0.0, 1.0);
             p.faded += dt;
         }
-        if (a.rootMotion) addTravel(s, a, rig, l);
+        if (a.rootMotion && !remote) addTravel(s, a, rig, l);
         // What came before one that has faded in completely can no longer be seen.
         for (size_t i = layer.size(); i-- > 1;) {
             if (layer[i].faded < layer[i].fade) continue;
@@ -449,6 +451,7 @@ void advance(AnimatorState& s, const Animator& a, const Rig& rig, float dt) {
                 for (int k = 0; k < std::min(times, 4); ++k) s.fired.push_back(a.marks[m].name);
             }
         }
+        if (remote) continue;
         // The first transition that applies.
         const auto& transitions = a.layers[l].transitions;
         for (size_t i = 0; i < transitions.size(); ++i) {
@@ -472,6 +475,8 @@ void advance(AnimatorState& s, const Animator& a, const Rig& rig, float dt) {
             if (!all) continue;
             for (const int p : r.when) if (a.parameters[static_cast<size_t>(p)].kind == AnimationParameter::Kind::Trigger) s.parameters[static_cast<size_t>(p)] = 0.0f;
             enter(layer, starting(a, l, r.to), t.fade);
+            s.entered.resize(s.layers.size());
+            ++s.entered[l];
             break;
         }
     }
@@ -863,7 +868,8 @@ void animation::update(Scene& scene, float dt, const Context& context, std::vect
             const Animator& a = *i.animator;
             s.preview = false;
             prepare(s, a, i.from);
-            for (size_t p = 0; p < a.parameters.size(); ++p) {
+            const bool remote = scene.has<RemoteEntity>(i.entity);
+            for (size_t p = 0; p < a.parameters.size() && !remote; ++p) {
                 const std::string& source = a.parameters[p].source;
                 if (source.empty()) continue;
                 float v = 0.0f;
@@ -882,7 +888,7 @@ void animation::update(Scene& scene, float dt, const Context& context, std::vect
                 }
                 s.parameters[p] = v;
             }
-            advance(s, a, *i.from.rig, dt);
+            advance(s, a, *i.from.rig, dt, remote);
             if (!s.travels) continue;
             // From the space of the file to that of the entity, whose origin is the middle of the model.
             const glm::mat4& m      = i.from.rig->toModel;
@@ -1010,7 +1016,49 @@ bool animation::play(Scene& scene, entt::entity e, const std::string& name, floa
     else p.clip = rig.findClip(name);
     if (p.state < 0 && p.clip < 0) return false;
     enter(s->layers[layer], p, fade);
+    s->entered.resize(s->layers.size());
+    ++s->entered[layer];
     return true;
+}
+
+std::vector<animation::Played> animation::played(const Scene& scene, entt::entity e) {
+    std::vector<Played>  list;
+    const AnimatorState* s   = scene.find<AnimatorState>(e);
+    const Rig*           rig = s && rigOf(scene.find<MeshRenderer>(e)) && s->generation == MeshLibrary::generation() ? s->rig : nullptr;
+    for (size_t l = 0; rig && l < s->layers.size(); ++l) {
+        Played p;
+        p.count = l < s->entered.size() ? s->entered[l] : 0;
+        if (!s->layers[l].empty()) {
+            const Playing& now = s->layers[l].back();
+            p.state = now.state;
+            p.phase = static_cast<float>(now.phase);
+            p.fade  = now.fade;
+            if (now.state < 0 && now.clip >= 0 && static_cast<size_t>(now.clip) < rig->clips.size()) p.clip = rig->clips[static_cast<size_t>(now.clip)].name;
+        }
+        list.push_back(std::move(p));
+    }
+    return list;
+}
+
+void animation::follow(Scene& scene, entt::entity e, size_t layer, const Played& played) {
+    AnimatorState* s = ready(scene, e);
+    if (!s || layer >= s->layers.size()) return;
+    Playing p;
+    if (played.state >= 0 && static_cast<size_t>(played.state) < s->source.layers[layer].states.size()) p.state = played.state;
+    else if (played.state < 0) p.clip = s->rig->findClip(played.clip);
+    if (p.state < 0 && p.clip < 0) return;
+    p.phase = p.before = std::clamp(static_cast<double>(played.phase), -1e6, 1e6);
+    enter(s->layers[layer], p, std::clamp(played.fade, 0.0f, 60.0f));
+}
+
+std::vector<float> animation::parameters(const Scene& scene, entt::entity e) {
+    const AnimatorState* s = scene.find<AnimatorState>(e);
+    return s && scene.has<Animator>(e) ? s->parameters : std::vector<float>{};
+}
+
+void animation::setParameters(Scene& scene, entt::entity e, const std::vector<float>& values) {
+    AnimatorState* s = ready(scene, e);
+    if (s && s->parameters.size() == values.size()) s->parameters = values;
 }
 
 std::string animation::current(const Scene& scene, entt::entity e, size_t layer) {

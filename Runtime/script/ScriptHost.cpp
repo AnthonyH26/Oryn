@@ -15,11 +15,17 @@ namespace scripting {
 
 const char* const ScriptHost::kNames[kCallbacks] = {"start", "update", "on_collision", "on_collision_end", "on_trigger_enter",
                                                     "on_trigger_exit", "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_setting",
-                                                    "on_connected", "on_disconnected", "on_player_join", "on_player_leave", "on_load", "on_destroy"};
+                                                    "on_connected", "on_disconnected", "on_player_join", "on_player_leave", "on_message", "on_load", "on_destroy"};
 
 namespace {
 uint32_t nextSerial = 1;
 
+struct Running {
+    std::shared_ptr<bool>& now;
+    std::shared_ptr<bool>  before;
+    Running(std::shared_ptr<bool>& n, std::shared_ptr<bool> asleep) : now(n), before(std::exchange(n, std::move(asleep))) {}
+    ~Running() { now = std::move(before); }
+};
 struct Depth {
     int& depth;
     explicit Depth(int& d) : depth(d) { ++depth; }
@@ -100,6 +106,19 @@ void ScriptHost::bind(Instance& i) {
         nb::object f   = found[c];
         i.callbacks[c] = f.is_none() ? nb::object() : f;
     }
+    i.shares = nb::cast<std::vector<std::string>>(helper("_shares")(i.self));
+    sleep(i);
+}
+
+void ScriptHost::begin(Instance& i) {
+    if (i.started || i.gone || *i.asleep) return;
+    i.started = true;
+    call(i, Start);
+}
+
+void ScriptHost::sleep(Instance& i) {
+    const entt::entity e = runtime_.scene().findById(i.entity);
+    *i.asleep            = e != entt::null && runtime_.scene().has<RemoteEntity>(e) && i.self.is_valid() && !nb::cast<bool>(helper("_everywhere")(i.self));
 }
 
 void ScriptHost::create(Instance& i) {
@@ -118,7 +137,8 @@ void ScriptHost::create(Instance& i) {
 
 void ScriptHost::call(Instance& i, Callback callback, nb::handle argument) {
     PyObject* const f = i.callbacks[callback].ptr();
-    if (!f || !i.problem.summary.empty()) return;
+    if (!f || !i.problem.summary.empty() || *i.asleep) return;
+    const Running running(running_, i.asleep);
     const Depth depth(depth_);
     const Call  call(this, i.module->folder);
     PyObject*   result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
@@ -129,7 +149,7 @@ void ScriptHost::call(Instance& i, Callback callback, nb::handle argument) {
 // ---- Timers and listeners ----
 
 Later::Later(nb::handle function) : Later(function, currentFolder(), currentHost()) {}
-Later::Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* h) : f(function.inc_ref().ptr()), folder(std::move(inFolder)), host(h) {
+Later::Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* h) : f(function.inc_ref().ptr()), folder(std::move(inFolder)), host(h), asleep(h ? h->running_ : nullptr) {
     if (!PyCallable_Check(f)) {
         Py_DECREF(f);
         throw nb::type_error("a function is expected");
@@ -137,6 +157,8 @@ Later::Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* h)
 }
 
 bool Later::operator()(nb::handle argument) const {
+    if (asleep && *asleep) return true;
+    const Running running(host->running_, asleep);
     PyObject* result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
     if (result) {
         Py_DECREF(result);
@@ -290,7 +312,9 @@ void ScriptHost::restore(const json& saved, std::vector<Instance*>& made) {
         const nb::object f = functions.at(j.at("function").get<size_t>());
         if (f.is_none()) return nullptr;
         const Instance* from = j.at("script").is_null() ? nullptr : made.at(j.at("script").get<size_t>());
-        return std::make_shared<Later>(f, from && from->module ? from->module->folder : std::filesystem::path(), this);
+        auto made_ = std::make_shared<Later>(f, from && from->module ? from->module->folder : std::filesystem::path(), this);
+        for (const Instance* i : made) if (i && PyMethod_Check(f.ptr()) && PyMethod_GET_SELF(f.ptr()) == i->self.ptr()) made_->asleep = i->asleep;
+        return made_;
     };
     for (const json& j : saved.at("timers")) {
         const auto f = later(j);
@@ -364,9 +388,7 @@ void ScriptHost::start(const json& data, const json* saved) {
         for (Instance* i : before) if (i && !i->gone) call(*i, Load);
     }
     for (Instance* i : made) {
-        if (i->started || i->gone) continue;
-        i->started = true;
-        call(*i, Start);
+        begin(*i);
     }
 }
 
@@ -411,12 +433,71 @@ void ScriptHost::changed(EntityId entity) {
     }
     byEntity_[entity] = now;
     for (Instance* i : made) create(*i);
-    for (Instance* i : made) {
-        i->started = true;
-        call(*i, Start);
-    }
+    for (Instance* i : made) begin(*i);
     if (now.empty()) byEntity_.erase(entity);
     sweep();
+}
+
+void ScriptHost::remoteChanged(EntityId entity) {
+    const auto it = byEntity_.find(entity);
+    if (it == byEntity_.end()) return;
+    const std::vector<Instance*> list = it->second;
+    {
+        const Depth depth(depth_);
+        for (Instance* i : list) {
+            if (!i->module) continue;
+            const Call call(this, i->module->folder);
+            sleep(*i);
+        }
+        for (Instance* i : list) begin(*i);
+    }
+    sweep();
+}
+
+ScriptHost::json ScriptHost::shared(EntityId entity) {
+    const auto it = byEntity_.find(entity);
+    if (it == byEntity_.end()) return nullptr;
+    json all;
+    for (size_t n = 0; n < it->second.size(); ++n) {
+        Instance& i = *it->second[n];
+        if (i.shares.empty() || !i.self.is_valid() || i.gone) continue;
+        const Call call(this, i.module->folder);
+        for (const std::string& name : i.shares) {
+            try {
+                if (PyObject_HasAttrString(i.self.ptr(), name.c_str())) all[std::to_string(n)][name] = toShared(nb::getattr(i.self, name.c_str()));
+            } catch (const std::exception& e) {
+                const std::string what = e.what();
+                PyErr_Clear();
+                Problem p{files::fileName(i.file.path) + ": self." + name + " cannot be shared with the other players: " + what, ""};
+                report(entity, p);
+                std::erase(i.shares, std::string(name));  // once is enough
+                break;
+            }
+        }
+    }
+    return all;
+}
+
+void ScriptHost::share(EntityId entity, const json& values) {
+    if (!byEntity_.count(entity)) changed(entity);  // created just now
+    const auto it = byEntity_.find(entity);
+    if (it == byEntity_.end() || !values.is_object()) return;
+    const std::vector<Instance*> list = it->second;
+    for (size_t n = 0; n < list.size(); ++n) {
+        Instance&  i     = *list[n];
+        const auto given = values.find(std::to_string(n));
+        if (given == values.end() || !given->is_object() || !i.self.is_valid()) continue;
+        const Call call(this, i.module->folder);
+        for (const auto& [name, value] : given->items()) {
+            if (std::find(i.shares.begin(), i.shares.end(), name) == i.shares.end()) continue;  // only what the script has asked for
+            try {
+                nb::setattr(i.self, name.c_str(), fromShared(value));
+            } catch (nb::python_error& e) {
+                e.restore();
+                fail(i, takeProblem());
+            }
+        }
+    }
 }
 
 void ScriptHost::sweep() {
@@ -453,7 +534,7 @@ void ScriptHost::event(const oryn::Event& e) {
     if (e.type == T::Created) return changed(e.entity);
     if (byEntity_.empty()) return;
     const Callback general = e.type == T::Setting ? Setting : e.type == T::Connected ? Connected : e.type == T::Disconnected ? Disconnected : e.type == T::PlayerJoin ? PlayerJoin
-                             : e.type == T::PlayerLeave ? PlayerLeave : kCallbacks;
+                             : e.type == T::PlayerLeave ? PlayerLeave : e.type == T::Message ? Message : kCallbacks;
     if (general != kCallbacks) {  // concerns everybody
         {
             const Depth depth(depth_);
@@ -540,8 +621,8 @@ void ScriptHost::reload() {
         i.problem = {};
         if (!i.self.is_valid()) {
             create(i);
-            i.started = true;
-            call(i, Start);
+            i.started = false;
+            begin(i);
             continue;
         }
         const Call call(this, m.folder);

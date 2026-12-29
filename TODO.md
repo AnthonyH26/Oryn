@@ -42,8 +42,11 @@ A switch in the project. Without it, a game opens no connection and has none of 
 
 - [x] **Connections**: the switch in the project, hosting and joining by address, leaving, losing the connection, different versions; events for all of it. In the editor, scripts, C++ and for agents.
 - [x] **Dedicated servers**: `--server`, without a window or graphics card, and *Build server* to give one to others.
-- [ ] **Text fields in menus**, so that players can type an address and their name. There are none in the game's user interface yet.
-- [ ] **Shared entities**: the *Network* component, creating and removing them, movement, animations, and values of scripts.
+- [x] **Text fields in menus**, so that players can type an address and their name.
+- [x] **Messages between scripts**, reliable or fast, with limits; closing the server to newcomers.
+- [x] **Shared entities**: the *Network* component, creating and removing them, movement, animations, changes of components, and values of scripts. Scripts run on the server or, if they
+      say so, everywhere; the scene is that of the server.
+- [ ] **Refinements of shared entities**: sounds and bursts of particles that a script on the server starts are only heard and seen there, and what is beneath a shared entity only moves along with it.
 - [ ] **Scripts and C++**: who owns what, the input of each player, and calling functions elsewhere.
 - [ ] **Players' own movement** without delay, corrected by the server.
 - [ ] **Trying it out**: several players from the editor at once, with delay and lost messages on purpose. Agents can control them, too.

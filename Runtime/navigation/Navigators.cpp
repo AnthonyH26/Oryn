@@ -174,7 +174,7 @@ void Navigators::update(const Scene& scene, const PhysicsWorld& physics, float d
     const float radius = scene.environment.navigation.radius;
     int         searches = 0;
     for (const Walker& w : walkers) {
-        if (!w.navigator) continue;
+        if (!w.navigator || scene.has<RemoteEntity>(w.entity)) continue;
         const Navigator& n  = *w.navigator;
         const EntityId   id = scene.id(w.entity);
         CharacterMove&   move = moves[w.entity];

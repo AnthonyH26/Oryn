@@ -87,6 +87,7 @@ private:
     void drawSavedGames();
     void drawMultiplayer();
     void drawNavigator(entt::entity e);
+    void drawNetworkObject(entt::entity e);
     void drawUi(entt::entity e);
     void drawAddUiMenu();
     void addUi(UiElement::Kind kind);

@@ -58,13 +58,17 @@ public:
     // As if the user had clicked it. False if that is not possible at the moment, with the reason in `problem`.
     bool press(Scene& scene, EntityId id, std::vector<Action>& actions, std::string& problem);
 
+    // What the user has typed goes into the field that was clicked, if any. UTF-8, with '\b' for backspace; '\n' and '\x1b' end it, '\n' also as a click on it.
+    void     type(Scene& scene, const std::string& text, std::vector<Action>& actions);
+    EntityId typing() const { return typing_; }
+
     // What to draw, after layout(). `origin` is the upper left corner of the screen in the window.
     const std::vector<UiQuad>& draw(const Scene& scene, const glm::vec2& origin);
 
     EntityId hovered() const { return hovered_; }
     EntityId focused() const { return focus_; }  // by keyboard or gamepad
 
-    static bool reacts(const UiElement& e) { return e.kind == UiElement::Kind::Button || e.kind == UiElement::Kind::Slider || e.kind == UiElement::Kind::Toggle; }
+    static bool reacts(const UiElement& e) { return e.kind == UiElement::Kind::Button || e.kind == UiElement::Kind::Slider || e.kind == UiElement::Kind::Toggle || e.kind == UiElement::Kind::Field; }
 
 private:
     struct Line {
@@ -89,7 +93,7 @@ private:
     glm::vec2                            units_{1920.0f, 1080.0f};
     float                                scale_       = 1.0f;
     bool                                 interactive_ = false;
-    EntityId                             hovered_ = 0, pressed_ = 0, focus_ = 0;
+    EntityId                             hovered_ = 0, pressed_ = 0, focus_ = 0, typing_ = 0;
     bool                                 pointerWasDown_ = true, keyDown_ = true, pressedByKey_ = false, fresh_ = true;
     glm::vec2                            lastPointer_{-1.0f}, lastDirection_{0.0f};
     float                                repeat_ = 0.0f;

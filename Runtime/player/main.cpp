@@ -253,6 +253,7 @@ int main(int argc, char** argv) {
             const int changes = runtime.sceneChanges();
             const VkExtent2D size = window.framebufferExtent();
             runtime.setScreen({size.width, size.height});
+            runtime.type(window.takeTyped());
             runtime.update(dt, devices.read(), devices.mouseCaptured() ? std::nullopt : std::optional(devices.pointer()));
             if (runtime.sceneChanges() != changes) last = std::chrono::steady_clock::now();  // loading is not a part of the game's time
 

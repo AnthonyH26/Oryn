@@ -84,7 +84,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
 - **Building blocks**: menus and displays, particles, characters that find their way, saved games, joints and collision layers; see [below](#building-blocks-for-games).
 - **Game settings**: what players can change, such as volumes, full screen and keys, with a menu to start from; see [below](#game-settings).
-- **Playing together**: peer-to-peer or with dedicated servers, as each project decides; so far, players can connect. See [below](#playing-together).
+- **Playing together**: peer-to-peer or with dedicated servers, as each project decides; objects are shared with a component, and scripts send each other messages. See [below](#playing-together).
 - **Sound**: effects and music that come from objects in the world or are heard everywhere, with volumes for groups; see [below](#sound).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
@@ -257,10 +257,16 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 ## Playing together
 
 *View > Project > Multiplayer* turns it on for a project and decides how: **peer-to-peer** (players connect directly, and one of them hosts), **dedicated servers** (nobody plays there), or both.
-Off, which is how projects start, the game opens no connection. So far, players can meet; sharing objects between them [comes next](TODO.md#1-multiplayer).
+Off, which is how projects start, the game opens no connection. Each player's own character is still up to scripts; that [comes next](TODO.md#1-multiplayer).
 
 - **In scripts**, `game.network.host("Ada")` and `game.network.join("192.168.1.20", "Ben")` connect; `on_connected`, `on_disconnected`, `on_player_join` and `on_player_leave` tell what happens,
   and `game.network.players` who is there. The connection stays when the scene changes.
+- **Shared objects** have a *Network* component (*Add component > Network*, `network={}` in scripts). The server decides about them, and everybody sees the same: where they move, their animations, changes of
+  their components, and that scripts on the server create or destroy them. Whoever joins later gets everything as it is now. Players see it 0.1 s late but smooth, and bump into it with what is only theirs.
+- **Scripts of shared objects** only run on the server, or everywhere with `everywhere = True` in the class. `shared = ("health",)` makes attributes the same for everybody.
+- **The scene** is that of the server: `game.load_scene()` there takes everybody along.
+- **Messages**: `game.network.send("take", 5)` calls `on_message` elsewhere. Players tell the server, and the server tells everybody or one of them. With `fast=True` they may get lost, which suits positions.
+  What arrives is checked for its form and size, but whether it is allowed is up to the script on the server. `game.network.open = False` lets nobody else in, such as during a round.
 - **A dedicated server** is made with *Build server* below *Build* in *View > Project*, if the project uses dedicated servers: `build/<name> Server`, whose program needs no window, sound or graphics card,
   and leaves out the textures and skies of scenes. `--port 7778` chooses another port, and `--local` only lets this computer join. While you work, `OrynPlayer "My Game.oryn" --server` does the same without a build.
 - **To try it**, *View > Multiplayer* hosts the running game or joins another one, such as that of `OrynPlayer` on the same computer (`127.0.0.1`).
@@ -269,11 +275,11 @@ Off, which is how projects start, the game opens no connection. So far, players 
 ## Building blocks for games
 
 **Menus and displays** are drawn by the engine itself, in the editor as well as in a finished game. *UI* in the Hierarchy adds panels, texts, pictures, buttons, sliders,
-toggles and bars. One within another in the hierarchy also lies within it on the screen; a panel puts its contents in a column, a row, or anywhere.
+toggles, bars and text fields. One within another in the hierarchy also lies within it on the screen; a panel puts its contents in a column, a row, or anywhere.
 
 - **Sizes** are in units of which the screen is always 1080 high, so a menu looks the same on every screen. The nine squares under *Place* choose the edge or corner that it keeps to.
 - **In the editor** they can be selected and dragged in the viewport; *View > Game UI* hides them.
-- **Clicks** call `on_click` in a script on the button or on anything above it, sliders and toggles `on_change`. The mouse, the keyboard (arrows and Enter) and a gamepad all work.
+- **Clicks** call `on_click` in a script on the button or on anything above it, sliders and toggles `on_change`, and so do text fields while the player writes; Enter then calls `on_click`. The mouse, the keyboard (arrows and Enter) and a gamepad all work.
   While something can be clicked, the pointer is free and doesn't turn the view. `entity.ui.visible = False` closes a menu, `game.time_scale = 0` pauses the game.
 
 **Particles**: *Particles* in the Hierarchy adds fire (with a light), smoke or sparks. The effect only sets the values below it, so rain, snow, dust or an explosion are
