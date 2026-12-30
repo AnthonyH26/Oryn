@@ -160,6 +160,7 @@ private:
         std::array<ShadowState, kShadowLayers>          layerShadows{};
         VkImageView behind     = VK_NULL_HANDLE;  // of `post`, that is a texture for the shaders
         uint32_t    behindSlot = 0;
+        bool        behindMade = false;  // it still has the last picture
     };
     // What a camera of the scene draws into, to be used like a texture; or what a mirror shows, then with more levels and as light.
     struct CameraPicture {

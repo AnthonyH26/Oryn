@@ -1335,6 +1335,9 @@ void Editor::drawEnvironment() {
         ui::propertyLabel("Dark corners");
         ImGui::SliderFloat("##occlusion", &env.occlusion, 0.0f, 2.0f, env.occlusion > 0.0f ? "%.2f" : "None");
         ImGui::SetItemTooltip("Less light from the sky where little of it can be seen: in corners, and where things touch.\nNot in low quality");
+        ui::propertyLabel("Reflections");
+        ImGui::SliderFloat("##reflections", &env.reflections, 0.0f, 1.0f, env.reflections > 0.0f ? "%.2f" : "Only the sky", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Smooth surfaces show what is around them, as far as it is in the picture, too.\nFor mirrors and shiny floors, turn on Mirror in their material. Not in low quality");
         ui::propertyLabel("Shadow range");
         ImGui::DragFloat("##shadowDistance", &env.shadowDistance, 1.0f, 5.0f, 5000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
         ImGui::SetItemTooltip("Up to where the sun casts shadows. The farther, the less sharp they are");

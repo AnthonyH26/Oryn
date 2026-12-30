@@ -622,6 +622,7 @@ json makeDefinitions() {
               {"toneMapping", choice("How light that is brighter than the screen is shown. neutral (default) keeps colours, filmic has more contrast and softer highlights, none cuts it off", {"neutral", "filmic", "none"})},
               {"contrast", number("Default 1", 0, 3)}, {"saturation", number("Of all colours, default 1; 0 is black and white", 0, 3)},
               {"bloom", number("Glow around what is very bright, such as flames and materials with a high emissive. 0 = none; 0.3 is usual and what new scenes have", 0, 5)},
+              {"reflections", number("How much smooth surfaces (roughness below 0.5, metals above all) of any shape reflect what else is in the picture. 0 = only the sky; 1 is natural and what new scenes have. What is outside of the picture or hidden in it is missing: for a real mirror or a shiny floor, use mirror of its material", 0, 1)},
               {"occlusion", number("How much darker corners and places where things touch are. 0 = none; 1 is natural and what new scenes have", 0, 4)},
               {"shadowDistance", number("Metres up to which the sun casts shadows, default 120. The farther, the less sharp", 5, 5000)},
               {"wind", number("m/s, default 3; moves the plants of terrains", 0, 100)}, {"windDirection", number("Degrees: where it blows to; 0 = along -Z, 90 = along +X", -360, 360)},

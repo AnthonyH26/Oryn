@@ -207,6 +207,66 @@ vec4 mirrored(vec3 N, vec3 V, float roughness) {
     return vec4(textureLod(textures[nonuniformEXT(frame.mirrorSlots[which - 1u])], uv, max(level, 0.0)).rgb / max(frame.params.w, 1e-4), 1.0 - smoothstep(0.45, 0.8, roughness));
 }
 
+// Of what is seen at this place of the picture (-1 to 1), relative to the camera.
+vec3 seenAt(vec2 at) {
+    float d = distanceOf(textureLod(sceneDepth, at * 0.5 + 0.5, 0.0).r);
+    vec2  s = (at + frame.lens.zw) / frame.lens.xy * (frame.cameraPos.w > 0.5 ? d : 1.0);
+    return frame.cameraForward.xyz * d + frame.cameraRight.xyz * s.x + frame.cameraUp.xyz * s.y;
+}
+
+// What the light that is reflected here has come from, as far as it is in the picture, and how much of the reflection it is.
+vec4 reflected(vec3 N, vec3 V, float roughness, float strength, bool current) {
+    vec3 R    = reflect(-V, N);
+    strength *= frame.cameraForward.w * (1.0 - smoothstep(0.3, 0.6, roughness)) * (1.0 - smoothstep(0.4, 0.8, dot(R, V)));  // what is reflected back shows the sides of things that aren't seen
+    if (frame.behind.w == 0u || strength < 0.02) return vec4(0.0);
+    float here  = max(dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), 0.01);
+    vec3  start = vWorldPos + N * here * 0.004;
+    float reach = max(30.0, here * 2.0), forward = dot(R, frame.cameraForward.xyz);
+    if (forward < 0.0) reach = min(reach, 0.95 * here / -forward);  // not to behind the camera
+    vec4 a = frame.viewProj * vec4(start, 1.0), b = frame.viewProj * vec4(start + R * reach, 1.0);
+    vec3 from = a.xyz / a.w, way = b.xyz / b.w - from;
+    // A line in the picture, up to its edge.
+    vec2  edge = (sign(way.xy) - from.xy) / (abs(way.xy) + 1e-6) * sign(way.xy);
+    float most = clamp(min(edge.x, edge.y), 0.0, 1.0);
+    int   steps  = int(frame.behind.w);
+    float jitter = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    float before = 0.0, last = here;
+    for (int i = 0; i < steps; ++i) {
+        float t    = most * pow((float(i) + 0.6 + 0.4 * jitter) / float(steps), 1.4);
+        vec3  p    = from + way * t;
+        float ray  = distanceOf(p.z), there = distanceOf(textureLod(sceneDepth, p.xy * 0.5 + 0.5, 0.0).r);
+        float behind = ray - there, thick = abs(ray - last) + 0.02 * ray + 0.1;
+        if (behind > 0.0 && behind < thick) {
+            float low = before, high = t;
+            for (int k = 0; k < 6; ++k) {
+                float middle = 0.5 * (low + high);
+                p = from + way * middle;
+                if (distanceOf(p.z) > distanceOf(textureLod(sceneDepth, p.xy * 0.5 + 0.5, 0.0).r)) high = middle; else low = middle;
+            }
+            p   = from + way * high;
+            ray = distanceOf(p.z);
+            if (ray - distanceOf(textureLod(sceneDepth, p.xy * 0.5 + 0.5, 0.0).r) < 0.02 * ray + 0.05) {
+                // Its other side is what would have to be reflected, but that isn't in the picture.
+                vec2 pixel = 2.0 / frame.clusters.xy;
+                vec3 c = seenAt(p.xy), u = seenAt(p.xy + vec2(pixel.x, 0.0)) - c, u2 = c - seenAt(p.xy - vec2(pixel.x, 0.0)), v = seenAt(p.xy + vec2(0.0, pixel.y)) - c, v2 = c - seenAt(p.xy - vec2(0.0, pixel.y));
+                vec3 side = cross(dot(u, u) < dot(u2, u2) ? u : u2, dot(v, v) < dot(v2, v2) ? v : v2);
+                side     *= sign(dot(side, frame.cameraPos.w > 0.5 ? -c : -frame.cameraForward.xyz));  // towards the camera
+                strength *= smoothstep(0.02, -0.12, dot(normalize(side + 1e-9), R));
+                float along = reach * high * a.w / mix(b.w, a.w, high);  // in the world
+                vec4  then  = (current ? frame.viewProj : frame.lastViewProj) * vec4(start + R * along, 1.0);
+                vec2  uv    = then.xy / then.w * 0.5 + 0.5, border = min(min(uv, 1.0 - uv), 0.5 - 0.5 * abs(p.xy));
+                float seen  = clamp(min(border.x, border.y) * 12.0, 0.0, 1.0) * (1.0 - smoothstep(0.7, 1.0, along / reach));
+                if (then.w <= 0.0 || seen <= 0.0) return vec4(0.0);
+                float spread = roughness * roughness * along * abs(frame.lens.y) * frame.clusters.y / (frame.cameraPos.w > 0.5 ? ray : 1.0);
+                float level  = min(log2(max(spread, 1.0)), float(frame.behind.y) - 1.0);
+                return vec4(textureLod(textures[nonuniformEXT(frame.behind.x)], uv, level).rgb / max(frame.params.w, 1e-4), min(strength, 1.0) * seen);
+            }
+        }
+        before = t, last = ray;
+    }
+    return vec4(0.0);
+}
+
 // Finds out what is behind something clear, bent by its surface.
 void seeThrough(vec3 N, vec3 V, vec3 albedo, float roughness) {
     float opacity = material.clear.x, bends = material.clear.y, clarity = material.clear.w, thick = material.emissive.w;
@@ -290,6 +350,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
     vec3 fresnel = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
     vec3 R       = mix(reflect(-V, N), N, roughness);
     vec4 mirror  = !TERRAIN && !GRASS ? mirrored(N, V, roughness) : vec4(0.0);
+    if (!GRASS && mirror.a <= 0.0) mirror = reflected(N, V, roughness, min(max(fresnel.r, max(fresnel.g, fresnel.b)) * 12.0, 1.0), !TERRAIN && material.extra.w == CLEAR);
     albedo      *= covered;
     vec3 color   = (albedo * (1.0 - metallic) * sky(N, -1.0) + fresnel * mix(sky(R, roughness), mirror.rgb, mirror.a)) * occlusion;
     color       += through * (1.0 - fresnel);

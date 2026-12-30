@@ -137,10 +137,10 @@ void testSky() {
     // In a scene file, relative to it.
     Scene scene;
     scene.startNew();
-    CHECK(scene.environment.bloom > 0.0f && scene.environment.occlusion == 1.0f && Environment{}.bloom == 0.0f && Environment{}.occlusion == 0.0f);
+    CHECK(scene.environment.bloom > 0.0f && scene.environment.occlusion == 1.0f && scene.environment.reflections == 1.0f && Environment{}.reflections == 0.0f && Environment{}.bloom == 0.0f && Environment{}.occlusion == 0.0f);
     Environment& env = scene.environment;
     env.sky = path, env.skyId = id, env.skyBrightness = 2.0f, env.skyRotation = 90.0f;
-    env.toneMapping = ToneMapping::Filmic, env.contrast = 1.2f, env.saturation = 0.5f, env.bloom = 0.7f, env.shadowDistance = 60.0f;
+    env.toneMapping = ToneMapping::Filmic, env.contrast = 1.2f, env.saturation = 0.5f, env.bloom = 0.7f, env.reflections = 0.5f, env.shadowDistance = 60.0f;
     CHECK(scene.skyLight() == env.ambient * 2.0f);
     scene.remove(scene.sun());
     CHECK(scene.skyLight() == env.ambient * 2.0f);  // a picture is light enough

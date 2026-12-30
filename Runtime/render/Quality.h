@@ -19,6 +19,7 @@ struct Quality {
     float plants      = 1.0f;  // times the distances up to which the plants of terrains are seen
     int   lightShadows = 1024;  // the same for the other lights
     int   occlusion   = 3;     // directions in which ambient occlusion looks; 0 = none
+    int   reflections = 24;    // steps in which reflected light is followed through the picture; 0 = none
     bool  fineOcclusion = false;  // for each pixel instead of every fourth
     bool  softParticles = true;
     float mirrors     = 0.75f;  // resolution of what mirrors show, compared with that of the scene

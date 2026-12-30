@@ -74,6 +74,7 @@ struct Environment {
     float       contrast    = 1.0f, saturation = 1.0f;
     float       bloom       = 0.0f;  // glow around what is brighter than white; 0 = none
     float       occlusion   = 0.0f;  // how dark corners are for the light from all sides; 0 = off, 1 = natural
+    float       reflections = 0.0f;  // of what is in the picture, on smooth surfaces; 0 = only the sky, 1 = natural
     float       shadowDistance = 120.0f;  // up to which the sun casts shadows, in metres; less is sharper
 
     // A picture of the whole sky, which is seen behind everything and lights the scene in place of the sky above; see SkyLibrary.

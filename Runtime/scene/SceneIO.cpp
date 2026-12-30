@@ -1289,7 +1289,7 @@ json SceneJson::toJson(const Environment& env, const std::filesystem::path& dir)
     return {{"ambient", env.ambient},
             {"background", toJson(env.background)}, {"gravity", env.gravity},
             {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"toneMapping", toneMappingName(static_cast<int>(env.toneMapping))}, {"contrast", env.contrast}, {"saturation", env.saturation},
-            {"bloom", env.bloom}, {"occlusion", env.occlusion}, {"shadowDistance", env.shadowDistance}, {"wind", env.wind}, {"windDirection", env.windDirection},
+            {"bloom", env.bloom}, {"occlusion", env.occlusion}, {"reflections", env.reflections}, {"shadowDistance", env.shadowDistance}, {"wind", env.wind}, {"windDirection", env.windDirection},
             {"sky", env.sky.empty() ? "" : relativePath(env.sky, dir)}, {"skyBrightness", env.skyBrightness}, {"skyRotation", env.skyRotation}, {"fog", env.fog},
             {"fogColor", toJson(env.fogColor)}, {"audio", toJson(env.audio)}, {"collisionLayers", toJson(env.collision)},
             {"navigation", {{"radius", env.navigation.radius}, {"height", env.navigation.height}, {"climb", env.navigation.climb}, {"slope", env.navigation.slope}}}};
@@ -1306,6 +1306,7 @@ void SceneJson::read(const json& j, Environment& env, const std::filesystem::pat
     read(j, "saturation", env.saturation, 0.0f, 3.0f);
     read(j, "bloom", env.bloom, 0.0f, 5.0f);
     read(j, "occlusion", env.occlusion, 0.0f, 4.0f);
+    read(j, "reflections", env.reflections, 0.0f, 1.0f);
     read(j, "wind", env.wind, 0.0f, 100.0f);
     read(j, "windDirection", env.windDirection, -360.0f, 360.0f);
     read(j, "shadowDistance", env.shadowDistance, 5.0f, 5000.0f);

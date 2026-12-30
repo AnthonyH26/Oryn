@@ -37,7 +37,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 sunViewProj[SUN_RANGES];  // the shadow maps of the sun, the one for what is near first
     vec4 sunTexels;      // their world size of a shadow texel
     vec4 cameraPos;      // w = 0 without perspective
-    vec4 cameraForward;
+    vec4 cameraForward;  // w = strength of reflections of what is in the picture
     vec4 cameraRight;
     vec4 cameraUp;
     vec4 toSun;          // xyz = direction to the sun, w = 1 if shadows are on
@@ -58,7 +58,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 clipPlane;       // only what is on this side of it is drawn
     vec4 mirrorPlanes[4];
     uvec4 mirrorSlots;    // their pictures
-    uvec4 behind;         // x = texture with what has been drawn already, y = its levels, z = those of mirrors
+    uvec4 behind;         // x = texture with what has been drawn already, y = its levels, z = those of mirrors, w = steps for reflections; before anything is copied, it is the last picture
 } frame;
 
 layout(std430, set = 0, binding = 3) readonly buffer Instances { Instance instances[]; };

@@ -909,7 +909,9 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     // Particles come and go, but the depth for them stays until something else changes.
     s.depth   = s.occlusion || (quality_.softParticles && (!p.particles.empty() || view_->post.setup().depth));
     s.behind  = view_->post.setup().behind || std::ranges::any_of(p.blended, &Direct::clear);
-    s.depth |= s.behind;
+    const bool reflects = env.reflections > 0.0f && quality_.reflections > 0;
+    s.behind |= reflects;
+    s.depth  |= s.behind;
     if (p.culled >= (view_->post.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
     s.bloom   = env.bloom > 0.0f && !(picture_ && picture_->mirror);
     s.overlay = !picture_ && hdr();
@@ -917,10 +919,13 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     if (view_->behind != view_->post.behind.view) {
         if (view_->behindSlot) frame.garbage.textureSlots.push_back(view_->behindSlot);
         view_->behind     = view_->post.behind.view;
+        view_->behindMade = false;
         view_->behindSlot = view_->behind ? gpuScene_.addTexture(view_->post.behind, {.wrapU = SamplerDesc::Clamp, .wrapV = SamplerDesc::Clamp}) : 0;
     }
     auto& known = reinterpret_cast<FrameUBO*>(frame.uniforms.mapped)->behind;
     known.x     = view_->behindSlot, known.y = view_->post.behindLevels;
+    known.w     = reflects && view_->behindMade ? static_cast<uint32_t>(quality_.reflections) : 0;
+    view_->behindMade = reflects;
     const glm::uvec2 finest(std::bit_floor(std::max(s.scene.width, 2u)) / 2, std::bit_floor(std::max(s.scene.height, 2u)) / 2);
     if (s.depth && finest != view_->pyramidSize) {
         if (view_->pyramid.buffer) frame.garbage.buffers.push_back(view_->pyramid);
@@ -1182,7 +1187,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     ubo.cameraPos     = glm::vec4(eye, flat ? 0.0f : 1.0f);
     ubo.cameraRight   = glm::vec4(glm::vec3(axes[0]), 0.0f);
     ubo.cameraUp      = glm::vec4(glm::vec3(axes[1]), 0.0f);
-    ubo.cameraForward = glm::vec4(-glm::vec3(axes[2]), 0.0f);
+    ubo.cameraForward = glm::vec4(-glm::vec3(axes[2]), env.reflections);
     ubo.toSun         = glm::vec4(toSun, sunShadows ? 1.0f : 0.0f);
     ubo.sunColor      = sunLight ? glm::vec4(toLinear(sunLight->color) * sunLight->intensity, 0.0f) : glm::vec4(0.0f);
     ubo.fog           = glm::vec4(lightOf(env.fogColor, env.toneMapping), env.fog);
@@ -2248,7 +2253,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     drawDirect(cmd, linePipeline_, p.grid);
-    drawTransparent(cmd, p, [&] {  // over the grid
+    const auto copyBehind = [&] {
         vkCmdEndRendering(cmd);
         view_->post.copyBehind(cmd);
         colorAttachment.loadOp = depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -2261,7 +2266,9 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
         after.pMemoryBarriers    = &depth;
         vkCmdPipelineBarrier2(cmd, &after);
         vkCmdBeginRendering(cmd, &rendering);
-    });
+    };
+    drawTransparent(cmd, p, copyBehind);  // over the grid
+    if (view_->behindMade) copyBehind();  // for the reflections in the next picture, without the lines of the editor
     drawDirect(cmd, wirePipeline_, p.outline);
     drawLines(cmd, frame, ext);
     vkCmdEndRendering(cmd);
@@ -2462,6 +2469,7 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
     const Settings usual   = std::exchange(settings, {.showGrid = false, .showSelectionOutline = false, .gameView = true, .hidden = shot.hidden});
     const Quality  full    = quality_;
     quality_.occlusion     = 0;
+    quality_.reflections   = 0;
     quality_.sunRanges     = std::min(quality_.sunRanges, 2);
     quality_.sunShadows    = std::max(quality_.sunShadows / 2, 512);
     quality_.lightShadows  = std::max(quality_.lightShadows / 2, 256);

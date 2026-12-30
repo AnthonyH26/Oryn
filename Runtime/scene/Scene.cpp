@@ -437,6 +437,7 @@ void Scene::startNew() {
     addSun();
     environment.bloom     = 0.3f;  // what a new scene begins with; those from files only have what they say
     environment.occlusion = 1.0f;
+    environment.reflections = 1.0f;
     selected              = entt::null;
 }
 

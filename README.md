@@ -75,7 +75,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   Soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
   The sun casts shadows in up to four ranges, sharper near the camera; how far is under *Environment*.
 - **Sky pictures**: *Environment > Sky picture* takes a picture of all directions (`.hdr`, or an ordinary one). It is seen behind everything, lights the scene and is reflected by metals.
-- **Picture**: light stays in full range until one last pass, with tone mapping, contrast, colours, glow around bright things and darker corners (ambient occlusion), all under *Environment*.
+- **Picture**: light stays in full range until one last pass, with tone mapping, contrast, colours, glow around bright things, darker corners (ambient occlusion) and reflections of what is near, all under *Environment*.
 - **Quality**: *View > Picture Quality* for the editor; players have a setting of their own, see [below](#game-settings).
 - **Many lights**: up to 4,096 lights in view (32 of them directional). Those with shadows share 32 shadow maps (a point light takes 6, the others 1),
   which go to the lights that look largest; lights beyond that shine without shadows.
@@ -306,7 +306,7 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 - **Kept for each player** in `%LOCALAPPDATA%\<name>\settings.json`, apart from saved games. Only what differs from the project is in it. While you test in the editor, your changes go to
   `%LOCALAPPDATA%\Oryn Editor\player settings`; *Forget what I have set* deletes them.
 - **In the editor**, window, resolution, vertical sync and frame rate are remembered, but only change something in `OrynPlayer` and finished games.
-- **Quality**: *Low*, *Medium*, *High* and *Very high* decide about anti-aliasing, resolution, shadows, ambient occlusion and the size of textures. A project can leave some of them out.
+- **Quality**: *Low*, *Medium*, *High* and *Very high* decide about anti-aliasing, resolution, shadows, ambient occlusion, reflections and the size of textures. A project can leave some of them out.
   *Automatic*, which everyone starts with, goes by the memory of the graphics card. *Resolution scale* draws the scene smaller and enlarges it, with sharp menus.
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.
@@ -499,6 +499,9 @@ All of it is part of a material, so it can be in a material file, and scripts an
 - **Opacity**, **Refraction** and **Clarity** make a surface clear. It is drawn after everything else and looks up what is behind it in a copy of the picture, bent by its index of
   refraction. The copy is renewed for the first clear thing and the nearest ones, at most four times, so that one sees glass through glass.
 - **Waves** only tilt the light: the surface stays flat, and nothing swims by itself.
+
+**Reflections** under *Environment* are for everything else that is smooth (roughness below 0.6), of any shape: the reflected light is followed through the depth of the picture, and
+shows what the last picture had there. That costs little, but only knows what is in the picture: what is outside, hidden, or turned away reflects the sky. New scenes have it on.
 
 Limits: a mirror within a mirror, or on the screen of a camera, reflects the sky. Clear things cast no shadow. What is outside of the window cannot be seen through glass. The materials of
 imported models cannot be clear yet: choose *Custom* for them.
