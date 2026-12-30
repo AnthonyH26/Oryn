@@ -944,24 +944,50 @@ void Editor::drawCamera(entt::entity e) {
         ImGui::SameLine();
         checkbox("Up/down##invertY", &c.invertY);
     }
-    ui::propertyLabel("Zoom");
-    ImGui::SliderFloat("##fov", &c.fov, 10.0f, 120.0f, "%.0f° view", ImGuiSliderFlags_AlwaysClamp);
-
-    ui::propertyLabel("On its own");
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-    ImGui::Checkbox("##automatic", &c.automatic);
-    ImGui::PopStyleVar();
-    ImGui::SetItemTooltip("Takes over by itself at the given time. Otherwise it is only used when chosen while playing.");
-    if (c.automatic) {
-        ui::propertyLabel("Starts at");
-        ImGui::DragFloat("##start", &c.startTime, 0.05f, 0.0f, 100000.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
-        ui::propertyLabel("Lasts");
-        ImGui::DragFloat("##duration", &c.duration, 0.05f, 0.0f, 100000.0f, c.duration > 0.0f ? "%.2f s" : "Until the next", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SetItemTooltip("Afterwards the camera before it takes over again");
+    ui::propertyLabel("Perspective");
+    bool perspective = c.orthographic <= 0.0f;
+    checkbox("##perspective", &perspective);
+    if (perspective != (c.orthographic <= 0.0f)) c.orthographic = perspective ? 0.0f : 10.0f;
+    ImGui::SetItemTooltip("Without it, things are the same size at any distance, as on a map or in a 2D game");
+    ui::propertyLabel(perspective ? "Zoom" : "Height");
+    if (perspective) {
+        ImGui::SliderFloat("##fov", &c.fov, 10.0f, 120.0f, "%.0f° view", ImGuiSliderFlags_AlwaysClamp);
+    } else {
+        ImGui::DragFloat("##orthographic", &c.orthographic, 0.1f, 0.01f, 100000.0f, "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How much is seen from the top to the bottom of the picture");
     }
-    ui::propertyLabel("Glide");
-    ImGui::DragFloat("##blend", &c.blend, 0.02f, 0.0f, 1000.0f, c.blend > 0.0f ? "%.2f s" : "Cut", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SetItemTooltip("Time to move here from the previous camera");
+
+    ui::propertyLabel("Picture");
+    ImGui::InputTextWithHint("##picture", "None", &c.picture);
+    ImGui::SetItemTooltip("With a name, the camera draws what it sees into a picture instead of showing the game,\nfor screens and maps. Choose it like a texture, in a material or a menu picture.");
+    if (!c.picture.empty()) {
+        ui::propertyLabel("Size");
+        int size[2] = {c.pictureWidth, c.pictureHeight};
+        ImGui::DragInt2("##pictureSize", size, 4.0f, 16, 4096, "%d", ImGuiSliderFlags_AlwaysClamp);
+        c.pictureWidth = std::clamp(size[0], 16, 4096), c.pictureHeight = std::clamp(size[1], 16, 4096);
+        ImGui::SetItemTooltip("Width and height in pixels. Small pictures are faster");
+        ui::propertyLabel("Drawn");
+        ImGui::DragFloat("##pictureRate", &c.pictureRate, 0.1f, 0.0f, 1000.0f, c.pictureRate > 0.0f ? "%.0f times a second" : "In each frame", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Less often is faster. Nothing is drawn while the picture is not in view");
+    }
+
+    if (c.picture.empty()) {  // otherwise, it is no view of the game
+        ui::propertyLabel("On its own");
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::Checkbox("##automatic", &c.automatic);
+        ImGui::PopStyleVar();
+        ImGui::SetItemTooltip("Takes over by itself at the given time. Otherwise it is only used when chosen while playing.");
+        if (c.automatic) {
+            ui::propertyLabel("Starts at");
+            ImGui::DragFloat("##start", &c.startTime, 0.05f, 0.0f, 100000.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+            ui::propertyLabel("Lasts");
+            ImGui::DragFloat("##duration", &c.duration, 0.05f, 0.0f, 100000.0f, c.duration > 0.0f ? "%.2f s" : "Until the next", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("Afterwards the camera before it takes over again");
+        }
+        ui::propertyLabel("Glide");
+        ImGui::DragFloat("##blend", &c.blend, 0.02f, 0.0f, 1000.0f, c.blend > 0.0f ? "%.2f s" : "Cut", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("Time to move here from the previous camera");
+    }
 
     const bool looking = lookThrough_ != 0 && lookThrough_ == scene_.id(e);
     ui::propertyLabel("");
@@ -1432,6 +1458,7 @@ void Editor::drawPerformance() {
             row("Frame", number("%.2f ms", static_cast<double>(perf_.frameMs)), "Time between two pictures; never shorter than the screen needs");
             row("CPU drawing", number("%.2f ms", static_cast<double>(r.cpuMs)), "Preparing the picture on the processor");
             row("GPU", number("%.2f ms", static_cast<double>(r.gpuMs)), "Everything that the graphics card does");
+            if (r.pictures) row("GPU pictures", number("%.2f ms", static_cast<double>(r.gpuPicturesMs)), "What cameras draw for screens and maps");
             row("GPU culling", number("%.2f ms", static_cast<double>(r.gpuCullMs)), "Finding out what is visible, and which lights matter where");
             row("GPU shadows", number("%.2f ms", static_cast<double>(r.gpuShadowMs)), "Only shadow maps in which something has changed");
             row("GPU scene", number("%.2f ms", static_cast<double>(r.gpuSceneMs)), "Objects, light and particles");
@@ -1442,6 +1469,7 @@ void Editor::drawPerformance() {
             row("Draw calls", grouped(r.drawCalls), "Objects with the same mesh are drawn together");
             row("Lights", grouped(r.lights), "That reach into the picture");
             if (r.decals) row("Decals", grouped(r.decals), "In the picture");
+            if (r.pictures) row("Camera pictures", grouped(r.pictures), "Drawn in this frame, for screens and maps");
             if (r.particles) row("Particles", grouped(r.particles), "Moved and drawn by the graphics card");
             row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
             row("GPU memory", number("%.0f MB", static_cast<double>(r.gpuMemoryUsed) / 1048576.0), "Used by meshes, textures and buffers");
@@ -1528,7 +1556,7 @@ void Editor::drawStatusBar(float deltaSeconds) {
 bool Editor::projectToScreen(const glm::vec3& world, glm::vec2& screen) const {
     const ImVec2    size = ImGui::GetIO().DisplaySize;
     const glm::vec4 clip = camera_.projection(size.x / std::max(size.y, 1.0f)) * camera_.view() * glm::vec4(world, 1.0f);
-    if (clip.w <= camera_.nearPlane) return false;
+    if (camera_.orthographic > 0.0f ? clip.z < 0.0f : clip.w <= camera_.nearPlane) return false;
     screen = {(clip.x / clip.w * 0.5f + 0.5f) * size.x, (0.5f - clip.y / clip.w * 0.5f) * size.y};
     return true;
 }
@@ -1563,12 +1591,13 @@ void Editor::drawViewportOverlay() {
     };
     if (selected != entt::null && scene_.has<GameCamera>(selected)) {
         const CameraPose pose   = CameraDirector::preview(scene_, selected);
-        const float      aspect = viewportSize_.x / std::max(viewportSize_.y, 1.0f), depth = 1.5f;
-        const float      h      = depth * std::tan(glm::radians(pose.fov) * 0.5f), w = h * aspect;
+        const GameCamera& own   = *scene_.find<GameCamera>(selected);
+        const float      aspect = own.picture.empty() ? viewportSize_.x / std::max(viewportSize_.y, 1.0f) : float(own.pictureWidth) / float(std::max(own.pictureHeight, 1)), depth = 1.5f;
+        const float      h      = pose.orthographic > 0.0f ? pose.orthographic * 0.5f : depth * std::tan(glm::radians(pose.fov) * 0.5f), w = h * aspect;
         glm::vec3        corners[4];
         for (int i = 0; i < 4; ++i) corners[i] = pose.position + pose.rotation * glm::vec3(i == 0 || i == 3 ? -w : w, i < 2 ? -h : h, -depth);
         for (int i = 0; i < 4; ++i) {
-            line(pose.position, corners[i]);
+            line(pose.orthographic > 0.0f ? corners[i] + pose.rotation * glm::vec3(0.0f, 0.0f, depth) : pose.position, corners[i]);
             line(corners[i], corners[(i + 1) % 4]);
         }
     }

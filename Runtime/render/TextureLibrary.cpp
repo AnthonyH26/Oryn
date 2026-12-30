@@ -28,7 +28,13 @@ int find(const std::string& path, bool srgb) {
 
 }  // namespace
 
+int cameraPicture(const std::string& name) { return find(files::kCamera + name, true); }
+
 int load(const std::string& requested, bool srgb, std::string& error) {
+    if (files::ofCamera(requested)) {
+        const int id = find(requested, true);
+        return id >= 0 && get(id).loaded ? id : put(requested, {1, 1, {0, 0, 0, 255}}, true, {.wrapU = SamplerDesc::Clamp, .wrapV = SamplerDesc::Clamp});
+    }
     // Most requests repeat an earlier one exactly.
     if (const int id = find(requested, srgb); id >= 0 && get(id).loaded) return id;
     const std::string path = files::normalized(requested);
@@ -62,6 +68,7 @@ int put(const std::string& path, Image image, bool srgb, const SamplerDesc& samp
 void preload(const std::vector<Request>& requests) {
     std::vector<Request> todo;
     for (const Request& r : requests) {
+        if (files::ofCamera(r.path)) continue;
         const std::string path = files::normalized(r.path);
         const int         id   = find(path, r.srgb);
         const bool        twice = std::any_of(todo.begin(), todo.end(), [&](const Request& t) { return t.path == path && t.srgb == r.srgb; });
@@ -81,6 +88,7 @@ void preload(const std::vector<Request>& requests) {
 }
 
 bool loaded(const std::string& requested, bool srgb) {
+    if (files::ofCamera(requested)) return true;
     if (const int id = find(requested, srgb); id >= 0 && get(id).loaded) return true;
     const int id = find(files::normalized(requested), srgb);
     return id >= 0 && get(id).loaded;

@@ -89,7 +89,7 @@ void draw(Renderer& renderer, const Scene& scene, Runtime* game, Particles& part
     }
     const auto place = [&](const glm::vec3& p) -> std::optional<glm::vec2> {
         const glm::vec4 c = toClip * glm::vec4(p, 1.0f);
-        if (c.w <= 0.05f) return std::nullopt;
+        if (c.w <= 0.05f || c.z < 0.0f) return std::nullopt;
         const glm::vec2 at((c.x / c.w * 0.5f + 0.5f) * size.x, (0.5f - c.y / c.w * 0.5f) * size.y);
         if (at.x < 0.0f || at.y < 0.0f || at.x > size.x || at.y > size.y) return std::nullopt;
         return at;

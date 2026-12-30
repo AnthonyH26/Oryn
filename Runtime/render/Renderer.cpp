@@ -5,7 +5,9 @@
 #include "core/Window.h"
 #include "render/MeshLibrary.h"
 #include "render/SkyLibrary.h"
+#include "render/TextureLibrary.h"
 #include "scene/Camera.h"
+#include "scene/CameraDirector.h"
 #include "scene/Decals.h"
 #include "scene/Scene.h"
 
@@ -94,7 +96,10 @@ constexpr size_t   kMaxDecals       = 1024;  // in the picture at once
 constexpr uint32_t kMoving          = 0x80000000u, kDecalStill = 0xffffffffu, kDecalAll = 0xfffffffeu;
 constexpr uint32_t kNobody          = 0xffffffffu;
 constexpr uint32_t kNoPose          = 0xffffffffu;
-constexpr uint32_t kTimestamps      = 6;
+constexpr uint32_t kTimestamps      = 7;
+constexpr VkFormat kPictureFormat   = VK_FORMAT_R8G8B8A8_UNORM;  // of cameras of the scene
+constexpr size_t   kMaxPictures     = 8;
+constexpr int      kPicturePatience = 300;  // frames until one that no camera draws is given back
 constexpr size_t   kEntitiesPerJob  = 512;
 
 // ---- Must match shaders/frame.glsl and cull.comp ----
@@ -154,7 +159,8 @@ struct CullView {
     glm::vec4 planes[6];
     glm::vec4 eye;
     uint32_t  excluded;
-    uint32_t  pad[3];
+    uint32_t  flat;  // without perspective
+    uint32_t  pad[2];
 };
 
 struct PushData {
@@ -203,8 +209,9 @@ glm::mat4 directionalViewProj(const glm::vec3& toSun, const Camera& camera, uint
 glm::mat4 rangeViewProj(const glm::vec3& toSun, const FrameUBO& ubo, float from, float to, float towardsSun, uint32_t mapSize, float& texelSize) {
     const float x      = (1.0f + std::abs(ubo.lens.z)) / std::abs(ubo.lens.x), y = (1.0f + std::abs(ubo.lens.w)) / std::abs(ubo.lens.y);
     const float t2     = x * x + y * y;  // of the angle to the corners
-    const float middle = std::min(to, 0.5f * (from + to) * (1.0f + t2));
-    const float radius = std::sqrt((to - middle) * (to - middle) + to * to * t2);
+    const bool  flat   = ubo.cameraPos.w < 0.5f;  // then x and y are metres, and the view is a box
+    const float middle = flat ? 0.5f * (from + to) : std::min(to, 0.5f * (from + to) * (1.0f + t2));
+    const float radius = flat ? std::sqrt((to - middle) * (to - middle) + t2) : std::sqrt((to - middle) * (to - middle) + to * to * t2);
     const float half   = std::ceil(radius * 16.0f) / 15.0f;
     const float step   = half / 8.0f;
     const glm::vec3 up   = std::abs(toSun.y) > 0.99f ? glm::vec3(0, 0, 1) : glm::vec3(0, 1, 0);
@@ -251,15 +258,15 @@ uint64_t shadowChecksum(const Instance& i, uint32_t command) {
 class InstanceWriter {
 public:
     // `movers`: null if nobody asks for what moves, as there are no decals.
-    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane, const Scene* movers)
-        : scene_(scene), movers_(movers), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane) {}
+    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane, bool flat, const Scene* movers)
+        : scene_(scene), movers_(movers), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane), flat_(flat) {}
 
     // The simplest version that is off by less than a pixel in the picture.
     uint32_t lod(uint32_t drawable, const WorldTransform& t, float radius) const {
         const GpuScene::Drawable& d = scene_.drawables()[drawable];
         if (d.lods == 1) return 0;
         const glm::vec3 s     = glm::abs(t.scale);
-        const float     scale = pixels_ * std::max({s.x, s.y, s.z}) / std::max(glm::distance(t.position, eye_) - radius, near_);
+        const float     scale = pixels_ * std::max({s.x, s.y, s.z}) / (flat_ ? 1.0f : std::max(glm::distance(t.position, eye_) - radius, near_));
         uint32_t        lod   = 0;
         while (lod + 1 < d.lods && d.levels[lod + 1].error * scale < 0.75f) ++lod;
         return lod;
@@ -334,6 +341,7 @@ private:
     const Scene*    movers_;
     glm::vec3       eye_;
     float           pixels_, near_;
+    bool            flat_;
 };
 
 void memoryBarrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
@@ -348,36 +356,91 @@ void memoryBarrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccess
     vkCmdPipelineBarrier2(cmd, &d);
 }
 
+VkImageMemoryBarrier2 colorBarrier(VkImage image, VkAccessFlags2 srcAccess) {
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b.srcAccessMask    = srcAccess;
+    b.dstStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b.dstAccessMask    = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    b.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout        = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    b.image            = image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    return b;
+}
+
+// Of a picture that is drawn, and read by other passes before and after that.
+void turnPicture(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to) {
+    constexpr VkPipelineStageFlags2 kUsers = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+    constexpr VkAccessFlags2        kWrite = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask     = kUsers;
+    b.srcAccessMask    = kWrite;
+    b.dstStageMask     = kUsers;
+    b.dstAccessMask    = kWrite | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    b.oldLayout        = from;
+    b.newLayout        = to;
+    b.image            = image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.imageMemoryBarrierCount = 1;
+    d.pImageMemoryBarriers    = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+}
+
 }  // namespace
 
 Renderer::Renderer(VulkanContext& ctx, Window& window)
-    : ctx_(ctx), window_(window), swapchain_(ctx, window.native(), window.framebufferExtent()), gpuScene_(ctx), gpuTerrains_(ctx, gpuScene_), gpuPlants_(ctx), post_(ctx), sky_(ctx) {
+    : ctx_(ctx), window_(window), swapchain_(ctx, window.native(), window.framebufferExtent()), gpuScene_(ctx), gpuTerrains_(ctx, gpuScene_), gpuPlants_(ctx), main_(ctx), sky_(ctx) {
     setQuality(Quality::of(suggestedQuality()));
     createShadowSampler();
     createDescriptors();
     createFrames();
 }
 
+namespace {
+void destroyBuffers(VulkanContext& ctx, auto& f) {
+    for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.decals, &f.decalCells, &f.later, &f.drawn}) ctx.destroy(*b);
+}
+}  // namespace
+
+void Renderer::destroy(View& view) {
+    ctx_.destroy(view.pyramid);
+    for (ShadowMap* m : {&view.sunMap, &view.lightMaps}) {
+        for (VkImageView v : m->layers) vkDestroyImageView(ctx_.device, v, nullptr);
+        ctx_.destroy(m->image);
+    }
+}
+
+void Renderer::destroy(CameraPicture& picture, GpuGarbage& garbage) {
+    for (Frame& f : picture.frames) {
+        gpuScene_.free(f.garbage);
+        destroyBuffers(ctx_, f);
+    }
+    destroy(picture.view);
+    vkDestroyDescriptorPool(ctx_.device, picture.pool, nullptr);
+    vkDestroyImageView(ctx_.device, picture.shown, nullptr);
+    ctx_.destroy(picture.image);
+    garbage.textureSlots.push_back(picture.slot);
+}
+
 Renderer::~Renderer() {
     VkDevice d = ctx_.device;
     vkDeviceWaitIdle(d);
 
+    for (auto& [name, picture] : cameraPictures_) if (picture) destroy(*picture, frames_[0].garbage);
     for (Frame& f : frames_) {
         gpuScene_.free(f.garbage);
         vkDestroyFence(d, f.inFlight, nullptr);
         vkDestroySemaphore(d, f.imageAvailable, nullptr);
         vkDestroyQueryPool(d, f.timestamps, nullptr);
-        for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.decals, &f.decalCells, &f.later, &f.drawn}) ctx_.destroy(*b);
+        destroyBuffers(ctx_, f);
     }
     ctx_.destroy(captureBuffer_);
     ctx_.destroy(particleBuffer_);
-    ctx_.destroy(pyramid_);
+    destroy(main_);
     vkDestroyCommandPool(d, commandPool_, nullptr);
     vkDestroySampler(d, shadowSampler_, nullptr);
-    for (ShadowMap* m : {&sunMap_, &lightMaps_}) {
-        for (VkImageView view : m->layers) vkDestroyImageView(d, view, nullptr);
-        ctx_.destroy(m->image);
-    }
     destroyPipelines();
     vkDestroyPipelineLayout(d, pipelineLayout_, nullptr);
     vkDestroyDescriptorPool(d, descriptorPool_, nullptr);
@@ -438,6 +501,20 @@ void Renderer::createShadowSampler() {
     VK_CHECK(vkCreateSampler(ctx_.device, &si, nullptr, &shadowSampler_));
 }
 
+// For the frames of one view.
+VkDescriptorPool Renderer::createPool() {
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 20 * kFramesInFlight}};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets       = kFramesInFlight;
+    pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
+    pi.pPoolSizes    = poolSizes;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VK_CHECK(vkCreateDescriptorPool(ctx_.device, &pi, nullptr, &pool));
+    return pool;
+}
+
 void Renderer::createDescriptors() {
     constexpr VkShaderStageFlags kAll = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     constexpr VkShaderStageFlags kCompute = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -482,14 +559,7 @@ void Renderer::createDescriptors() {
     li.pBindings    = bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &setLayout_));
 
-    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 20 * kFramesInFlight}};
-    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets       = kFramesInFlight;
-    pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
-    pi.pPoolSizes    = poolSizes;
-    VK_CHECK(vkCreateDescriptorPool(ctx_.device, &pi, nullptr, &descriptorPool_));
+    descriptorPool_ = createPool();
 
     const VkDescriptorSetLayout layouts[] = {setLayout_, gpuScene_.textureLayout()};
     const VkPushConstantRange   pushRange{kPushStages, 0, sizeof(PushData)};
@@ -726,23 +796,28 @@ void Renderer::createFrames() {
             VK_CHECK(vkCreateQueryPool(ctx_.device, &qi, nullptr, &f.timestamps));
         }
 
-        VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        dsai.descriptorPool     = descriptorPool_;
-        dsai.descriptorSetCount = 1;
-        dsai.pSetLayouts        = &setLayout_;
-        VK_CHECK(vkAllocateDescriptorSets(ctx_.device, &dsai, &f.descriptorSet));
-
-        f.uniforms = ctx_.createBuffer(sizeof(FrameUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
-        const VkDescriptorBufferInfo bufferInfo{f.uniforms.buffer, 0, sizeof(FrameUBO)};
-        VkWriteDescriptorSet         write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet          = f.descriptorSet;
-        write.descriptorCount = 1;
-        write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        write.pBufferInfo     = &bufferInfo;
-        vkUpdateDescriptorSets(ctx_.device, 1, &write, 0, nullptr);
-        reserve(f, f.cells, 6, VkDeviceSize(kGridX) * kGridY * kGridZ * kCellSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+        prepareFrame(f, descriptorPool_);
         reserve(f, f.quads, 12, 256 * sizeof(UiQuad), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     }
+}
+
+// What a frame needs in any case, for the window and for cameras of the scene.
+void Renderer::prepareFrame(Frame& f, VkDescriptorPool pool) {
+    VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    dsai.descriptorPool     = pool;
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts        = &setLayout_;
+    VK_CHECK(vkAllocateDescriptorSets(ctx_.device, &dsai, &f.descriptorSet));
+
+    f.uniforms = ctx_.createBuffer(sizeof(FrameUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
+    const VkDescriptorBufferInfo bufferInfo{f.uniforms.buffer, 0, sizeof(FrameUBO)};
+    VkWriteDescriptorSet         write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet          = f.descriptorSet;
+    write.descriptorCount = 1;
+    write.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo     = &bufferInfo;
+    vkUpdateDescriptorSets(ctx_.device, 1, &write, 0, nullptr);
+    reserve(f, f.cells, 6, VkDeviceSize(kGridX) * kGridY * kGridZ * kCellSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
 }
 
 // Makes sure that a buffer of a frame that is not in flight has at least this size. Its contents are lost if it grows.
@@ -782,6 +857,7 @@ PostProcess::Screen Renderer::screen() const {
 }
 
 VkExtent2D Renderer::sceneExtent() const {
+    if (picture_) return picture_->size;
     const float scale = std::clamp(quality_.scale, 0.25f, 1.0f);
     const auto  part  = [&](uint32_t pixels) { return std::max(static_cast<uint32_t>(std::lround(static_cast<float>(pixels) * scale)), 1u); };
     return {part(swapchain_.extent.width), part(swapchain_.extent.height)};
@@ -790,38 +866,38 @@ VkExtent2D Renderer::sceneExtent() const {
 // Makes sure that there is what this frame is drawn into, and that its descriptors refer to it. Before anything uses them.
 void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p) {
     PostProcess::Setup s;
-    s.window        = swapchain_.extent;
+    s.window        = viewExtent();
     s.scene         = sceneExtent();
-    s.samples       = ctx_.samplesFor(quality_.samples);
-    s.output        = swapchain_.format;
+    s.samples       = picture_ ? samples_ : ctx_.samplesFor(quality_.samples);  // the pipelines are the same
+    s.output        = picture_ ? kPictureFormat : swapchain_.format;
     s.occlusion     = env.occlusion > 0.0f ? quality_.occlusion : 0;
     s.fineOcclusion = s.occlusion && quality_.fineOcclusion;
     // Particles come and go, but the depth for them stays until something else changes.
-    s.depth   = s.occlusion || (quality_.softParticles && (!p.particles.empty() || post_.setup().depth));
-    if (p.culled >= (post_.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
+    s.depth   = s.occlusion || (quality_.softParticles && (!p.particles.empty() || view_->post.setup().depth));
+    if (p.culled >= (view_->post.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
     s.bloom   = env.bloom > 0.0f;
-    s.overlay = hdr();
-    if (post_.prepare(s)) ++pictures_;
+    s.overlay = !picture_ && hdr();
+    if (view_->post.prepare(s)) ++pictures_;
     const glm::uvec2 finest(std::bit_floor(std::max(s.scene.width, 2u)) / 2, std::bit_floor(std::max(s.scene.height, 2u)) / 2);
-    if (s.depth && finest != pyramidSize_) {
-        if (pyramid_.buffer) frame.garbage.buffers.push_back(pyramid_);
-        pyramid_       = ctx_.createBuffer((VkDeviceSize(finest.x) * finest.y * 2 + 64) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
-        pyramidSize_   = finest;
-        pyramidLevels_ = static_cast<uint32_t>(std::bit_width(std::max(finest.x, finest.y)));
-        pyramidMade_   = false;
+    if (s.depth && finest != view_->pyramidSize) {
+        if (view_->pyramid.buffer) frame.garbage.buffers.push_back(view_->pyramid);
+        view_->pyramid       = ctx_.createBuffer((VkDeviceSize(finest.x) * finest.y * 2 + 64) * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+        view_->pyramidSize   = finest;
+        view_->pyramidLevels = static_cast<uint32_t>(std::bit_width(std::max(finest.x, finest.y)));
+        view_->pyramidMade   = false;
     }
     p.hides = s.depth && p.culled >= 200;  // with fewer, looking for them takes longer than drawing them
     if (p.hides) {
-        if (frame.pyramid != pyramid_.buffer) bind(frame, frame.pyramid = pyramid_.buffer, 23);
+        if (frame.pyramid != view_->pyramid.buffer) bind(frame, frame.pyramid = view_->pyramid.buffer, 23);
         reserve(frame, frame.later, 24, p.culled * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
     }
     auto& ubo        = *reinterpret_cast<FrameUBO*>(frame.uniforms.mapped);
-    ubo.lastViewProj = lastViewProj_;
-    ubo.pyramid      = p.hides ? glm::uvec4(pyramidSize_, pyramidLevels_, pyramidMade_ ? 1 : 0) : glm::uvec4(0);
-    lastViewProj_    = ubo.viewProj;
-    pyramidMade_     = p.hides;
+    ubo.lastViewProj = view_->lastViewProj;
+    ubo.pyramid      = p.hides ? glm::uvec4(view_->pyramidSize, view_->pyramidLevels, view_->pyramidMade ? 1 : 0) : glm::uvec4(0);
+    view_->lastViewProj    = ubo.viewProj;
+    view_->pyramidMade     = p.hides;
     const VkFormat overlay = s.overlay ? PostProcess::kOverlayFormat : swapchain_.format;
-    if (s.samples != samples_ || overlay != overlayFormat_ || !solidPipeline_) {
+    if (!picture_ && (s.samples != samples_ || overlay != overlayFormat_ || !solidPipeline_)) {
         vkDeviceWaitIdle(ctx_.device);
         destroyPipelines();
         samples_ = s.samples, overlayFormat_ = overlay;
@@ -834,10 +910,10 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     }
 
     if (std::exchange(frame.pictures, pictures_) == pictures_) return;
-    const std::pair<uint32_t, VkDescriptorImageInfo> images[] = {{1, {shadowSampler_, sunMap_.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
-                                                                 {2, {shadowSampler_, lightMaps_.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
-                                                                 {17, {post_.sampler(), post_.occlusion.view, VK_IMAGE_LAYOUT_GENERAL}},
-                                                                 {18, {post_.sampler(), post_.early.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
+    const std::pair<uint32_t, VkDescriptorImageInfo> images[] = {{1, {shadowSampler_, view_->sunMap.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
+                                                                 {2, {shadowSampler_, view_->lightMaps.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
+                                                                 {17, {view_->post.sampler(), view_->post.occlusion.view, VK_IMAGE_LAYOUT_GENERAL}},
+                                                                 {18, {view_->post.sampler(), view_->post.early.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
                                                                  {19, {sky_.sampler(), sky_.reflections(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
                                                                  {20, {sky_.sampler(), sky_.picture(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}}};
     for (const auto& [binding, info] : images) {
@@ -939,12 +1015,18 @@ void Renderer::finishCaptures(Frame& frame) {
     ctx_.destroy(captureBuffer_);
 }
 
+// Once the GPU has finished what the frame was used for before.
+void Renderer::beginFrame(Frame& frame) {
+    gpuScene_.free(frame.garbage);
+    for (auto& [name, picture] : cameraPictures_) if (picture) gpuScene_.free(picture->frames[frameIndex_].garbage);
+    readStats(frame);
+}
+
 void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
     Frame& frame = frames_[frameIndex_];
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
 
-    gpuScene_.free(frame.garbage);
-    readStats(frame);
+    beginFrame(frame);
 
     if (std::exchange(swapchainChanged_, false)) recreateSwapchain();
 
@@ -998,8 +1080,7 @@ void Renderer::drawPicture(const Scene& scene, const Camera& camera, Particles& 
     if (!swapchain_.extent.width || !swapchain_.extent.height) return done({}, "the window has not been shown yet");
     Frame& frame = frames_[frameIndex_];
     VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
-    gpuScene_.free(frame.garbage);
-    readStats(frame);
+    beginFrame(frame);
 
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType   = VK_IMAGE_TYPE_2D;
@@ -1053,16 +1134,18 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
 
     FrameUBO ubo{};
     ubo.viewProj      = proj * toCamera;
-    ubo.cameraPos     = glm::vec4(eye, 1.0f);
+    const bool flat   = camera.orthographic > 0.0f;
+    ubo.cameraPos     = glm::vec4(eye, flat ? 0.0f : 1.0f);
     ubo.cameraRight   = glm::vec4(glm::vec3(axes[0]), 0.0f);
     ubo.cameraUp      = glm::vec4(glm::vec3(axes[1]), 0.0f);
     ubo.cameraForward = glm::vec4(-glm::vec3(axes[2]), 0.0f);
     ubo.toSun         = glm::vec4(toSun, sunShadows ? 1.0f : 0.0f);
     ubo.sunColor      = sunLight ? glm::vec4(toLinear(sunLight->color) * sunLight->intensity, 0.0f) : glm::vec4(0.0f);
     ubo.fog           = glm::vec4(lightOf(env.fogColor, env.toneMapping), env.fog);
-    ubo.lens          = {proj[0][0], proj[1][1], proj[2][0], proj[2][1]};
+    ubo.lens          = flat ? glm::vec4(proj[0][0], proj[1][1], -proj[3][0], -proj[3][1]) : glm::vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
     ubo.depthLens     = {proj[2][2], proj[3][2], 0.0f, 0.0f};
     p.lens            = ubo.lens;
+    p.flat            = flat;
     p.depthLens       = glm::vec2(ubo.depthLens);
     const float lastSlice = std::max(camera.farPlane, 1.0f);
     ubo.clusters          = {float(ext.width), float(ext.height), std::min(std::max(camera.nearPlane, 0.5f), lastSlice * 0.5f), lastSlice};
@@ -1070,14 +1153,20 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
 
     // The shadow maps of the sun: the farther away, the larger the part of the view that shares one.
     const uint32_t ranges = sunShadows ? static_cast<uint32_t>(std::clamp(quality_.sunRanges, 1, Quality::kMaxSunRanges)) : 0;
-    if (fitShadowMap(sunMap_, static_cast<uint32_t>(quality_.sunShadows), ranges, frame.garbage)) for (ShadowState& s : sunShadows_) s.valid = false;
+    if (fitShadowMap(view_->sunMap, static_cast<uint32_t>(quality_.sunShadows), ranges, frame.garbage)) for (ShadowState& s : view_->sunShadows) s.valid = false;
     if (ranges) {
-        const float first = std::max(camera.nearPlane, 0.5f), last = std::max(std::min(env.shadowDistance * quality_.distance, camera.farPlane), first * 2.0f);
+        float first = std::max(camera.nearPlane, 0.5f), last = std::max(std::min(env.shadowDistance * quality_.distance, camera.farPlane), first * 2.0f);
+        if (flat) {  // it may be far above everything: around where it looks at the height 0
+            const float ground = eye.y * ubo.cameraForward.y < 0.0f ? -eye.y / ubo.cameraForward.y : 0.0f;
+            const float half   = 0.5f * last;
+            last = std::min(std::max(last, ground + half), std::max(camera.farPlane, first * 2.0f));
+            if (ubo.cameraForward.y < -0.3f) first = std::clamp(ground - half, first, last * 0.5f);  // from above: not wasted on the air below the camera
+        }
         float       from  = 0.0f;
         for (uint32_t i = 0; i < ranges; ++i) {
             const float part = static_cast<float>(i + 1) / static_cast<float>(ranges);
             const float to   = glm::mix(first + (last - first) * part, first * std::pow(last / first, part), 0.85f);
-            ubo.sunViewProj[i] = rangeViewProj(toSun, ubo, from, to, std::max(last, 100.0f), sunMap_.size, ubo.sunTexels[static_cast<int>(i)]);
+            ubo.sunViewProj[i] = rangeViewProj(toSun, ubo, from, to, std::max(last, 100.0f), view_->sunMap.size, ubo.sunTexels[static_cast<int>(i)]);
             from               = to;
         }
     }
@@ -1137,7 +1226,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
                 const int      n  = layersOf(lights[static_cast<size_t>(i)]);
                 int            first = -1, count = 0;
                 for (int l = 0; l < kShadowLayers; ++l) {
-                    if (!layerShadows_[static_cast<size_t>(l)].valid || layerShadows_[static_cast<size_t>(l)].owner != id) continue;
+                    if (!view_->layerShadows[static_cast<size_t>(l)].valid || view_->layerShadows[static_cast<size_t>(l)].owner != id) continue;
                     if (first < 0) first = l;
                     ++count;
                 }
@@ -1159,12 +1248,12 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         return true;
     };
     if (!place(true)) place(false);  // the gaps were too small
-    for (size_t l = 0; l < owner.size(); ++l) if (layerShadows_[l].owner != owner[l]) layerShadows_[l].valid = false;
+    for (size_t l = 0; l < owner.size(); ++l) if (view_->layerShadows[l].owner != owner[l]) view_->layerShadows[l].valid = false;
 
     uint32_t layers = 0;
     for (uint32_t l = 0; l < owner.size(); ++l) if (owner[l] != kNobody) layers = l + 1;
-    if (fitShadowMap(lightMaps_, static_cast<uint32_t>(quality_.lightShadows), layers, frame.garbage)) for (ShadowState& s : layerShadows_) s.valid = false;
-    const uint32_t layerSize = std::max(lightMaps_.size, 1u);
+    if (fitShadowMap(view_->lightMaps, static_cast<uint32_t>(quality_.lightShadows), layers, frame.garbage)) for (ShadowState& s : view_->layerShadows) s.valid = false;
+    const uint32_t layerSize = std::max(view_->lightMaps.size, 1u);
 
     // A shadow map changes with its matrix and with the objects in its reach.
     struct Reach {
@@ -1236,7 +1325,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         const WorldTransform& t      = world_[e];
         const float           radius = glm::length(t.scale) * 0.5f, away = std::max(glm::distance(t.position, eye) - radius, 0.0f);
         const float           opacity = decal.opacity * (decal.distance > 0.0f ? std::clamp((1.0f - away / decal.distance) * 5.0f, 0.0f, 1.0f) : 1.0f);
-        const float           size    = radius / std::max(away, 0.1f);
+        const float           size    = flat ? radius : radius / std::max(away, 0.1f);
         if (opacity <= 0.0f || size * std::abs(proj[1][1]) * static_cast<float>(ext.height) < 1.0f || !view.contains(t.position, radius)) continue;
         decalJobs.push_back({e, &decal, &look, opacity, size});
     }
@@ -1275,7 +1364,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
 
     // ---- Objects. First count what there is of each mesh and level of detail, then write the instances ----
     const float          pixels = 0.5f * static_cast<float>(ext.height) * std::abs(proj[1][1]);  // of something of size 1 at a distance of 1
-    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f), decalJobs.empty() ? nullptr : &scene);
+    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f), flat, decalJobs.empty() ? nullptr : &scene);
     const auto&          drawables = gpuScene_.drawables();
     const auto&          registry  = scene.registry();
     const auto*          meshes    = registry.storage<MeshRenderer>();
@@ -1349,7 +1438,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         uint32_t level;
         Instance instance;
     };
-    gpuPlants_.update(frame.cmd, frame.garbage, scene, world_, eye, quality_.plants, !captures_.empty());
+    if (!picture_) gpuPlants_.update(frame.cmd, frame.garbage, scene, world_, eye, quality_.plants, !captures_.empty());  // those near the camera of the window
     if (gpuPlants_.tufts() && frame.tufts != gpuPlants_.tufts()) bind(frame, frame.tufts = gpuPlants_.tufts(), 22);
     std::vector<std::pair<const GpuPlants::Group*, const GpuPlants::Cell*>> plantCells;
     std::vector<Instance>                                                   grassSettings;
@@ -1578,7 +1667,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         uint64_t checksum = mix(gpuScene_.version(), 1) + patchChecksums[r];
         for (const Chunk& c : chunks) checksum += c.checksums[r];
         for (const int layer : reaches[r].layers) {
-            ShadowState&     state  = layer < 0 ? sunShadows_[static_cast<size_t>(-1 - layer)] : layerShadows_[static_cast<size_t>(layer)];
+            ShadowState&     state  = layer < 0 ? view_->sunShadows[static_cast<size_t>(-1 - layer)] : view_->layerShadows[static_cast<size_t>(layer)];
             const glm::mat4& matrix = layer < 0 ? ubo.sunViewProj[-1 - layer] : ubo.shadowViewProj[layer];
             if (state.valid && state.owner == reaches[r].excluded && state.casters == checksum && state.viewProj == matrix) continue;
             state = {matrix, checksum, reaches[r].excluded, true};
@@ -1659,6 +1748,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         const Frustum f = s ? Frustum(p.shadows[v - 1].viewProj) : view;
         std::copy(f.planes.begin(), f.planes.end(), out.planes);
         out.eye      = glm::vec4(eye, s ? 0.0f : 0.25f / pixels);  // smaller than half a pixel across: not visible
+        out.flat     = flat;
         out.excluded = s ? p.shadows[v - 1].excluded : hidden;
         std::memcpy(frame.views.mapped + v * sizeof(CullView), &out, sizeof(out));
         for (uint32_t c = 0; c < p.commandCount; ++c) {
@@ -1693,7 +1783,8 @@ void Renderer::readStats(Frame& frame) {
         uint64_t t[kTimestamps]{};
         if (frame.timestamps && vkGetQueryPoolResults(ctx_.device, frame.timestamps, 0, kTimestamps, sizeof(t), t, sizeof(t[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             auto ms = [&](int from, int to) { return static_cast<float>(static_cast<double>(t[to] - t[from]) * timestampPeriod_ * 1e-6); };
-            frame.stats.gpuCullMs   = ms(0, 1);
+            frame.stats.gpuPicturesMs = ms(0, 6);
+            frame.stats.gpuCullMs   = ms(6, 1);
             frame.stats.gpuShadowMs = ms(1, 2);
             frame.stats.gpuSceneMs   = ms(3, 4);
             frame.stats.gpuEffectsMs = ms(2, 3) + ms(4, 5);
@@ -1768,12 +1859,12 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
         vkCmdPipelineBarrier2(cmd, &d);
         barriers.clear();
     };
-    for (ShadowMap* m : {&sunMap_, &lightMaps_}) {
+    for (ShadowMap* m : {&view_->sunMap, &view_->lightMaps}) {
         if (m->layers.empty() || std::exchange(m->ready, true)) continue;
         add(m->image.image, 0, static_cast<uint32_t>(m->layers.size()), false, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
     submit();
-    const auto mapOf   = [&](const ShadowView& s) -> const ShadowMap& { return s.layer < 0 ? sunMap_ : lightMaps_; };
+    const auto mapOf   = [&](const ShadowView& s) -> const ShadowMap& { return s.layer < 0 ? view_->sunMap : view_->lightMaps; };
     const auto layerOf = [](const ShadowView& s) { return static_cast<uint32_t>(s.layer < 0 ? -1 - s.layer : s.layer); };
     auto addAll = [&](bool before) {
         const VkImageLayout drawing = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, reading = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1809,7 +1900,7 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
 
 // Copies the user interface of the game to the GPU, without what has no texture yet.
 void Renderer::drawLines(VkCommandBuffer cmd, Frame& frame, VkExtent2D size) {
-    if (lines.empty()) return;
+    if (lines.empty() || picture_) return;
     const size_t bytes = lines.size() * sizeof(DebugLine);
     reserve(frame, frame.lines, 0, bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, Memory::Upload);
     std::memcpy(frame.lines.mapped, lines.data(), bytes);
@@ -1840,9 +1931,8 @@ uint32_t Renderer::prepareOverlay(Frame& frame, const Overlay& overlay) {
     return count;
 }
 
-// Copies what has happened to the emitters to the GPU, and finds out which of them are in the picture.
-void Renderer::prepareParticles(Frame& frame, Particles& particles, const Camera& camera, Prepared& p) {
-    Particles::Frame now = particles.take();
+// Copies what has happened to the emitters to the GPU.
+void Renderer::prepareParticles(Frame& frame, Particles::Frame& now, Prepared& p) {
     frame.stats.particles = now.alive;
     if (now.emitters.empty()) return;
     for (Particles::Emitter& e : now.emitters) e.extra.z = gpuScene_.textureSlot(static_cast<int>(e.extra.z));
@@ -1869,15 +1959,17 @@ void Renderer::prepareParticles(Frame& frame, Particles& particles, const Camera
     }
     if (frame.particles != particleBuffer_.buffer) bind(frame, frame.particles = particleBuffer_.buffer, 16);
     p.particleGroups = now.moves ? static_cast<uint32_t>(now.groups.size()) : 0;
+}
 
-    const VkExtent2D ext = swapchain_.extent;
+// Finds out which emitters are in the picture.
+void Renderer::seeParticles(const Particles::Frame& now, const Camera& camera, Prepared& p) {
+    const VkExtent2D ext = viewExtent();
     const Frustum    view(glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * camera.projection(float(ext.width) / float(ext.height)) * camera.view());
     const glm::vec3  eye = camera.position();
     for (const Particles::Draw& d : now.draws) {
         if (view.contains(d.center, d.radius)) p.particles.push_back({d.emitter, 0, now.emitters[d.emitter].ring.w, glm::distance(d.position, eye)});
     }
     std::stable_sort(p.particles.begin(), p.particles.end(), [](const Direct& a, const Direct& b) { return a.distance > b.distance; });
-    frame.stats.drawCalls += static_cast<uint32_t>(p.particles.size());
 }
 
 // Transparent objects and particles, from back to front.
@@ -1909,7 +2001,7 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
     b.dstAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     b.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
     b.newLayout        = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    b.image            = post_.early.image;
+    b.image            = view_->post.early.image;
     b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.imageMemoryBarrierCount = 1;
@@ -1917,13 +2009,13 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
     vkCmdPipelineBarrier2(cmd, &dep);
 
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView               = post_.early.view;
+    depth.imageView               = view_->post.early.view;
     depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depth.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
     depth.clearValue.depthStencil = {1.0f, 0};
     VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    pass.renderArea       = {{0, 0}, post_.setup().scene};
+    pass.renderArea       = {{0, 0}, view_->post.setup().scene};
     pass.layerCount       = 1;
     pass.pDepthAttachment = &depth;
     vkCmdBeginRendering(cmd, &pass);
@@ -1946,11 +2038,11 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
         const VkImageMemoryBarrier2 toRead = b;
         constexpr VkAccessFlags2 kBoth = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pyramidPipeline_);
-        for (uint32_t l = 0; l < pyramidLevels_; ++l) {
+        for (uint32_t l = 0; l < view_->pyramidLevels; ++l) {
             const PushData push{static_cast<int32_t>(l), 0, 0, 0, 0};
             vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
             memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kBoth);
-            vkCmdDispatch(cmd, (std::max(pyramidSize_.x >> l, 1u) + 7) / 8, (std::max(pyramidSize_.y >> l, 1u) + 7) / 8, 1);
+            vkCmdDispatch(cmd, (std::max(view_->pyramidSize.x >> l, 1u) + 7) / 8, (std::max(view_->pyramidSize.y >> l, 1u) + 7) / 8, 1);
         }
         memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kBoth);
@@ -1971,37 +2063,17 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
         b = toRead;
         vkCmdPipelineBarrier2(cmd, &dep);
     }
-    if (env.occlusion > 0.0f && post_.setup().occlusion) post_.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach);
+    if (env.occlusion > 0.0f && view_->post.setup().occlusion) view_->post.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach, p.flat);
 }
 
-void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
-    VkCommandBuffer    cmd  = frame.cmd;
-    const VkExtent2D   ext  = sceneExtent();
-    const Environment& env  = scene.environment;
-
-    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
-    if (frame.timestamps) vkCmdResetQueryPool(cmd, frame.timestamps, 0, kTimestamps);
+// Everything from what is visible to the finished scene with its light, in the pictures of the view.
+void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
+    VkCommandBuffer  cmd = frame.cmd;
+    const VkExtent2D ext = sceneExtent();
     auto timestamp = [&](uint32_t i) { if (frame.timestamps) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frame.timestamps, i); };
-
-    // A picture for an agent or a file should be complete.
-    world_.update(scene);
-    const float pixels = 0.5f * static_cast<float>(ext.height) * std::abs(camera.projection(float(ext.width) / float(ext.height))[1][1]);
-    textureSizes_.look(scene, world_, {camera.position(), pixels, std::max(camera.nearPlane, 0.01f)}, !captures_.empty() || gpuScene_.newTextures());
-    gpuScene_.update(cmd, frame.garbage, textureSizes_, !captures_.empty());
-    std::tie(frame.stats.textureMemory, frame.stats.textureMemoryWhole) = gpuScene_.textureMemory();
-    gpuTerrains_.update(cmd, frame.garbage, scene);
-    if (sky_.update(cmd, frame.garbage, env.skyId)) ++pictures_;
-    Prepared p         = prepare(frame, scene, camera);
-    frame.commandCount = p.commandCount;
-    const uint32_t quads = prepareOverlay(frame, overlay);
-    prepareParticles(frame, particles, camera, p);
-    preparePictures(frame, env, p);
-    if (post_.setup().depth) reinterpret_cast<FrameUBO*>(frame.uniforms.mapped)->screen.y = 1.0f;
+    if (view_->post.setup().depth) reinterpret_cast<FrameUBO*>(frame.uniforms.mapped)->screen.y = 1.0f;
 
     // ---- The GPU finds out what is visible and which lights matter where ----
-    timestamp(0);
     const VkDescriptorSet sets[] = {frame.descriptorSet, gpuScene_.textureSet()};
     for (const VkPipelineBindPoint point : {VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS}) {
         vkCmdBindDescriptorSets(cmd, point, pipelineLayout_, 0, 2, sets, 0, nullptr);
@@ -2023,13 +2095,6 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightsPipeline_);
     vkCmdDispatch(cmd, 1, 1, kGridZ);
-    if (p.particleGroups) {
-        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,  // of the last frame, too
-                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                      VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, moveParticlesPipeline_);
-        vkCmdDispatch(cmd, p.particleGroups, 1, 1);
-    }
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -2041,8 +2106,8 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     vkCmdBindIndexBuffer(cmd, gpuScene_.indices(), 0, VK_INDEX_TYPE_UINT32);
     recordShadows(cmd, frame, p);
     timestamp(2);
-    if (post_.setup().depth) recordEarlyDepth(cmd, frame, p, env);
-    if (p.commandCount) {
+    if (view_->post.setup().depth) recordEarlyDepth(cmd, frame, p, env);
+    if (p.commandCount && !picture_) {
         const VkDeviceSize one    = VkDeviceSize(p.commandCount) * sizeof(VkDrawIndexedIndirectCommand);
         const VkBufferCopy main[] = {{0, 0, one}, {one * cull.viewCount, one, one}};
         vkCmdCopyBuffer(cmd, frame.commands.buffer, frame.drawn.buffer, 2, main);
@@ -2052,21 +2117,9 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
 
     // Transition attachments into rendering layouts.
     std::vector<VkImageMemoryBarrier2> barriers;
-    auto colorBarrier = [](VkImage image, VkAccessFlags2 srcAccess) {
-        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        b.srcStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        b.srcAccessMask    = srcAccess;
-        b.dstStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        b.dstAccessMask    = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        b.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout        = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        b.image            = image;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        return b;
-    };
-    barriers.push_back(colorBarrier(post_.colorImage(), VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT));
+    barriers.push_back(colorBarrier(view_->post.colorImage(), VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT));
     barriers.back().srcStageMask |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;  // that read the last one
-    if (!post_.color.image) barriers.back().newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    if (!view_->post.color.image) barriers.back().newLayout = VK_IMAGE_LAYOUT_GENERAL;
     {
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         b.srcStageMask     = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
@@ -2075,7 +2128,7 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
         b.dstAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         b.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
         b.newLayout        = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        b.image            = post_.depth.image;
+        b.image            = view_->post.depth.image;
         b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
         barriers.push_back(b);
     }
@@ -2085,15 +2138,15 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     vkCmdPipelineBarrier2(cmd, &dep);
 
     VkRenderingAttachmentInfo colorAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    colorAttachment.imageView   = post_.colorView();
-    colorAttachment.imageLayout = post_.color.image ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+    colorAttachment.imageView   = view_->post.colorView();
+    colorAttachment.imageLayout = view_->post.color.image ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
     colorAttachment.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
     const glm::vec3 backdrop    = lightOf(env.background, env.toneMapping);
     colorAttachment.loadOp      = VK_ATTACHMENT_LOAD_OP_CLEAR;
     colorAttachment.clearValue.color = {{backdrop.r, backdrop.g, backdrop.b, 1.0f}};
 
     VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depthAttachment.imageView               = post_.depth.view;
+    depthAttachment.imageView               = view_->post.depth.view;
     depthAttachment.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depthAttachment.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
     depthAttachment.storeOp                 = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -2132,13 +2185,207 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     drawLines(cmd, frame, ext);
     vkCmdEndRendering(cmd);
     timestamp(4);
-    post_.finishScene(cmd);
+    view_->post.finishScene(cmd);
+}
+
+// ---------------------------------------------------------------------------
+// Cameras of the scene that draw into textures
+// ---------------------------------------------------------------------------
+
+std::unique_ptr<Renderer::CameraPicture> Renderer::makeCameraPicture(VkCommandBuffer cmd, VkExtent2D size) {
+    auto picture  = std::make_unique<CameraPicture>(ctx_);
+    picture->size = size;
+    picture->pool = createPool();
+    for (Frame& f : picture->frames) prepareFrame(f, picture->pool);
+
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.flags       = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    ii.imageType   = VK_IMAGE_TYPE_2D;
+    ii.format      = kPictureFormat;
+    ii.extent      = {size.width, size.height, 1};
+    ii.mipLevels   = 1;
+    ii.arrayLayers = 1;
+    ii.samples     = VK_SAMPLE_COUNT_1_BIT;
+    ii.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    picture->image = ctx_.createImage(ii, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkImageViewUsageCreateInfo usage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    usage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.pNext            = &usage;
+    vi.image            = picture->image.image;
+    vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format           = VK_FORMAT_R8G8B8A8_SRGB;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &picture->shown));
+    GpuImage as = picture->image;
+    as.view     = picture->shown;
+    picture->slot = gpuScene_.addTexture(as, {.wrapU = SamplerDesc::Clamp, .wrapV = SamplerDesc::Clamp});
+
+    // Black until something has been drawn.
+    turnPicture(cmd, picture->image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+    vkCmdClearColorImage(cmd, picture->image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &vi.subresourceRange);
+    turnPicture(cmd, picture->image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return picture;
+}
+
+// Which cameras have a picture that something uses, and which of them have to draw it now: only for what is seen in the window.
+std::vector<Renderer::Shot> Renderer::chooseShots(Frame& frame, const Scene& scene, const Camera& camera, const Overlay& overlay) {
+    std::vector<Shot> shots;
+    const auto&       registry = scene.registry();
+    const auto        now      = std::chrono::steady_clock::now();
+    for (auto& [name, picture] : cameraPictures_) if (picture) ++picture->unused;
+    const VkExtent2D ext = viewExtent();
+    std::optional<Frustum> window;
+    const auto seen = [&](int texture) {
+        for (const UiQuad& q : overlay.quads) if (q.params.y != UiQuad::Box && static_cast<int>(q.params.z) == texture) return true;
+        if (!window) window.emplace(glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * camera.projection(float(ext.width) / float(ext.height)) * camera.view());
+        for (const auto [e, s] : registry.view<const Surface>().each()) {
+            if (std::ranges::none_of(s.maps(), [&](const auto* map) { return map->id == texture; })) continue;
+            const WorldTransform& t    = world_[e];
+            const MeshRenderer*   mesh = scene.find<MeshRenderer>(e);
+            const AnimationPose*  pose = mesh ? scene.find<AnimationPose>(e) : nullptr;
+            if (window->contains(t.position, mesh ? InstanceWriter::radius(t, *mesh, pose && pose->fits(*mesh) ? pose : nullptr) : glm::length(t.scale) * 0.5f)) return true;
+        }
+        return false;
+    };
+    for (const auto [e, c] : registry.view<const GameCamera>().each()) {
+        if (c.picture.empty() || shots.size() == kMaxPictures) continue;
+        const int texture = TextureLibrary::cameraPicture(c.picture);
+        if (texture < 0 || std::ranges::any_of(shots, [&](const Shot& s) { return s.texture == texture; })) continue;  // nobody uses it
+        const VkExtent2D size{static_cast<uint32_t>(std::clamp(c.pictureWidth, 16, 4096)), static_cast<uint32_t>(std::clamp(c.pictureHeight, 16, 4096))};
+        auto&            picture = cameraPictures_[c.picture];
+        if (picture && (picture->size.width != size.width || picture->size.height != size.height)) {
+            vkDeviceWaitIdle(ctx_.device);
+            destroy(*picture, frame.garbage);
+            picture.reset();
+        }
+        if (!picture) picture = makeCameraPicture(frame.cmd, size);
+        picture->unused = 0;
+        Shot s{picture.get(), texture};
+        const bool soon = c.pictureRate > 0.0f && picture->ready && captures_.empty() && std::chrono::duration<float>(now - picture->drawn).count() < 1.0f / c.pictureRate - 0.002f;
+        s.due           = !soon && seen(texture);
+        if (s.due) picture->drawn = now, picture->ready = true;
+        CameraDirector::preview(scene, e).applyTo(s.camera);
+        s.hidden = CameraDirector::hidden(scene, scene.id(e));
+        shots.push_back(std::move(s));
+    }
+    if (std::ranges::any_of(cameraPictures_, [](const auto& x) { return !x.second || x.second->unused > kPicturePatience; })) {
+        vkDeviceWaitIdle(ctx_.device);
+        std::erase_if(cameraPictures_, [&](auto& x) {
+            if (x.second && x.second->unused <= kPicturePatience) return false;
+            if (x.second) destroy(*x.second, frame.garbage), gpuScene_.hide(x.second->slot);
+            return true;
+        });
+    }
+    return shots;
+}
+
+// The scene as the camera sees it, into its picture. A little simpler than in the window.
+void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Particles::Frame& particles) {
+    CameraPicture& picture = *shot.picture;
+    Frame&         own     = picture.frames[frameIndex_];
+    own.cmd                = frame.cmd;
+    view_                  = &picture.view;
+    picture_               = &picture;
+    const Settings usual   = std::exchange(settings, {.showGrid = false, .showSelectionOutline = false, .gameView = true, .hidden = shot.hidden});
+    const Quality  full    = quality_;
+    quality_.occlusion     = 0;
+    quality_.sunRanges     = std::min(quality_.sunRanges, 2);
+    quality_.sunShadows    = std::max(quality_.sunShadows / 2, 512);
+    quality_.lightShadows  = std::max(quality_.lightShadows / 2, 256);
+
+    const Environment& env = scene.environment;
+    Prepared           p   = prepare(own, scene, shot.camera);
+    if (!particles.emitters.empty()) {
+        bind(own, frame.emitters.buffer, 13);
+        bind(own, particleBuffer_.buffer, 16);
+        seeParticles(particles, shot.camera, p);
+    }
+    preparePictures(own, env, p);
+    drawView(own, p, env);
+
+    turnPicture(own.cmd, picture.image.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfo into{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    into.imageView   = picture.image.view;
+    into.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    into.loadOp      = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    into.storeOp     = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    pass.renderArea           = {{0, 0}, picture.size};
+    pass.layerCount           = 1;
+    pass.colorAttachmentCount = 1;
+    pass.pColorAttachments    = &into;
+    vkCmdBeginRendering(own.cmd, &pass);
+    const VkViewport viewport{0.0f, 0.0f, float(picture.size.width), float(picture.size.height), 0.0f, 1.0f};
+    vkCmdSetViewport(own.cmd, 0, 1, &viewport);
+    vkCmdSetScissor(own.cmd, 0, 1, &pass.renderArea);
+    view_->post.draw(own.cmd, {static_cast<int>(env.toneMapping), env.contrast, env.saturation, env.bloom, PostProcess::Screen::Normal}, false);
+    vkCmdEndRendering(own.cmd);
+    turnPicture(own.cmd, picture.image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    own.stats = {};
+    settings  = usual;
+    quality_  = full;
+    picture_  = nullptr;
+    view_     = &main_;
+}
+
+void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
+    VkCommandBuffer    cmd  = frame.cmd;
+    const VkExtent2D   ext  = sceneExtent();
+    const Environment& env  = scene.environment;
+
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
+    if (frame.timestamps) vkCmdResetQueryPool(cmd, frame.timestamps, 0, kTimestamps);
+    auto timestamp = [&](uint32_t i) { if (frame.timestamps) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, frame.timestamps, i); };
+
+    // A picture for an agent or a file should be complete.
+    world_.update(scene);
+    const auto looks = [&](const Camera& c, VkExtent2D size) {
+        const float pixels = 0.5f * static_cast<float>(size.height) * std::abs(c.projection(float(size.width) / float(size.height))[1][1]);
+        return TextureSizes::View{c.position(), pixels, std::max(c.nearPlane, 0.01f), c.orthographic > 0.0f};
+    };
+    std::vector<Shot>              shots = chooseShots(frame, scene, camera, overlay);
+    std::vector<TextureSizes::View> eyes{looks(camera, ext)};
+    for (const Shot& s : shots) eyes.push_back(looks(s.camera, s.picture->size));
+    textureSizes_.look(scene, world_, eyes, !captures_.empty() || gpuScene_.newTextures());
+    gpuScene_.update(cmd, frame.garbage, textureSizes_, !captures_.empty());
+    for (const Shot& s : shots) gpuScene_.show(s.texture, s.picture->slot);
+    std::tie(frame.stats.textureMemory, frame.stats.textureMemoryWhole) = gpuScene_.textureMemory();
+    gpuTerrains_.update(cmd, frame.garbage, scene);
+    if (sky_.update(cmd, frame.garbage, env.skyId)) ++pictures_;
+    Prepared p         = prepare(frame, scene, camera);
+    frame.commandCount = p.commandCount;
+    const uint32_t   quads = prepareOverlay(frame, overlay);
+    Particles::Frame now   = particles.take();
+    prepareParticles(frame, now, p);
+    seeParticles(now, camera, p);
+    frame.stats.drawCalls += static_cast<uint32_t>(p.particles.size());
+    preparePictures(frame, env, p);
+
+    timestamp(0);
+    const VkDescriptorSet sets[] = {frame.descriptorSet, gpuScene_.textureSet()};
+    if (p.particleGroups) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 2, sets, 0, nullptr);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,  // of the last frame, too
+                      VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, moveParticlesPipeline_);
+        vkCmdDispatch(cmd, p.particleGroups, 1, 1);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    }
+    for (const Shot& s : shots) if (s.due) draw(frame, s, scene, now), ++frame.stats.pictures;
+    timestamp(6);
+    drawView(frame, p, env);
 
     // ---- From light to what the screen shows, and the user interface of the game ----
     const VkExtent2D window   = swapchain_.extent;
     const bool       hasQuads = quads && overlay.area.extent.width && overlay.area.extent.height;
-    viewport.width = static_cast<float>(window.width), viewport.height = static_cast<float>(window.height);
-    scissor.extent = window;
+    const VkViewport viewport{0.0f, 0.0f, static_cast<float>(window.width), static_cast<float>(window.height), 0.0f, 1.0f};
+    const VkRect2D   scissor{{0, 0}, window};
     const auto drawInto = [&](VkImageView view, VkImageLayout layout, VkAttachmentLoadOp load) {
         VkRenderingAttachmentInfo into{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         into.imageView   = view;
@@ -2163,10 +2410,12 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
         vkCmdDraw(cmd, 6, quads, 0, 0);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
     };
-    const bool apart = post_.overlay.image && hasQuads;  // HDR: mixing it into the picture takes more than blending
+    std::vector<VkImageMemoryBarrier2> barriers;
+    VkDependencyInfo                   dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    const bool apart = view_->post.overlay.image && hasQuads;  // HDR: mixing it into the picture takes more than blending
     barriers.assign(1, colorBarrier(target.image, VK_ACCESS_2_NONE));
     if (apart) {
-        barriers.push_back(colorBarrier(post_.overlay.image, VK_ACCESS_2_NONE));
+        barriers.push_back(colorBarrier(view_->post.overlay.image, VK_ACCESS_2_NONE));
         barriers.back().srcStageMask |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         barriers.back().newLayout = VK_IMAGE_LAYOUT_GENERAL;
     }
@@ -2174,7 +2423,7 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     dep.pImageMemoryBarriers    = barriers.data();
     vkCmdPipelineBarrier2(cmd, &dep);
     if (apart) {
-        drawInto(post_.overlay.view, VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_CLEAR);
+        drawInto(view_->post.overlay.view, VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_CLEAR);
         drawOverlay();
         vkCmdEndRendering(cmd);
         memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -2182,7 +2431,7 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     drawInto(target.view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     PostProcess::Look look{static_cast<int>(env.toneMapping), env.contrast, env.saturation, env.bloom, screen()};
     if (hdr_) look.white = hdr_->white, look.peak = hdr_->peak;
-    post_.draw(cmd, look, apart);
+    view_->post.draw(cmd, look, apart);
     if (hasQuads && !apart) drawOverlay();
     if (ui) ImGui_ImplVulkan_RenderDrawData(ui, cmd);  // of the editor, on top
     vkCmdEndRendering(cmd);

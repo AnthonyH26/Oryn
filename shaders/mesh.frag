@@ -119,7 +119,7 @@ float openSky(float depth) {
 }
 
 vec3 finish(vec3 color) {
-    float seen = exp(-frame.fog.w * length(frame.cameraPos.xyz - vWorldPos));
+    float seen = exp(-frame.fog.w * length(toEye(vWorldPos)));
     return min(mix(frame.fog.rgb, color, seen) * frame.params.w, vec3(60000.0));
 }
 
@@ -219,7 +219,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
     float alpha     = roughness * roughness;
 
     if (!GRASS && !gl_FrontFacing) N = -N;  // two-sided (planes seen from below)
-    vec3  V     = normalize(frame.cameraPos.xyz - vWorldPos);
+    vec3  V     = normalize(toEye(vWorldPos));
     float depth = dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz);
     if (!transparent) occlusion *= openSky(depth);  // what is transparent isn't in that picture
 
@@ -268,7 +268,7 @@ void main() {
     }
     if (GRASS) {
         // Some of the light from behind comes through the blades.
-        vec3  V = normalize(frame.cameraPos.xyz - vWorldPos);
+        vec3  V = normalize(toEye(vWorldPos));
         float through = pow(max(dot(-V, frame.toSun.xyz), 0.0), 3.0) * vUv.y * 0.5;
         // Those that are turned away would otherwise be black.
         vec3  N = normalize(vNormal);

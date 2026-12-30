@@ -90,10 +90,10 @@ void main() {
     vec3  right = frame.cameraRight.xyz, up = frame.cameraUp.xyz;
     float along = size;
     if (e.look.z > 0.0) {
-        vec3 toEye = normalize(frame.cameraPos.xyz - at), side = cross(toEye, velocity);
+        vec3 back = normalize(toEye(at)), side = cross(back, velocity);
         if (dot(side, side) > 1e-8) {
             right = normalize(side);
-            up    = cross(right, toEye);
+            up    = cross(right, back);
             along += 0.5 * e.look.z * abs(dot(velocity, up));
         }
     } else {
@@ -110,7 +110,7 @@ void main() {
     vec4 centre = frame.viewProj * vec4(at, 1.0);
     vec3 color  = mix(e.color.rgb, e.endColor.rgb, t);
     if (e.misc.w > 0.5) color *= lightAt(at, centre);
-    float clear = exp(-frame.fog.w * length(frame.cameraPos.xyz - at));
+    float clear = exp(-frame.fog.w * length(toEye(at)));
     color       = e.misc.y > 0.5 ? color * clear : mix(frame.fog.rgb, color, clear);
     vColor      = vec4(color * frame.params.w, alpha);
     vLook       = vec4(t, e.misc.y, e.misc.z, chance);

@@ -742,6 +742,15 @@ void Editor::drawTextureSlot(Surface& surface, TextureSlot slot, const char* lab
     }
     if (ImGui::BeginPopup("textures")) {
         if (ImGui::Selectable("Browse...")) chosen = FileDialog::open(window_.handle(), FileDialog::Type::Texture);
+        if (isColor(slot)) {
+            for (const auto [e, c] : scene_.registry().view<const GameCamera>().each()) {
+                if (c.picture.empty()) continue;
+                ImGui::PushID(static_cast<int>(scene_.id(e)));
+                const std::string path = files::kCamera + c.picture;
+                if (ImGui::Selectable(("What the camera \"" + c.picture + "\" sees").c_str(), path == ref.path)) chosen = path;
+                ImGui::PopID();
+            }
+        }
         ImGui::Separator();
         if (ImGui::BeginChild("##list", ImVec2(ui::px(280), ui::px(240)))) {
             for (const AssetInfo& a : assets_->assets()) {

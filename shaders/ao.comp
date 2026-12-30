@@ -8,12 +8,13 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(constant_id = 0) const int DIRECTIONS = 3;
 layout(set = 0, binding = 4, rg16f) uniform writeonly image2D result;  // open part of the sky, distance
 
-// a = projection: x and y scale, x and y offset; b = z of the projection, radius in metres; c = size of a pixel of the result and of the depth
+// a = projection: x and y scale, x and y offset; b = z of the projection, radius in metres, 1 without perspective; c = size of a pixel of the result and of the depth
 float depthAt(vec2 uv) {
-    return pc.b.y / (textureLod(source, uv, 0.0).r + pc.b.x);
+    float d = textureLod(source, uv, 0.0).r;
+    return pc.b.w > 0.5 ? (pc.b.y - d) / pc.b.x : pc.b.y / (d + pc.b.x);
 }
 vec3 placeOf(vec2 uv, float z) {
-    return vec3((uv * 2.0 - 1.0 + pc.a.zw) / pc.a.xy * z, z);
+    return vec3((uv * 2.0 - 1.0 + pc.a.zw) / pc.a.xy * (pc.b.w > 0.5 ? 1.0 : z), z);
 }
 vec3 place(vec2 uv) { return placeOf(uv, depthAt(uv)); }
 
@@ -30,9 +31,9 @@ void main() {
     // The surface: towards the neighbours that are nearer in depth.
     vec3 r = place(uv + vec2(pc.c.z, 0)) - P, l = P - place(uv - vec2(pc.c.z, 0)), u = place(uv + vec2(0, pc.c.w)) - P, o = P - place(uv - vec2(0, pc.c.w));
     vec3 N = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(o.z) ? u : o));
-    if (dot(N, P) > 0.0) N = -N;
+    if (pc.b.w > 0.5 ? N.z > 0.0 : dot(N, P) > 0.0) N = -N;
 
-    float radius = pc.b.z, reach = radius * abs(pc.a.y) * 0.5 / P.z;  // in heights of the picture
+    float radius = pc.b.z, reach = radius * abs(pc.a.y) * 0.5 / (pc.b.w > 0.5 ? 1.0 : P.z);  // in heights of the picture
     reach        = min(reach, 0.25);
     // 4 x 4 pixels look into different directions, which the next pass smooths.
     int   tile  = (id.x & 3) + 4 * (id.y & 3);

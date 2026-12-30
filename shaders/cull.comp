@@ -15,7 +15,8 @@ struct View {
     vec4 planes[6];
     vec4 eye;       // w = smallest radius worth drawing at a distance of 1
     uint excluded;  // entity that this view leaves out
-    uint pad0, pad1, pad2;
+    uint flatView;  // without perspective: as if everything were at a distance of 1
+    uint pad0, pad1;
 };
 struct Command {
     uint indexCount, instanceCount, firstIndex;
@@ -71,7 +72,7 @@ void main() {
     bool waits = false;
     for (uint v = 0; v < pc.viewCount; ++v) {
         if (views[v].excluded == instances[i].entity) continue;
-        if (radius < views[v].eye.w * distance(views[v].eye.xyz, center)) continue;
+        if (radius < views[v].eye.w * (views[v].flatView != 0 ? 1.0 : distance(views[v].eye.xyz, center))) continue;
         bool inside = true;
         for (int p = 0; p < 6; ++p) inside = inside && dot(views[v].planes[p].xyz, center) + views[v].planes[p].w >= -radius;
         if (!inside) continue;

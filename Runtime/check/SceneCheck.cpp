@@ -64,6 +64,18 @@ public:
             if (const auto* u = scene_.find<UiElement>(e); u && !u->image.empty() && u->imageId < 0) missing(e, u->image, "picture");
             if (const auto* p = scene_.find<ParticleEmitter>(e); p && !p->texture.empty() && p->textureId < 0) missing(e, p->texture, "texture");
         }
+        const auto drawn = [&](entt::entity e, const std::string& path) {
+            if (!::files::ofCamera(path)) return;
+            for (const auto [x, c] : scene_.registry().view<const GameCamera>().each()) if (::files::kCamera + c.picture == path) return;
+            add(Level::Error, "camera", e, name(e) + " shows the picture \"" + path + "\", but no camera has one with this name");
+        };
+        for (const entt::entity e : scene_.entities()) {
+            std::set<std::string> used;
+            if (const auto* s = scene_.find<Surface>(e)) for (const auto* t : s->maps()) used.insert(t->path);
+            if (const auto* u = scene_.find<UiElement>(e)) used.insert(u->image);
+            if (const auto* p = scene_.find<ParticleEmitter>(e)) used.insert(p->texture);
+            for (const std::string& path : used) drawn(e, path);
+        }
         if (!scene_.environment.sky.empty() && scene_.environment.skyId < 0) missing(entt::null, scene_.environment.sky, "sky picture");
     }
 
@@ -176,7 +188,11 @@ public:
     void cameras(const PhysicsWorld& world) {
         bool any = false;
         for (const auto [e, c] : scene_.registry().view<const GameCamera>().each()) {
-            any = true;
+            if (!c.picture.empty()) {
+                for (const auto [other, o] : scene_.registry().view<const GameCamera>().each()) {
+                    if (other < e && o.picture == c.picture) add(Level::Warning, "camera", e, name(e) + " and " + name(other) + " both draw the picture \"" + c.picture + "\"; only one of them is seen", other);
+                }
+            } else any = true;
             if (c.mode != GameCamera::Mode::Fixed) {
                 if (!c.target && scene_.registry().view<const PlayerController>().empty()) add(Level::Warning, "camera", e, "The camera " + name(e) + " should follow the player, but there is none");
                 continue;

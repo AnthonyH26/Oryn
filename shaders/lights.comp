@@ -17,7 +17,8 @@ void main() {
     // Box around the cell, seen from the camera with z = distance along the view direction.
     vec2 a = vec2(id.xy) / vec2(GRID.xy) * 2.0 - 1.0, b = vec2(id.xy + 1u) / vec2(GRID.xy) * 2.0 - 1.0;
     vec2 ra = (a + frame.lens.zw) / frame.lens.xy, rb = (b + frame.lens.zw) / frame.lens.xy;
-    vec2 lo = min(min(ra, rb) * near, min(ra, rb) * far), hi = max(max(ra, rb) * near, max(ra, rb) * far);
+    vec2 wide = frame.cameraPos.w > 0.5 ? vec2(near, far) : vec2(1.0);
+    vec2 lo = min(min(ra, rb) * wide.x, min(ra, rb) * wide.y), hi = max(max(ra, rb) * wide.x, max(ra, rb) * wide.y);
 
     uint cell = id.x + GRID.x * (id.y + GRID.y * id.z), count = 0u;
     uint total = uint(frame.params.y + 0.5);

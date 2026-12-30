@@ -344,6 +344,11 @@ class Camera(Component):
     fov: float
     near: float
     far: float
+    orthographic: float  # without perspective: so many metres from top to bottom; 0 = with
+    picture: str  # draws into this instead of showing the game; "camera:<name>" is then used like an image file
+    picture_width: int | None
+    picture_height: int | None
+    picture_rate: float | None  # times per second; 0 = in each frame
     automatic: bool
     start_time: float
     duration: float

@@ -51,6 +51,7 @@ void readEnum(const json& j, const char* key, Enum& out, NameOf nameOf) {
 
 // Relative to the scene file where possible, so that a project folder can be moved.
 std::string relativePath(const std::string& path, const std::filesystem::path& dir) {
+    if (files::ofCamera(path)) return path;
     const std::filesystem::path full = files::toPath(path);
     const std::filesystem::path rel  = full.lexically_relative(dir);  // empty on another drive
     const std::u8string         s    = (rel.empty() ? full : rel).generic_u8string();
@@ -59,6 +60,7 @@ std::string relativePath(const std::string& path, const std::filesystem::path& d
 
 // operator/ keeps absolute paths as they are.
 std::string absolutePath(const std::string& path, const std::filesystem::path& dir) {
+    if (files::ofCamera(path)) return path;
     return files::normalized(files::toUtf8(dir / files::toPath(path)));
 }
 
@@ -706,6 +708,9 @@ json toJson(const GameCamera& c, const std::filesystem::path&) {
     j["fov"]  = c.fov;
     j["near"] = c.nearPlane;
     j["far"]  = c.farPlane;
+    j["orthographic"] = c.orthographic;
+    j["picture"]      = c.picture;
+    if (!c.picture.empty()) j["pictureWidth"] = c.pictureWidth, j["pictureHeight"] = c.pictureHeight, j["pictureRate"] = c.pictureRate;
     j["automatic"] = c.automatic;
     j["startTime"] = c.startTime;
     j["duration"]  = c.duration;
@@ -723,6 +728,12 @@ void read(const json& j, GameCamera& c, Context&) {
     SceneJson::read(j, "fov", c.fov, 1.0f, 170.0f);
     SceneJson::read(j, "near", c.nearPlane, 0.001f, 100.0f);
     SceneJson::read(j, "far", c.farPlane, 0.1f, 100000.0f);
+    SceneJson::read(j, "orthographic", c.orthographic, 0.0f, 100000.0f);
+    read(j, "picture", c.picture);
+    if (c.picture.starts_with(files::kCamera)) c.picture.erase(0, std::strlen(files::kCamera));
+    if (const auto it = j.find("pictureWidth"); it != j.end()) c.pictureWidth = std::clamp(it->get<int>(), 16, 4096);
+    if (const auto it = j.find("pictureHeight"); it != j.end()) c.pictureHeight = std::clamp(it->get<int>(), 16, 4096);
+    SceneJson::read(j, "pictureRate", c.pictureRate, 0.0f, 1000.0f);
     SceneJson::read(j, "sensitivity", c.sensitivity, 0.01f, 100.0f);
     read(j, "invertX", c.invertX);
     read(j, "invertY", c.invertY);
@@ -1400,7 +1411,8 @@ void SceneJson::read(const json& j, InputMap& input) {
     input = std::move(map);
 }
 
-void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&, json&)>& f) {
+void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&, json&)>& each) {
+    const auto f = [&](FileUse use, json& path, json& owner) { if (!path.is_string() || !files::ofCamera(path.get<std::string>())) each(use, path, owner); };
     if (const auto env = scene.find("environment"); env != scene.end() && env->is_object()) {
         if (const auto sky = env->find("sky"); sky != env->end() && sky->is_string() && !sky->get_ref<const std::string&>().empty()) f(FileUse::Sky, *sky, *env);
     }

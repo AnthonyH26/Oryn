@@ -19,11 +19,10 @@ them it uses, and a game without them neither shows nor pays for them.
 What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 
 - [ ] **Temporal anti-aliasing or upscaling**, for shimmering surfaces and weaker graphics cards.
-- [ ] **Cameras that draw into a texture**, for mirrors, screens and small maps, and a view without perspective for strategy games.
 - [ ] **Water and glass**: transparent surfaces do not bend what is behind them.
 - [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
 - [ ] **Reflections of what is near**: metals reflect the sky picture, but not the objects around them. Planar reflections for flat floors, mirrors and calm water; probes or the picture on the screen
-      for everything else. Planar ones draw the scene a second time, so they are chosen for each surface, and need the cameras that draw into a texture.
+      for everything else. Planar ones draw the scene a second time, so they are chosen for each surface, and can use what draws the pictures of cameras.
 - [ ] **Volumetric light**: beams of the sun and of lamps in fog and dust, and fog that lies low or only in some places. Fog only depends on the distance today.
 - [ ] **Shadows that get softer with distance** from what casts them, by the size of the light. Their edges are equally soft everywhere today.
 - [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
@@ -210,7 +209,7 @@ Done: menus and displays, particles on the GPU, walkable ground with characters 
 ### Picture quality and HDR
 
 Done: light in full range with one last pass for tone mapping, contrast and colours; four levels of quality, and a resolution scale; shadow maps only as large and as many as
-needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; and decals.
+needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; decals; cameras that draw into a picture, for screens and maps; and views without perspective.
 
 - [ ] **Decals on glass and grass**, and on characters without sliding when they move.
 - [ ] **Try HDR on other screens**, and turning it on and off in Windows while a game runs.

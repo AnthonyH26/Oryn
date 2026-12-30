@@ -246,9 +246,10 @@ void testTextureSizes() {
     s.registry().get_or_emplace<Surface>(e).colorMap.id = map;
     WorldTransforms world;
     TextureSizes    sizes;
+    std::vector<TextureSizes::View> views{{{0, 0, 0}, 1000.0f, 0.1f}};
     const auto      look = [&](bool all) {
         world.update(s);
-        sizes.look(s, world, {{0, 0, 0}, 1000.0f, 0.1f}, all);
+        sizes.look(s, world, views, all);
         return sizes.wanted(map);
     };
     CHECK(sizes.wanted(map) == TextureSizes::kWhole);
@@ -260,6 +261,15 @@ void testTextureSizes() {
     s.transform(e).position = {0, 0, -5};
     const float beside = look(false);
     CHECK(beside > 700.0f && beside < 900.0f);
+    // Of several views, the one that shows it the largest counts. Without perspective, the distance doesn't.
+    s.transform(e).position = {0, 0, -100};
+    CHECK(std::abs(look(true) - away) < 0.1f);
+    views.push_back({{0, 0, -95}, 1000.0f, 0.1f});
+    CHECK(std::abs(look(true) - beside) < 0.1f);
+    views[1] = {{0, 500, 0}, 100.0f, 0.1f, true};
+    const float flat = look(true);
+    s.transform(e).position = {0, 0, -200};
+    CHECK(flat > away && std::abs(look(true) - flat) < 0.1f);
     // What a user interface shows is always whole.
     s.registry().emplace<UiElement>(s.addEmpty({0, 0, 0})).imageId = map;
     CHECK(look(true) == TextureSizes::kWhole);

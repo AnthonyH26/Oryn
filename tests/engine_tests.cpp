@@ -1,16 +1,21 @@
 // Headless tests for the non-rendering parts of the engine: run with ctest or directly.
 // Usage: engine_tests [jobs|memory|history|ecs|cameras|obj|io|physics|tools|mcp|gltf|assets|compression]
+#include "assets/Files.h"
 #include "assets/Lods.h"
+#include "check/SceneCheck.h"
 #include "core/Jobs.h"
 #include "physics/PhysicsWorld.h"
 #include "render/MeshLibrary.h"
+#include "render/TextureLibrary.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
 #include "scene/History.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
+#include "scene/SceneJson.h"
 #include "scene/WorldTransforms.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
@@ -414,6 +419,66 @@ void testEditorCamera() {
     CHECK(near(c.position(), {0, 0, 900}) && c.distance == 200.0f && std::abs(c.yaw) < 1e-4f);
 }
 
+// Without perspective, and cameras that draw into a picture.
+void testCameraPictures() {
+    Camera c;
+    c.orthographic = 8.0f;
+    const glm::vec2 size(400, 200);
+    const Ray       middle = c.screenRay(size * 0.5f, size), corner = c.screenRay({0, 0}, size);
+    CHECK(glm::distance(middle.direction, corner.direction) < 1e-4f);
+    const glm::vec3 across = corner.origin - middle.origin;
+    CHECK(std::abs(glm::length(across) - std::sqrt(64.0f + 16.0f)) < 1e-2f);  // 16 m wide, 8 m high
+    c.frame = {0.25f, 0.0f, 0.5f, 1.0f};  // a part of the window: as high as before
+    CHECK(std::abs(glm::distance(c.screenRay({200, 0}, size).origin, c.screenRay({200, 200}, size).origin) - 8.0f) < 1e-2f);
+
+    Scene              scene;
+    const entt::entity shown = scene.addCamera(GameCamera::Mode::Fixed, {});
+    Transform          above;
+    above.position = {0, 20, 0};
+    above.rotation = {-90, 0, 0};
+    const entt::entity map = scene.addCamera(GameCamera::Mode::Fixed, above);
+    GameCamera&        g   = *scene.find<GameCamera>(map);
+    g.startTime = 0.5f, g.orthographic = 30.0f, g.picture = "map", g.pictureWidth = 256, g.pictureRate = 15.0f;
+    CameraDirector d;
+    Camera         view;
+    d.start(scene, view);
+    for (int i = 0; i < 60; ++i) d.update(scene, 1.0f / 60.0f, view);
+    CHECK(d.active() == scene.id(shown) && view.orthographic == 0.0f);  // it does not take over
+    d.use(scene.id(map), 0.0f);
+    d.update(scene, 1.0f / 60.0f, view);
+    CHECK(d.active() == scene.id(map) && view.orthographic == 30.0f);  // unless it is chosen
+    d.use(scene.id(shown), 0.0f);
+    d.update(scene, 1.0f / 60.0f, view);
+    CHECK(view.orthographic == 0.0f);
+
+    // Its picture is used like a file, but isn't one.
+    const auto        dir = tempDir("cameras");
+    std::string       error, warning;
+    const entt::entity screen = scene.add(PrimitiveType::Plane, {});
+    CHECK(assignTexture(*scene.find<Surface>(screen), TextureSlot::Color, "camera:map", error) && assignTexture(*scene.find<Surface>(screen), TextureSlot::Emissive, "camera:map", error));
+    CHECK(scene.find<Surface>(screen)->colorMap.path == "camera:map" && scene.find<Surface>(screen)->colorMap.id == TextureLibrary::cameraPicture("map") && TextureLibrary::cameraPicture("map") >= 0);
+    CHECK(TextureLibrary::cameraPicture("other") == -1 && files::normalized("camera:map") == "camera:map");
+    SceneJson::json j = SceneJson::toJson(scene.data(screen), dir);
+    CHECK(j["material"]["colorMap"] == "camera:map");
+    EntityData read;
+    SceneJson::read(j, read, dir, warning);
+    CHECK(warning.empty() && read.get<Surface>() == *scene.find<Surface>(screen));
+    j       = {{"entities", {j}}};
+    int any = 0;
+    SceneJson::forEachFile(j, [&](SceneJson::FileUse, SceneJson::json&, SceneJson::json&) { ++any; });
+    CHECK(any == 0);
+    j = SceneJson::toJson(scene.data(map), dir);
+    EntityData camera;
+    SceneJson::read(j, camera, dir, warning);
+    CHECK(warning.empty() && camera.get<GameCamera>() == *scene.find<GameCamera>(map));
+
+    // One without a camera is found.
+    const auto findings = [&] { return std::ranges::count_if(check::scene(scene), [](const auto& f) { return f.kind == "camera" && f.text.find("camera:") != std::string::npos; }); };
+    CHECK(findings() == 0);
+    scene.find<GameCamera>(map)->picture = "plan";
+    CHECK(findings() == 1);
+}
+
 void testCameras() {
     testEditorCamera();
     auto near3 = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
@@ -500,6 +565,7 @@ void testCameras() {
         CameraDirector::preview(scene, scene.entities()[0]);
         CHECK(CameraDirector::hidden(scene, scene.id(scene.entities()[0])) == entt::null);
     }
+    testCameraPictures();
 }
 
 const char* const kQuad = "v 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nf 1 2 3 4\n";

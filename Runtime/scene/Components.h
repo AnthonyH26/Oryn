@@ -236,6 +236,13 @@ struct GameCamera {
     float     fov       = 60.0f;     // vertical, in degrees
     float     nearPlane = 0.05f;
     float     farPlane  = 500.0f;
+    float     orthographic = 0.0f;   // without perspective: so many metres from the top to the bottom of the picture, instead of fov; 0 = with
+
+    // Draws what it sees into a picture with this name instead of showing the game. "camera:" and the name is used in the place of an image
+    // file, in materials and user interfaces. "" = it doesn't.
+    std::string picture;
+    int         pictureWidth = 512, pictureHeight = 512;
+    float       pictureRate  = 0.0f;  // times per second; 0 = in each frame
 
     // First and third person.
     float sensitivity = 1.0f;

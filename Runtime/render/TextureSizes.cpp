@@ -97,7 +97,12 @@ void TextureSizes::end() {
     for (size_t i = 0; i < now_.size(); ++i) wanted_[i] = now_[i] > 0.0f ? now_[i] : kWhole;
 }
 
-void TextureSizes::look(const Scene& scene, const WorldTransforms& world, const View& view, bool everything) {
+void TextureSizes::look(const Scene& scene, const WorldTransforms& world, std::span<const View> views, bool everything) {
+    const auto most = [&](const glm::vec3& place, float radius) {  // pixels of something of size 1 there, in the view that shows it the largest
+        float pixels = 0.0f;
+        for (const View& v : views) pixels = std::max(pixels, v.at(place, radius));
+        return pixels;
+    };
     if (shapes_.empty()) {
         for (int i = 0; i < kPrimitiveCount; ++i) {
             const MeshData& m = primitiveMesh(static_cast<PrimitiveType>(i));
@@ -107,14 +112,14 @@ void TextureSizes::look(const Scene& scene, const WorldTransforms& world, const 
     const auto&  registry = scene.registry();
     const auto*  meshes   = registry.storage<MeshRenderer>();
     const size_t count    = meshes ? meshes->size() : 0;
-    everything |= glm::distance(view.eye, eye_) > 5.0f;  // it jumped
-    eye_ = view.eye;
+    everything |= glm::distance(views[0].eye, eye_) > 5.0f;  // it jumped
+    eye_ = views[0].eye;
     if (everything || at_ == 0 || now_.size() != static_cast<size_t>(TextureLibrary::count())) begin(scene);
     if (at_ == 0) {
         for (const auto [e, decal, surface] : registry.view<const Decal, const Surface>().each()) {
             const WorldTransform& t     = world[e];
             const glm::vec3       scale = glm::abs(t.scale);
-            const float           pixels = kAhead * view.pixels / std::max(glm::distance(t.position, view.eye) - glm::length(scale) * 0.5f, view.nearPlane);
+            const float           pixels = kAhead * most(t.position, glm::length(scale) * 0.5f);
             for (const auto* map : surface.maps()) need(map->id, glm::vec2(scale) * pixels / std::max(std::abs(surface.tiling), 1e-3f));
         }
     }
@@ -128,10 +133,10 @@ void TextureSizes::look(const Scene& scene, const WorldTransforms& world, const 
         if (own && (!surface || std::ranges::all_of(surface->maps(), [](const auto* m) { return m->id < 0; }))) continue;
         const WorldTransform& t      = world[e];
         const glm::vec3       scale  = glm::abs(t.scale);
-        const float           most   = std::max({scale.x, scale.y, scale.z});
+        const float           largest = std::max({scale.x, scale.y, scale.z});
         const AnimationPose*  pose   = scene.find<AnimationPose>(e);
-        const float           radius = pose && pose->fits(mesh) ? pose->radius * most : glm::length((mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : glm::vec3(0.5f)) * scale);
-        const float           pixels = kAhead * view.pixels * most / std::max(glm::distance(t.position, view.eye) - radius, view.nearPlane);
+        const float           radius = pose && pose->fits(mesh) ? pose->radius * largest : glm::length((mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : glm::vec3(0.5f)) * scale);
+        const float           pixels = kAhead * largest * most(t.position, radius);
         if (own) {
             const glm::vec2 p = (mesh.modelId < 0 ? shapes_[static_cast<size_t>(mesh.shape)] : model(mesh.modelId).stretch[0]) * pixels / std::max(std::abs(surface->tiling), 1e-3f);
             for (const auto* map : surface->maps()) need(map->id, p);

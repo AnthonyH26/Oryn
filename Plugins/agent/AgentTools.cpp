@@ -418,6 +418,11 @@ json makeEntityProperties() {
                  {"fov", number("Vertical field of view in degrees, default 60", 1, 170)},
                  {"near", number("Default 0.05", 0.001, 100)},
                  {"far", number("Default 500", 0.1, 100000)},
+                 {"orthographic", number("Without perspective, as in a map or a 2D game: so many metres from the top to the bottom of the picture, instead of fov. 0 (default) = with perspective", 0, 100000)},
+                 {"picture", text("Name. The camera then never shows the game by itself, but draws what it sees into a picture, for screens, mirrors at a corner and minimaps: use \"camera:NAME\" in the place of an image file, as colorMap or emissiveMap of a material or image of a ui. Drawn only while something in view uses it. \"\" = none")},
+                 {"pictureWidth", {{"type", "integer"}, {"description", "Pixels, default 512. Small ones are faster"}, {"minimum", 16}, {"maximum", 4096}}},
+                 {"pictureHeight", {{"type", "integer"}, {"description", "Pixels, default 512"}, {"minimum", 16}, {"maximum", 4096}}},
+                 {"pictureRate", number("Times per second; 0 (default) = in each frame. 10 to 20 are often enough, and faster", 0, 1000)},
                  {"automatic", flag("Default true: takes over by itself at startTime. false: only through view_camera")},
                  {"startTime", number("Seconds after the start of the game, default 0", 0, 100000)},
                  {"duration", number("Seconds until the camera before it returns; 0 (default) = until another one starts", 0, 100000)},
@@ -832,10 +837,10 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         auto                   mb = [](uint64_t bytes) { return std::round(static_cast<double>(bytes) / 1048576.0 * 10.0) / 10.0; };
         auto                   ms = [](float v) { return std::round(static_cast<double>(v) * 1000.0) / 1000.0; };
         return {{"fps", ms(p.fps)}, {"frameMs", ms(p.frameMs)}, {"cpuRenderMs", ms(r.cpuMs)},
-                {"gpuMs", {{"total", ms(r.gpuMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}, {"scene", ms(r.gpuSceneMs)}, {"effects", ms(r.gpuEffectsMs)}}},
+                {"gpuMs", {{"total", ms(r.gpuMs)}, {"cameraPictures", ms(r.gpuPicturesMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}, {"scene", ms(r.gpuSceneMs)}, {"effects", ms(r.gpuEffectsMs)}}},
                 {"picture", {{"quality", p.quality}, {"width", p.width}, {"height", p.height}, {"antiAliasing", p.samples}}},
                 {"objects", r.objects}, {"objectsDrawn", r.drawn}, {"trianglesDrawn", r.triangles}, {"drawCalls", r.drawCalls},
-                {"particles", r.particles}, {"lightsInView", r.lights}, {"decalsInView", r.decals}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
+                {"particles", r.particles}, {"lightsInView", r.lights}, {"decalsInView", r.decals}, {"cameraPicturesDrawn", r.pictures}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
                 {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations},
                                {"textures", mb(r.textureMemory)}, {"texturesInFullSize", mb(r.textureMemoryWhole)}}}};
     }

@@ -24,6 +24,7 @@ public:
     float fovY      = glm::radians(50.0f);
     float nearPlane = 0.05f;
     float farPlane  = 500.0f;
+    float orthographic = 0.0f;  // without perspective: so many metres from the top to the bottom of the picture; 0 = with
 
     // If set, the view is from `eye` in this direction instead of orbiting.
     std::optional<glm::quat> rotation;

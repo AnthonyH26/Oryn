@@ -19,12 +19,13 @@ std::string toUtf8(const std::filesystem::path& path) {
 }
 
 std::string normalized(const std::string& path) {
+    if (ofCamera(path)) return path;
     std::error_code             ec;
     const std::filesystem::path full = std::filesystem::absolute(toPath(path), ec);
     return ec ? path : toUtf8(full.lexically_normal().make_preferred());
 }
 
-std::string fileName(const std::string& path) { return toUtf8(toPath(path).filename()); }
+std::string fileName(const std::string& path) { return ofCamera(path) ? path : toUtf8(toPath(path).filename()); }
 
 std::string extension(const std::string& path) {
     std::string ext = toUtf8(toPath(path).extension());

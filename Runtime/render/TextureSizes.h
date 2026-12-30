@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <map>
+#include <algorithm>
+#include <span>
 #include <vector>
 
 class Scene;
@@ -19,9 +21,12 @@ public:
         glm::vec3 eye{0.0f};
         float     pixels    = 1000.0f;  // in the picture, of something of size 1 at a distance of 1
         float     nearPlane = 0.1f;
+        bool      flat      = false;  // without perspective: everything is as large as at a distance of 1
+
+        float at(const glm::vec3& place, float radius) const { return flat ? pixels : pixels / std::max(glm::distance(place, eye) - radius, nearPlane); }
     };
     // `everything`: all objects at once.
-    void look(const Scene& scene, const WorldTransforms& world, const View& view, bool everything);
+    void look(const Scene& scene, const WorldTransforms& world, std::span<const View> views, bool everything);
 
     // Pixels along the longer side; kWhole for what is not on objects, such as the pictures of a user interface, or not in the scene.
     static constexpr float kWhole = 1e9f;

@@ -52,7 +52,7 @@ public:
     VkImageView colorView() const { return color.image ? color.view : scene.view; }
 
     // `lens` and `z` are those of the projection. Reads `early`, which has to be readable for compute shaders.
-    void findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius);
+    void findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat);
     // From `color`, just drawn, to `scene`, with its glow.
     void finishScene(VkCommandBuffer cmd);
 

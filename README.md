@@ -68,6 +68,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Player program**: `OrynPlayer.exe my.scene` or `OrynPlayer.exe "My Game.oryn"` plays without the editor, straight from the files that you edit. Esc frees the mouse, a click catches it again.
 - **Cameras**: *Fixed*, *Follow*, *First person* or *Third person*. Add one with *Camera* in the Hierarchy, and *Look through* it in the
   Inspector. In first and third person, click into the game to look around with the mouse; Esc frees it. See [below](#cameras-and-cutscenes).
+- **Screens and maps**: a camera with a *Picture* draws what it sees into it, to be used wherever a texture is, in materials and menus. Without *Perspective*, a camera shows a map, a strategy game or a 2D game; see [below](#cameras-that-draw-into-a-picture).
 - **Lighting**: every new scene has a *Sun*, a directional light that can be moved, changed and deleted like anything else (also under
   *Environment*). The ambient light of the sky comes with it: without any light, a scene is dark. Scenes from before get their sun when opened.
   Soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
@@ -178,7 +179,7 @@ See also [TODO.md](TODO.md).
 | `Terrain` | `terrain` | Ground with hills, materials and plants; see [below](#landscapes) |
 | `Area` | `area` | What is beneath it is only in a running game while somebody is near; see [below](#large-worlds) |
 | `PlayerController` | `player` | How it walks, jumps and crouches; see [below](#players) |
-| `GameCamera` | `camera` | Shows the game while playing. Looks along the entity's -Z axis |
+| `GameCamera` | `camera` | Shows the game while playing, or draws a picture for screens and maps. Looks along the entity's -Z axis |
 | `Animator` | `animation` | Moves a model that has clips |
 | `BoneAttachment` | `attachment` | Follows a bone of the parent |
 | `AudioSource` | `sound` | Plays a sound file |
@@ -474,6 +475,19 @@ the time to glide to it from the previous camera (0 = cut). When one has run out
 
 This opens on *Shot 1*, moves over to *Shot 2*, and glides into the eyes of the player after 7 seconds. The list at the top of the
 viewport switches cameras by hand while playing. The player can already move during a cutscene. The logic is in `Runtime/scene/CameraDirector.*`.
+
+### Cameras that draw into a picture
+
+A camera with a name under *Picture* no longer shows the game, but draws what it sees into a picture. `camera:NAME` goes wherever the path of an image does: choose it in the
+list of a texture, for the material of a screen or for a picture in a menu.
+
+- **Only what is needed**: nothing is drawn while nobody uses the picture, or while all objects with it are out of view. *Drawn* limits how often, and *Size* how many pixels.
+- **A little simpler**: without ambient occlusion, with fewer and smaller shadow maps, and without lines and menus. Grass grows around the camera of the game, so a picture of a faraway place has none.
+- **At most eight** at once. A picture within itself shows the one of the last frame.
+- **Like a file**: scenes, prefabs and materials store `camera:NAME`. *Check Scene* finds pictures that no camera draws, and two cameras with the same name.
+- **Without perspective** (*Height* = metres from top to bottom; `orthographic` in files) works for each camera, whether it has a picture or not.
+
+What belongs to one view (pictures before the last pass, shadow maps, lists of what is visible) is in `Renderer::View`; the window and each camera with a picture have their own.
 
 ## Plugins and AI agents
 

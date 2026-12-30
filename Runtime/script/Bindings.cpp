@@ -108,7 +108,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"player", {"move_speed", "sprint_speed", "walk_speed", "crouch_speed", "acceleration", "air_control", "jump_height", "jump_buffer", "coyote_time",
                 "crouch_height", "step_height", "max_slope", "push_force", "turn_speed"}},
     {"navigator", {"speed", "acceleration", "turn_speed", "stop_distance", "target", "avoid"}},
-    {"camera", {"mode", "target", "offset", "distance", "avoid_walls", "sensitivity", "invert_x", "invert_y", "fov", "near", "far", "automatic",
+    {"camera", {"mode", "target", "offset", "distance", "avoid_walls", "sensitivity", "invert_x", "invert_y", "fov", "near", "far", "orthographic", "picture", "picture_width", "picture_height", "picture_rate", "automatic",
                 "start_time", "duration", "blend"}},
     {"animation", {"clip", "speed", "loop", "preset", "clip_files", "root_motion", "parameters", "layers", "events", "ik", "morphs"}},
     {"attachment", {"bone"}},

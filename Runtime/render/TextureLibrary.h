@@ -26,6 +26,8 @@ struct Texture {
 
 // Loads an image file as colour (srgb) or as data such as normals. Returns its id, or -1 with `error` set.
 int            load(const std::string& path, bool srgb, std::string& error);
+// What a camera of the scene draws (see files::kCamera) is loaded like a file: there is a black dot until the renderer shows it instead.
+int            cameraPicture(const std::string& name);  // its id; -1 while nobody has asked for it
 // Adds a texture, or replaces the contents of the one with the same path and colour space.
 int            put(const std::string& path, Image image, bool srgb, const SamplerDesc& sampler);
 // Decodes several image files at once on all cores, so that load() then finds them. Files that fail are left to load().

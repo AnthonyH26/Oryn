@@ -14,6 +14,7 @@ struct CameraPose {
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
     float     fov = 60.0f;  // degrees
     float     nearPlane = 0.05f, farPlane = 500.0f;
+    float     orthographic = 0.0f;  // see Camera
 
     void applyTo(Camera& camera) const;
 };

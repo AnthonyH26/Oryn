@@ -71,9 +71,12 @@ public:
     static constexpr uint32_t kWhite = 0, kFlatNormal = 1;
     uint32_t                  textureSlot(int id, uint32_t fallback = kWhite) const {
         if (id < 0 || static_cast<size_t>(id) >= textures_.size()) return fallback;
-        const uint32_t slot = textures_[static_cast<size_t>(id)].slot;
+        const Texture& t    = textures_[static_cast<size_t>(id)];
+        const uint32_t slot = t.shown ? t.shown : t.slot;
         return slot ? slot : fallback;
     }
+    void     show(int id, uint32_t slot) { if (static_cast<size_t>(id) < textures_.size()) textures_[static_cast<size_t>(id)].shown = slot; }  // instead of what was loaded
+    void     hide(uint32_t slot) { for (Texture& t : textures_) if (t.shown == slot) t.shown = 0; }
     uint32_t addTexture(const GpuImage& image, const SamplerDesc& sampler);  // gives its slot; it is given back with GpuGarbage::textureSlots
     uint64_t version() const { return version_; }  // changes with the geometry
 
@@ -100,6 +103,7 @@ private:
     struct Texture {
         GpuImage image;
         uint32_t slot    = 0;
+        uint32_t shown   = 0;            // see show()
         int      version = 0;
         int      width = 0, height = 0;  // in full size
         int      skip = 0;               // so many times it was halved

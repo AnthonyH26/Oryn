@@ -36,6 +36,10 @@ glm::mat4 Camera::projection(float aspect) const {
     toFrame[1][1] = frame.w;
     toFrame[3][0] = 2.0f * frame.x + frame.z - 1.0f;
     toFrame[3][1] = 1.0f - 2.0f * frame.y - frame.w;
+    if (orthographic > 0.0f) {
+        const float y = orthographic * 0.5f, x = y * aspect * frame.z / frame.w;
+        return toFrame * glm::ortho(-x, x, -y, y, nearPlane, farPlane);
+    }
     return toFrame * glm::perspective(fovY, aspect * frame.z / frame.w, nearPlane, farPlane);
 }
 

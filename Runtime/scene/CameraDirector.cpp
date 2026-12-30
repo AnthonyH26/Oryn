@@ -56,7 +56,7 @@ glm::vec3 pivotOf(const Scene& scene, entt::entity camera) {
 CameraPose poseOf(const Scene& scene, entt::entity e, const glm::vec3& pivot, float yaw, float pitch) {
     const GameCamera& c = *scene.find<GameCamera>(e);
     const WorldTransform t = scene.world(e);
-    CameraPose        p{t.position, t.rotation, c.fov, c.nearPlane, std::max(c.farPlane, c.nearPlane + 0.1f)};
+    CameraPose        p{t.position, t.rotation, c.fov, c.nearPlane, std::max(c.farPlane, c.nearPlane + 0.1f), c.orthographic};
     switch (c.mode) {
         case GameCamera::Mode::FirstPerson:
             p.position = pivot + c.offset;
@@ -80,7 +80,7 @@ CameraPose poseOf(const Scene& scene, entt::entity e, const glm::vec3& pivot, fl
 void follow(float& arm, float room, float dt) { arm = room < arm ? room : glm::mix(arm, room, 1.0f - std::exp(-6.0f * dt)); }
 
 CameraPose poseOf(const Camera& c) {
-    return {c.position(), c.rotation ? *c.rotation : lookAlong(c.target - c.position(), {1, 0, 0, 0}), glm::degrees(c.fovY), c.nearPlane, c.farPlane};
+    return {c.position(), c.rotation ? *c.rotation : lookAlong(c.target - c.position(), {1, 0, 0, 0}), glm::degrees(c.fovY), c.nearPlane, c.farPlane, c.orthographic};
 }
 
 }  // namespace
@@ -91,6 +91,7 @@ void CameraPose::applyTo(Camera& c) const {
     c.fovY      = glm::radians(fov);
     c.nearPlane = nearPlane;
     c.farPlane  = farPlane;
+    c.orthographic = orthographic;
     c.distance  = 12.0f;  // the sun's shadows are sharpest around the target
     c.target    = position + rotation * glm::vec3(0.0f, 0.0f, -c.distance);
 }
@@ -113,7 +114,7 @@ void read(const json& j, Camera& c) {
     SceneJson::read(j, "arm", c.arm, 0.0f, 1e6f);
 }
 json toJson(const CameraPose& p) {
-    return {{"position", SceneJson::toJson(p.position)}, {"rotation", SceneJson::toJson(p.rotation)}, {"fov", p.fov}, {"near", p.nearPlane}, {"far", p.farPlane}};
+    return {{"position", SceneJson::toJson(p.position)}, {"rotation", SceneJson::toJson(p.rotation)}, {"fov", p.fov}, {"near", p.nearPlane}, {"far", p.farPlane}, {"orthographic", p.orthographic}};
 }
 void read(const json& j, CameraPose& p) {
     SceneJson::read(j, "position", p.position);
@@ -121,6 +122,7 @@ void read(const json& j, CameraPose& p) {
     SceneJson::read(j, "fov", p.fov, 0.1f, 179.0f);
     SceneJson::read(j, "near", p.nearPlane, 1e-5f, 1e6f);
     SceneJson::read(j, "far", p.farPlane, 1e-5f, 1e9f);
+    SceneJson::read(j, "orthographic", p.orthographic, 0.0f, 1e6f);
 }
 }  // namespace
 
@@ -163,7 +165,7 @@ EntityId CameraDirector::scheduled(const Scene& scene) const {
     std::sort(cameras.begin(), cameras.end(), [&](entt::entity a, entt::entity b) { return scene.id(a) < scene.id(b); });
     for (const entt::entity e : cameras) {
         const GameCamera* c = scene.find<GameCamera>(e);
-        if (!c->automatic || c->startTime > time_ + kTolerance) continue;
+        if (!c->automatic || !c->picture.empty() || c->startTime > time_ + kTolerance) continue;
         if (c->duration > 0.0f && time_ + kTolerance >= c->startTime + c->duration) continue;
         if (best && (c->startTime < best->startTime || (c->startTime == best->startTime && (best->duration > 0.0f || c->duration <= 0.0f)))) continue;
         best   = c;
@@ -241,6 +243,7 @@ void CameraDirector::update(const Scene& scene, float dt, Camera& camera, const 
         pose.position = glm::mix(from_.position, pose.position, t);
         pose.rotation = glm::slerp(from_.rotation, pose.rotation, t);
         pose.fov      = glm::mix(from_.fov, pose.fov, t);
+        if (from_.orthographic > 0.0f && pose.orthographic > 0.0f) pose.orthographic = glm::mix(from_.orthographic, pose.orthographic, t);
     }
     last_ = pose;
     pose.applyTo(camera);

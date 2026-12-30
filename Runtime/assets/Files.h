@@ -10,6 +10,9 @@ namespace files {
 
 std::filesystem::path toPath(const std::string& utf8);
 std::string           toUtf8(const std::filesystem::path& path);
+// Not a file, but what a camera of the scene draws: this and the name of its picture. Goes wherever the path of an image does.
+constexpr const char* kCamera = "camera:";
+inline bool           ofCamera(const std::string& path) { return path.starts_with(kCamera); }
 std::string           normalized(const std::string& path);  // absolute, without "." and "..": one spelling per file
 std::string           fileName(const std::string& path);
 std::string           extension(const std::string& path);  // lower case, with the dot

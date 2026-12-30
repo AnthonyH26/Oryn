@@ -12,8 +12,8 @@ layout(location = 0) flat out vec4 color;
 
 void main() {
     // A little nearer than the surfaces that they lie on.
-    vec4 a = frame.viewProj * vec4(mix(from, frame.cameraPos.xyz, 0.002), 1.0);
-    vec4 b = frame.viewProj * vec4(mix(to, frame.cameraPos.xyz, 0.002), 1.0);
+    vec4 a = frame.viewProj * vec4(from + toEye(from) * 0.002, 1.0);
+    vec4 b = frame.viewProj * vec4(to + toEye(to) * 0.002, 1.0);
     color  = colorIn;
     // Only the part in front of the camera.
     const float near = 1e-3;

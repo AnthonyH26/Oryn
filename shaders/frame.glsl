@@ -35,7 +35,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;
     mat4 sunViewProj[SUN_RANGES];  // the shadow maps of the sun, the one for what is near first
     vec4 sunTexels;      // their world size of a shadow texel
-    vec4 cameraPos;
+    vec4 cameraPos;      // w = 0 without perspective
     vec4 cameraForward;
     vec4 cameraRight;
     vec4 cameraUp;
@@ -43,7 +43,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 sunColor;       // linear rgb * intensity
     vec4 params;         // x = ambient strength, y = light count, z = shadow maps of the sun, w = exposure
     vec4 fog;            // linear rgb, w = density
-    vec4 lens;           // projection: x and y scale, x and y offset
+    vec4 lens;           // projection: x and y scale, x and y offset. A place at (x, y) of the picture is (x + z) / x to the right, times its distance with perspective
     vec4 clusters;       // window size in pixels, distance of the first and of the last slice
     uvec4 counts;        // x = directional lights, which come first; y = decals
     vec4 screen;         // x = strength of ambient occlusion, y = 1 if the depth of the scene is known, z = tone mapping, w = 1 if there is a sky map
@@ -97,6 +97,12 @@ layout(push_constant) uniform Push {
 const int MODE_LIT = 0, MODE_RAINBOW = 1, MODE_PLAIN = 2, MODE_UNLIT = 3, MODE_TERRAIN = 4;
 
 // How far away something with this depth is, along the view direction.
-float distanceOf(float depth) { return frame.depthLens.y / (depth + frame.depthLens.x); }
+float distanceOf(float depth) { return frame.cameraPos.w > 0.5 ? frame.depthLens.y / (depth + frame.depthLens.x) : (frame.depthLens.y - depth) / frame.depthLens.x; }
+
+// To where it is seen from. Without perspective, that is the same direction for all.
+vec3 toEye(vec3 at) {
+    vec3 d = frame.cameraPos.xyz - at;
+    return frame.cameraPos.w > 0.5 ? d : frame.cameraForward.xyz * min(dot(d, frame.cameraForward.xyz), -1e-3);
+}
 
 vec3 rotate(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }

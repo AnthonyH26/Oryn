@@ -309,10 +309,10 @@ void PostProcess::run(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet 
     vkCmdDispatch(cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
 }
 
-void PostProcess::findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius) {
+void PostProcess::findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat) {
     const VkImage images[] = {rawOcclusion_.image, occlusion.image};
     discard(cmd, images);
-    const Push push{lens, {z, radius, 0.0f},
+    const Push push{lens, {z, radius, flat ? 1.0f : 0.0f},
                     {1.0f / float(occlusionSize_.width), 1.0f / float(occlusionSize_.height), 1.0f / float(setup_.scene.width), 1.0f / float(setup_.scene.height)}};
     run(cmd, occlusionPass_, occlusionSet_, push, occlusionSize_);
     written(cmd);

@@ -10,6 +10,7 @@
 #include "render/RenderStats.h"
 #include "render/SkyMap.h"
 #include "render/Swapchain.h"
+#include "scene/Camera.h"
 #include "scene/WorldTransforms.h"
 #include "ui/GameUi.h"
 
@@ -17,13 +18,15 @@
 #include <glm/glm.hpp>
 
 #include <array>
+#include <chrono>
+#include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
 struct ImDrawData;
-class Camera;
 struct Environment;
 class Scene;
 class Window;
@@ -138,6 +141,45 @@ private:
         bool                     ready  = false;  // has a layout
     };
 
+    // What belongs to a point of view, and stays from one frame to the next.
+    struct View {
+        explicit View(VulkanContext& ctx) : post(ctx) {}
+
+        PostProcess post;
+        // How far away the farthest surface is in each part of the last picture: levels of ever larger parts.
+        GpuBuffer  pyramid;
+        glm::uvec2 pyramidSize{0};
+        uint32_t   pyramidLevels = 0;
+        bool       pyramidMade   = false;  // it has contents
+        glm::mat4  lastViewProj{1.0f};
+        ShadowMap  sunMap;     // one layer for each range
+        ShadowMap  lightMaps;  // of the other lights: one layer per view
+        std::array<ShadowState, Quality::kMaxSunRanges> sunShadows{};
+        std::array<ShadowState, kShadowLayers>          layerShadows{};
+    };
+    // What a camera of the scene draws into, to be used like a texture.
+    struct CameraPicture {
+        explicit CameraPicture(VulkanContext& ctx) : view(ctx) {}
+
+        View                               view;
+        std::array<Frame, kFramesInFlight> frames{};  // only what belongs to the view; without commands of their own
+        VkDescriptorPool                   pool = VK_NULL_HANDLE;
+        VkExtent2D                         size{};
+        GpuImage                           image;  // readable for shaders, except while it is drawn
+        VkImageView                        shown = VK_NULL_HANDLE;  // as other textures
+        uint32_t                           slot  = 0;
+        bool                               ready = false;  // has been drawn
+        int                                unused = 0;     // frames without a camera that draws it
+        std::chrono::steady_clock::time_point drawn;
+    };
+    struct Shot {
+        CameraPicture* picture = nullptr;
+        int            texture = -1;  // of the TextureLibrary
+        bool           due     = false;
+        Camera         camera;
+        entt::entity   hidden = entt::null;
+    };
+
     struct Direct {
         uint32_t drawable = 0, lod = 0, instance = 0;
         float    distance = 0.0f;
@@ -159,6 +201,7 @@ private:
         glm::vec4               lens{0.0f};
         bool                    hides = false;  // what is behind other things is left out, see cull.comp
         glm::vec2               depthLens{0.0f};
+        bool                    flat = false;  // without perspective
     };
 
     struct PipelineDesc {
@@ -191,12 +234,23 @@ private:
     VkPipeline     createComputePipeline(std::span<const uint32_t> shader);
     VkShaderModule loadShader(std::span<const uint32_t> code);
     void           createFrames();
+    void           prepareFrame(Frame& frame, VkDescriptorPool pool);
+    VkDescriptorPool createPool();
+    void           destroy(View& view);
+    void           destroy(CameraPicture& picture, GpuGarbage& garbage);  // the GPU must not use it anymore
+    std::unique_ptr<CameraPicture> makeCameraPicture(VkCommandBuffer cmd, VkExtent2D size);
+    std::vector<Shot> chooseShots(Frame& frame, const Scene& scene, const Camera& camera, const Overlay& overlay);
+    void           draw(Frame& frame, const Shot& shot, const Scene& scene, const Particles::Frame& particles);
+    void           drawView(Frame& frame, Prepared& p, const Environment& environment);
+    VkExtent2D     viewExtent() const { return picture_ ? picture_->size : swapchain_.extent; }  // in the end
+    void           beginFrame(Frame& frame);
     void           recreateSwapchain();
 
     void     reserve(Frame& frame, GpuBuffer& buffer, uint32_t binding, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory);
     void     bind(Frame& frame, VkBuffer buffer, uint32_t binding);
     Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
-    void     prepareParticles(Frame& frame, Particles& particles, const Camera& camera, Prepared& p);
+    void     prepareParticles(Frame& frame, Particles::Frame& now, Prepared& p);
+    void     seeParticles(const Particles::Frame& now, const Camera& camera, Prepared& p);
     void     drawTransparent(VkCommandBuffer cmd, const Prepared& p);
     struct Target {
         VkImage     image = VK_NULL_HANDLE;
@@ -225,18 +279,15 @@ private:
     GpuScene       gpuScene_;
     GpuTerrains    gpuTerrains_;
     GpuPlants      gpuPlants_;
-    // How far away the farthest surface is in each part of the last picture: levels of ever larger parts.
-    GpuBuffer      pyramid_;
-    glm::uvec2     pyramidSize_{0};
-    uint32_t       pyramidLevels_ = 0;
-    bool           pyramidMade_   = false;  // it has contents
-    glm::mat4      lastViewProj_{1.0f};
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     WorldTransforms world_;
     TextureSizes    textureSizes_;
-    PostProcess    post_;
+    View           main_;             // the window
+    View*          view_    = &main_;   // that is being drawn
+    const CameraPicture* picture_ = nullptr;  // that it belongs to; null = the window
+    std::map<std::string, std::unique_ptr<CameraPicture>> cameraPictures_;  // by name
     SkyMap         sky_;
-    uint32_t       pictures_ = 1;  // goes up when shadow maps or the pictures of post_ are replaced
+    uint32_t       pictures_ = 1;  // goes up when shadow maps or the pictures of a view are replaced
 
     Quality               quality_;
     std::optional<Hdr>    hdr_;
@@ -264,11 +315,7 @@ private:
     VkPipeline            linesPipeline_        = VK_NULL_HANDLE, hiddenLinesPipeline_ = VK_NULL_HANDLE;
     VkPipeline            moveParticlesPipeline_ = VK_NULL_HANDLE, particlesPipeline_ = VK_NULL_HANDLE;
 
-    ShadowMap                              sunMap_;     // one layer for each range
-    ShadowMap                              lightMaps_;  // of the other lights: one layer per view
     VkSampler                              shadowSampler_ = VK_NULL_HANDLE;
-    std::array<ShadowState, Quality::kMaxSunRanges> sunShadows_{};
-    std::array<ShadowState, kShadowLayers> layerShadows_{};
 
     VkCommandPool                      commandPool_ = VK_NULL_HANDLE;
     std::array<Frame, kFramesInFlight> frames_{};
