@@ -351,6 +351,7 @@ private:
     void drawDecal(entt::entity e);
     glm::vec3 decalIcon(entt::entity e) const;  // at a corner, so that it does not hide the picture
     void drawMaterialFile(entt::entity e, Surface& surface);
+    int  quiet_ = 0;  // frames since the user has done anything but move the mouse
     void commitChanges(bool agent = false);  // as an undo step. What was changed about a material reaches its file and all others that use it
     uint64_t materialSteps_ = 0;             // of the history, when the materials were last compared
     void drawPrefab(entt::entity e);

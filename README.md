@@ -177,6 +177,8 @@ used, but a build points them out, because they get lost when the folder is move
 - **Shadows** are softened with four lookups per pixel that give the same as nine would. Where the sun shines on simple things, the main pass takes half as long.
 - **Saved games**: 5,000 moving bodies are saved in about 55 ms and loaded in 165 ms (`engine_tests benchSaves`).
 - **Making things while playing** doesn't hold up the game: physics has room for 1,024 more bodies than the scene starts with. When that is used up, it makes room for twice as many, which takes a moment.
+- **Big projects in the editor**: in a scene with 20,000 objects, finding out whether there is something new to undo takes 1 ms, and only happens while somebody works. Copying 10,000 objects takes 25 ms.
+  Windows tells the editor when something in the assets folder changes, instead of the editor looking at all files again and again (`engine_tests benchEditing`).
 - **Dedicated servers** leave out menus, particles and what only a player would see, and keep an exact pace of 60 steps per second.
 - **Particles** are moved and drawn by the GPU: 250,000 at once take about 2 ms on a laptop RTX 3070 Ti, and the CPU next to nothing (`engine_tests benchParticles`).
 - **All CPU cores** (`Runtime/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews

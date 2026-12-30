@@ -15,9 +15,15 @@
 #include <thread>
 #include <utility>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 namespace {
 
 constexpr auto   kScanInterval = std::chrono::milliseconds(1500);
+constexpr auto   kSureInterval = std::chrono::seconds(30);  // also when the system has told of no changes
 constexpr size_t kMaxFiles     = 20000;
 constexpr int    kMaxDepth     = 16;
 constexpr size_t kKeptThumbnails = 256;  // in memory, 100 KB each
@@ -26,6 +32,45 @@ struct Finished {
     std::string  path;
     AssetPreview preview;
     std::string  error;
+};
+
+// Whether anything within a folder may have changed. Looking at thousands of files all the time would keep a core busy.
+class Watch {
+public:
+    Watch() = default;
+    ~Watch() { close(); }
+    Watch(const Watch&) = delete;
+    Watch& operator=(const Watch&) = delete;
+
+    void open(const std::string& folder) {
+        close();
+#ifdef _WIN32
+        handle_ = FindFirstChangeNotificationW(files::toPath(folder).c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
+#else
+        (void)folder;
+#endif
+    }
+    // Since the last time. Always true where the system cannot tell. What changes from now on counts for the next time.
+    bool changed() {
+#ifdef _WIN32
+        if (handle_ == INVALID_HANDLE_VALUE) return true;
+        const DWORD state = WaitForSingleObject(handle_, 0);
+        if (state == WAIT_TIMEOUT) return false;
+        if (state != WAIT_OBJECT_0 || !FindNextChangeNotification(handle_)) close();
+#endif
+        return true;
+    }
+
+private:
+    void close() {
+#ifdef _WIN32
+        if (handle_ != INVALID_HANDLE_VALUE) FindCloseChangeNotification(handle_);
+        handle_ = INVALID_HANDLE_VALUE;
+#endif
+    }
+#ifdef _WIN32
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+#endif
 };
 
 // Files that belong to models without being assets themselves.
@@ -175,7 +220,9 @@ void AssetDatabase::work(Shared& shared) {
     std::set<std::string>                           failed;  // tried again whenever something changes, as a file may have been missing
     uint64_t                                        generation = 0;
     bool                                            first      = true;
-    Clock::time_point                               nextScan   = Clock::now();
+    Clock::time_point                               nextScan   = Clock::now(), nextSure = nextScan;
+    Watch                                           watch;
+    std::string                                     watched;
     std::set<std::string>                           renamed;  // have no preview under this name
     std::string                                     folder, cacheFolder;
 
@@ -207,6 +254,11 @@ void AssetDatabase::work(Shared& shared) {
             cacheFolder = shared.cacheFolder;
         }
 
+        if (Clock::now() >= nextScan) {
+            if (watched != folder) watch.open(watched = folder);
+            const bool changes = watch.changed();
+            if (!first && !changes && renamed.empty() && Clock::now() < nextSure) nextScan = Clock::now() + kScanInterval;
+        }
         if (Clock::now() >= nextScan) {
             std::map<std::string, files::Stamp> now;
             bool                                truncated = false;
@@ -256,6 +308,7 @@ void AssetDatabase::work(Shared& shared) {
             renamed.clear();
             first    = false;
             nextScan = Clock::now() + kScanInterval;
+            nextSure = Clock::now() + kSureInterval;
         }
 
         if (todo.empty()) continue;

@@ -51,6 +51,7 @@ void testAssets();
 void testCompression();
 void testProject();
 void benchLoading();
+void benchEditing();
 void testMeasuring();  // measure_tests.cpp
 void testExamples();   // example_tests.cpp
 
@@ -454,7 +455,22 @@ void testOrder() {
         const entt::entity e = pick();
         switch (scene.entities().size() < 40 ? 0 : any(6)) {
             case 0: scene.add(PrimitiveType::Cube, glm::vec3(0.0f)); break;
-            case 1: scene.duplicate(e); break;
+            case 1: {  // several at once, in any order, but none beneath another
+                std::vector<entt::entity> tops{e};
+                const auto                within = [&](entt::entity x, entt::entity top) { return std::ranges::find(scene.subtree(top), x) != scene.subtree(top).end(); };
+                for (int k = 0; k < 3; ++k) {
+                    const entt::entity x = pick();
+                    if (scene.subtree(x).size() < 10 && std::ranges::none_of(tops, [&](entt::entity t) { return within(x, t) || within(t, x); })) tops.push_back(x);
+                }
+                std::vector<size_t> sizes;
+                for (const entt::entity x : tops) sizes.push_back(scene.subtree(x).size());
+                const auto made = scene.duplicate(tops);
+                CHECK(made.size() == tops.size());
+                for (size_t k = 0; k < tops.size(); ++k) {
+                    CHECK(scene.parent(made[k]) == scene.parent(tops[k]) && scene.subtree(made[k]).size() == sizes[k] && scene.subtree(made[k]).data() > scene.subtree(tops[k]).data());
+                }
+                break;
+            }
             case 2: scene.setParent(e, pick()); break;
             case 3: scene.setParent(e, entt::null, scene.parent(e) == entt::null ? pick() : entt::entity{entt::null}); break;
             case 4: if (scene.subtree(e).size() < 10) scene.remove(e); break;
@@ -1189,6 +1205,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "compression") testCompression();
         if (only.empty() || only == "project") testProject();
         if (only == "benchLoading") benchLoading();
+        if (only == "benchEditing") benchEditing();
     } catch (const std::exception& e) {
         std::cerr << "Exception: " << e.what() << "\n";
         return 1;

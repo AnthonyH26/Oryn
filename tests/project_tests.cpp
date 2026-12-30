@@ -1175,6 +1175,59 @@ void testProject() {
     testProjectTools();
 }
 
+// Undo, names and watching the assets, in big projects.
+void benchEditing() {
+    const auto ms = [](int times, auto&& f) {
+        double best = 1e9;
+        for (int i = 0; i < times; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            f();
+            best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        return best;
+    };
+    Scene                   scene;
+    std::vector<EntityData> things;
+    for (int i = 0; i < 20000; ++i) {
+        EntityData d;
+        d.name               = "Thing" + std::to_string(i % 5000) + " " + std::to_string(i / 5000 + 1);
+        d.transform.position = {static_cast<float>(i), 0, 0};
+        d.get<MeshRenderer>().emplace();
+        d.get<RigidBody>().emplace();
+        d.id = static_cast<EntityId>(i + 1);
+        things.push_back(std::move(d));
+    }
+    std::vector<entt::entity> all = scene.insert(std::move(things));
+    History history;
+    history.reset(scene);
+    std::cout << "20000 entities: nothing has changed " << ms(20, [&] { history.commit(scene); }) << " ms";
+    std::cout << ", one has moved " << ms(20, [&] { scene.transform(all[9000]).position.y += 1.0f; history.commit(scene); }) << " ms";
+    std::cout << ", undo and redo " << ms(5, [&] { history.undo(scene); history.redo(scene); }) << " ms\n";
+    all = scene.entities();
+    all.resize(10000);
+    std::cout << "copy 10000 of them: " << ms(1, [&] { scene.duplicate(all); }) << " ms\n";
+
+    const fs::path dir = freshDir("bench_editing");
+    for (int i = 0; i < 5000; ++i) {
+        fs::create_directories(dir / "assets" / std::to_string(i / 100));
+        writeFile(dir / "assets" / std::to_string(i / 100) / (std::to_string(i) + ".py"), "x", 1);
+    }
+    AssetDatabase assets(files::toUtf8(dir / "assets"), files::toUtf8(dir / "cache"));
+    while (!assets.scanned()) assets.update(), std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const auto  used   = [] {
+        FILETIME a, b, kernel, user;
+        GetProcessTimes(GetCurrentProcess(), &a, &b, &kernel, &user);
+        return static_cast<double>((uint64_t(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime) + (uint64_t(user.dwHighDateTime) << 32 | user.dwLowDateTime)) / 1e4;
+    };
+    std::cout << "watching 5000 files, processor time in each second:";
+    for (int i = 0; i < 9; ++i) {
+        const double start = used();
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        std::cout << " " << used() - start;
+    }
+    std::cout << " ms\n";
+}
+
 // How much faster prepared files load.
 void benchLoading() {
     const fs::path dir = freshDir("bench_loading");

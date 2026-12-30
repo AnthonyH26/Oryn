@@ -69,11 +69,11 @@ bool Scene::hasChildren(entt::entity e) const {
 // "Cube 1", "Cube 2", ...: for each the lowest number not used yet.
 std::vector<std::string> Scene::uniqueNames(const std::vector<std::string>& bases) const {
     struct Numbers {
-        std::vector<bool> used;
-        size_t            next = 1;
+        std::vector<size_t> used;
+        size_t              next = 1, seen = 0;
     };
     std::unordered_map<std::string_view, Numbers> numbers;
-    for (const std::string& base : bases) numbers[base].used.resize(order_.size() + bases.size() + 2);  // some of these must be free
+    for (const std::string& base : bases) numbers[base];
     for (const entt::entity e : order_) {
         const std::string_view other = name(e);
         const size_t           space = other.rfind(' ');
@@ -83,12 +83,13 @@ std::vector<std::string> Scene::uniqueNames(const std::vector<std::string>& base
         const auto  result = std::from_chars(other.data() + space + 1, end, number);
         if (result.ec != std::errc() || result.ptr != end) continue;
         const auto it = numbers.find(other.substr(0, space));
-        if (it != numbers.end() && number < it->second.used.size()) it->second.used[number] = true;
+        if (it != numbers.end()) it->second.used.push_back(number);
     }
+    for (auto& [base, n] : numbers) std::sort(n.used.begin(), n.used.end());
     std::vector<std::string> names;
     for (const std::string& base : bases) {
         Numbers& n = numbers[base];
-        while (n.used[n.next]) ++n.next;
+        for (; n.seen < n.used.size() && n.used[n.seen] <= n.next; ++n.seen) if (n.used[n.seen] == n.next) ++n.next;
         names.push_back(base + " " + std::to_string(n.next++));
     }
     return names;
@@ -475,22 +476,23 @@ entt::entity Scene::duplicate(entt::entity e) {
 std::vector<entt::entity> Scene::duplicate(std::span<const entt::entity> tops) {
     struct Branch {
         entt::entity from;
-        size_t       size;
+        size_t       size, end;  // behind it in the order
     };
     std::vector<Branch>     branches;
     std::vector<EntityData> copies;
     for (const entt::entity e : tops) {
         const auto all = subtree(e);
         if (all.empty()) continue;
-        branches.push_back({e, all.size()});
+        branches.push_back({e, all.size(), static_cast<size_t>(all.data() - order_.data()) + all.size()});
         for (const entt::entity x : all) copies.emplace_back(data(x)).get<Locked>().reset();
     }
     renew(copies, true);
-    std::vector<entt::entity> firsts;
-    size_t                    next = 0;
+    std::vector<entt::entity>                         firsts, made;
+    std::vector<std::pair<const Branch*, size_t>>     places;  // where the copies of each start in `made`
+    size_t                                            next = 0;
     for (const Branch& b : branches) {
-        const size_t              end = indexOf(b.from) + b.size;
-        std::vector<entt::entity> made;
+        places.emplace_back(&b, made.size());
+        firsts.push_back(entt::null);
         for (size_t i = 0; i < b.size; ++i) {
             EntityData& copy = copies[next++];
             if (i == 0) {  // beside the original
@@ -498,11 +500,24 @@ std::vector<entt::entity> Scene::duplicate(std::span<const entt::entity> tops) {
                 copy.transform.position += glm::conjugate(base.rotation) * glm::vec3(1.0f, 0.0f, 0.0f) / base.scale;
             }
             made.push_back(create(std::move(copy)));
-            registry_.get<Identity>(made.back()).place = static_cast<uint32_t>(end + i);
+            if (i == 0) firsts.back() = made.back();
         }
-        order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(end), made.begin(), made.end());
-        firsts.push_back(made[0]);
     }
+    // Each behind its original, all at once. Of those that end at the same place, what is deeper comes first.
+    std::stable_sort(places.begin(), places.end(), [&](const auto& a, const auto& b) { return a.first->end != b.first->end ? a.first->end < b.first->end : a.first->size < b.first->size; });
+    std::vector<entt::entity> order;
+    order.reserve(order_.size() + made.size());
+    size_t taken = 0;
+    for (const auto& [branch, first] : places) {
+        order.insert(order.end(), order_.begin() + static_cast<std::ptrdiff_t>(taken), order_.begin() + static_cast<std::ptrdiff_t>(branch->end));
+        taken = branch->end;
+        for (size_t i = 0; i < branch->size; ++i) {
+            registry_.get<Identity>(made[first + i]).place = static_cast<uint32_t>(order.size());
+            order.push_back(made[first + i]);
+        }
+    }
+    order.insert(order.end(), order_.begin() + static_cast<std::ptrdiff_t>(taken), order_.end());
+    order_ = std::move(order);
     if (!firsts.empty()) select(firsts);
     return firsts;
 }

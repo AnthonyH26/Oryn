@@ -206,8 +206,13 @@ ImDrawData* Editor::frame(float deltaSeconds) {
 
     // Anything that changed becomes an undo step as soon as the edit is finished.
     const bool finished = !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !stroke_;
-    if (finished) commitChanges();
-    else if (!playing()) materials::follow(scene_, scene_.selectedId(), true);
+    // To find out, the whole scene is compared. While nobody does anything, now and then is enough; agents do it themselves.
+    for (const ImGuiInputEvent& e : ImGui::GetCurrentContext()->InputEventsTrail) if (e.Type != ImGuiInputEventType_MousePos) quiet_ = 0;
+    if (!finished) quiet_ = 0;
+    ++quiet_;
+    if (finished) {
+        if (quiet_ < 30 || quiet_ % 15 == 0) commitChanges();
+    } else if (!playing()) materials::follow(scene_, scene_.selectedId(), true);
     updateRecovery();
     updateTitle();
 
