@@ -96,7 +96,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) and WebP textures.
   Moving models collide as their convex hull in the default pose, and players with a skeleton as an upright capsule; static ones use their exact triangles.
 - **Animation**: skeletons, moving parts and morph targets of glTF files, with state machines, blending and IK; see [below](#animation).
-- **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
+- **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts). They can also be drawn as graphs with nodes and lines, without writing code.
 - **Levels**: *Add > Building Block* has stairs, ramps, arches, walls with doors and windows, and outlines pulled up to a height, all adjustable. Prefabs are objects with everything
   beneath them as a file, whose copies follow its changes. *View > Check Scene* finds mistakes. See [below](#levels-prefabs-and-tests).
 - **Landscapes**: *Add > Terrain* is ground with hills and up to eight materials. Brushes raise, smooth, flatten, roughen and paint it; hills can also be made from a seed or a greyscale
@@ -199,7 +199,7 @@ See also [TODO.md](TODO.md).
 | `BoneAttachment` | `attachment` | Follows a bone of the parent |
 | `AudioSource` | `sound` | Plays a sound file |
 | `AudioListener` | `listener` | The game is heard from here instead of from the camera |
-| `Scripts` | `scripts` | Python files and their values; see [below](#scripts) |
+| `Scripts` | `scripts` | Python files or graphs, and their values; see [below](#scripts) |
 | `NetworkObject` | `network` | Shared by all players; see [below](#playing-together) |
 | `Decal` | `decal` | Puts the `material` of the entity onto the surfaces within its box, seen along its -Z, instead of a mesh |
 | `PrefabPart` | `prefab` | Which part of which prefab it is, and what is different about it |
@@ -447,6 +447,17 @@ class Spinner(Script):
   (`engine_tests benchScripts`).
 - Python's standard library is there, but no packages from elsewhere. Scripts can import other files from their own folder.
 
+### Scripts as graphs
+
+Tick *As a graph* when you make a script, or open *View > Graph*. Green nodes say when something happens, white lines lead to what is done, and coloured lines carry values.
+The [guide](https://oryn-docs.github.io/scripting/graphs/) goes through an example and lists all nodes.
+
+- **Drawing**: right-click for a new node, or drag from a dot to an empty place and choose from what fits there. Everything is saved at once; the window has an undo of its own.
+- **It becomes Python** when it is loaded (`Runtime/script/Graph.*`), so it is as fast as a script and works wherever scripts do. *Show as Python* shows it, to learn from or to go on with by hand.
+- **Mistakes** are shown with the node, such as `gem.graph, node 6 (Set text): ...`.
+- **Files** are JSON (`.graph`) with one line for each node and line. When assets are renamed or moved, graphs that use them are corrected.
+- **Agents** see all nodes with `get_graph_nodes` and write graphs with `write_script`, under the same permission as Python, because graphs can contain it.
+
 `assets/scripts` has a gem to collect and a sliding door, both used in `scenes\character.scene`.
 
 ## Game code in C++
@@ -546,7 +557,7 @@ a project run before anything is played. What you lock, agents cannot change.
 | `move_asset` | Renames or moves an asset or a folder, and corrects everything that refers to it |
 | `get_scene`, `screenshot`, `list_assets`, `preview_asset`, `get_performance` | Look at the scene, the assets and the speed. `get_scene` returns 500 entities at a time. These are available in *Read-only* mode, like `check_scene`. `screenshot` can look from any place without moving your view, also while the window is minimized, and draw in names, boxes, collision shapes, walkable ground and lights |
 | `check_scene` | Finds mistakes in the scene |
-| `get_script_api`, `read_script`, `write_script` | Game code in Python. Writing needs the permission *Can edit and write scripts* |
+| `get_script_api`, `get_graph_nodes`, `read_script`, `write_script` | Game code in Python or as graphs. Writing needs the permission *Can edit and write scripts* |
 | `create_entities`, `update_entities`, `delete_entities`, `set_environment` | Edit, in all-or-nothing batches. Things can be put on or beside others without calculating |
 | `terrain` | Shape and paint the ground with brushes, along paths or by rule, and ask how high it is |
 | `duplicate_entities`, `prefab` | Copies in rows, grids or at places; making, placing and changing prefabs |
@@ -620,7 +631,8 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/scene/CameraDirector.*` | Which camera shows the game, and how it moves |
 | `Runtime/scene/SceneIO.*`, `Snapshot.*`, `History.h` | Scene files (and their JSON, shared with the agent tools), undo/redo |
 | `Runtime/audio/` | Sounds in use, the mixer, the sound card, and `GameAudio`, which plays the sounds of a game |
-| `Runtime/script/` | Python: starting it, the module `oryn`, running the scripts of a game |
+| `Runtime/script/` | Python: starting it, the module `oryn`, running the scripts of a game; `Graph.*` turns graphs into Python |
+| `Editor/editor/GraphWindow.*`, `Canvas.*` | The window for graphs; the plane with nodes and lines that it shares with the animation editor |
 | `Runtime/physics/PhysicsWorld.*` | Rigid-body simulation used by play mode (Jolt) |
 | `Runtime/physics/Shapes.*`, `BodyOutlines.*` | The collision shape of each body, and the lines that show it |
 | `Runtime/navigation/` | Walkable ground and paths (Recast/Detour), and those who walk on it |

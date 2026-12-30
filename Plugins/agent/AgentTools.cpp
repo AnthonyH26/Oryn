@@ -23,6 +23,7 @@
 #include "scene/CameraDirector.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
+#include "script/Graph.h"
 #include "script/Scripting.h"
 #include "scene/SplitAreas.h"
 #include "terrain/TerrainEdit.h"
@@ -324,7 +325,7 @@ json makeEntityProperties() {
             {"scripts", component("Game code in Python that the entity runs while playing; see get_script_api",
                 {{"files", {{"type", "array"}, {"maxItems", 100}, {"description", "Replaces the whole list"},
                             {"items", {{"type", "object"}, {"required", {"file"}}, {"additionalProperties", false},
-                                       {"properties", {{"file", text(".py, absolute or relative to the scene file; see list_assets")},
+                                       {"properties", {{"file", text(".py or .graph, absolute or relative to the scene file; see list_assets")},
                                                        {"values", {{"type", "object"}, {"description", "Properties of the script (see read_script) that differ from its defaults: numbers, texts, true/false, [x, y, z], or {\"entity\": name or id}"}}}}}}}}}})},
             {"listener", component("The game is heard from here, instead of from the camera", json::object())},
             {"attachment", component("Follows a bone of its parent, such as a sword a hand. position, rotation and scale are then relative to the bone", {{"bone", text("Name from get_model")}})},
@@ -541,11 +542,15 @@ json makeDefinitions() {
              {{"model", text("Name or path from list_assets")}, {"position", vector3("Of the middle of its bottom. Default: a free spot")}, {"name", text("Of the top. Default: that of the file")}}, {"model"}),
         tool("preview_asset", "Preview asset", "Returns the thumbnail of an asset; for a sound, its loudness from start to end.", {{"asset", text("Name or path from list_assets")}}, {"asset"}, true),
         tool("get_script_api", "Get script API", "Returns everything that scripts in Python can use, as a stub file with explanations and an example. Read this before writing scripts.", {}, none, true),
-        tool("read_script", "Read script", "Returns the text of a script, the properties that can be set for each entity, and mistakes in its syntax.", {{"file", text("Name or path from list_assets")}}, {"file"}, true),
+        tool("get_graph_nodes", "Get graph nodes",
+             "Explains .graph files, scripts that are drawn with nodes and lines, and lists all kinds of nodes with their inputs and outputs. For people who do not write code: they can see and change such a graph in the editor. "
+             "Read this before writing one with write_script; everything else can be done better in Python.",
+             {{"search", text("Only nodes with this in their name, category or explanation, such as sound")}}, none, true),
+        tool("read_script", "Read script", "Returns the text of a script, the properties that can be set for each entity, and mistakes in it. For a .graph also the Python that it becomes.", {{"file", text("Name or path from list_assets")}}, {"file"}, true),
         tool("write_script", "Write script",
-             "Writes a script in the asset folder and checks its syntax. If the game is running, it goes on with the new code, and entities keep the values of their scripts. "
+             "Writes a script in the asset folder, Python (.py) or a graph (.graph, see get_graph_nodes), and checks it. If the game is running, it goes on with the new code, and entities keep the values of their scripts. "
              "Needs the permission of the user, as scripts can do anything on this computer that the user can.",
-             {{"file", text("Relative to the asset folder, such as scripts/door.py")}, {"source", text("The whole file")}, {"overwrite", flag("Required to replace a file that exists; read it first")}}, {"file", "source"}),
+             {{"file", text("Relative to the asset folder, such as scripts/door.py or scripts/door.graph")}, {"source", text("The whole file")}, {"overwrite", flag("Required to replace a file that exists; read it first")}}, {"file", "source"}),
         tool("set_asset_folder", "Set asset folder", "Changes the folder that list_assets and the editor's asset browser show. Remembered for the next start.",
              {{"path", text("Existing folder; in a project, one inside of it")}}, {"path"}),
         tool("move_asset", "Move asset",
@@ -862,6 +867,8 @@ private:
     std::vector<std::pair<EntityData, WorldTransform>> all_;
 };
 
+json graphNodes(const std::string& search);
+
 }  // namespace
 
 json AgentTools::run(const std::string& name, const json& args, std::string& summary) {
@@ -891,6 +898,10 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "get_script_api") {
         summary = "read the script API";
         return scripting::api();
+    }
+    if (name == "get_graph_nodes") {
+        summary = "read about graphs";
+        return graphNodes(args.value("search", ""));
     }
     if (name == "read_script") {
         const std::string path = scriptPath(args.at("file").get<std::string>());
@@ -2681,7 +2692,7 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
 std::string AgentTools::scriptPath(const std::string& name) const {
     const std::filesystem::path path = files::toPath(name), folder = files::toPath(host_.assets().folder());
     const std::string           full = files::normalized(files::toUtf8(path.is_absolute() ? path : folder / path));
-    if (files::extension(full) != ".py") throw std::runtime_error("the file must end in .py");
+    if (!isScriptFile(full)) throw std::runtime_error("the file must end in .py or .graph");
     return full;
 }
 
@@ -2700,8 +2711,54 @@ json AgentTools::readScript(const std::string& path) const {
     if (!info.error.empty()) j["error"] = info.error;
     if (!scripting::trusted(path)) j["note"] = "it does not run until the user has allowed the scripts of its folder, which the editor asks when they press Play, or \"Allow scripts\" in the agent bar";
     j["source"] = std::string(data.begin(), data.end());
+    if (files::extension(path) == ".graph") {
+        try {
+            const graph::Graph  g = graph::read(j["source"].get<std::string>());
+            const graph::Python p = graph::translate(g, files::fileName(path));
+            j["python"]           = p.text;
+            for (const graph::Problem& x : p.problems) j["problems"].push_back(x.node ? json{{"node", x.node}, {"problem", x.text}} : json{{"problem", x.text}});
+        } catch (const std::exception&) {  // described above
+        }
+    }
     return j;
 }
+
+namespace {
+
+json graphNodes(const std::string& search) {
+    const auto has = [&](const std::string& s) {
+        const auto same = [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); };
+        return std::search(s.begin(), s.end(), search.begin(), search.end(), same) != s.end();
+    };
+    json nodes = json::object();
+    for (const graph::Kind& k : graph::kinds()) {
+        if (!has(k.id) && !has(k.title) && !has(k.category) && !has(k.help)) continue;
+        // Short, as there are many: "name: type = default", with (value only) for those that cannot be linked.
+        json in = json::array(), out = json::array();
+        for (const graph::Pin& p : k.in) {
+            std::string s = p.name + ": " + graph::typeName(p.type);
+            if (p.type == graph::Type::Entity) s += " = this object";
+            else if (p.type != graph::Type::Flow && !p.value.is_null()) s += " = " + p.value.dump();
+            if (p.fixed) s += " (value only)";
+            for (size_t i = 0; i < p.choices.size(); ++i) s += (i ? ", " : "; one of ") + p.choices[i];
+            in.push_back(s);
+        }
+        for (const graph::Pin& p : k.out) out.push_back(p.name + ": " + graph::typeName(p.type));
+        json n = {{"title", k.title}, {"is", k.sort == graph::Kind::Sort::Event ? "event" : k.sort == graph::Kind::Sort::Action ? "action" : "value"}};
+        if (!in.empty()) n["in"] = std::move(in);
+        if (!out.empty()) n["out"] = std::move(out);
+        if (!k.help.empty()) n["help"] = k.help;
+        nodes[k.category][k.id] = std::move(n);
+    }
+    return {{"about", "JSON: {\"description\", \"everywhere\" (as in Script), \"variables\": [{\"name\", \"type\": number, bool, text, vector, entity or list, \"value\", \"hint\", \"shown\": false = not in the Inspector, \"shared\"}], "
+                      "\"nodes\": [{\"id\": number above 0, \"kind\", \"values\": {input: value without a link}, \"note\", \"at\": [x, y]}], \"links\": [[\"1.then\", \"4.do\"], [\"2.value\", \"4.degrees\"]]}. "
+                      "Events begin a chain of actions, linked from \"then\" (or yes, each, ...) to \"do\". An output of the flow leads to one action; several can lead to the same one. Values are linked from an output to an input of a type that fits; "
+                      "entity fits vector (its position), any and bool fit text, number and vector, everything fits text and bool. Leave out \"at\" and the nodes are arranged. Positions have y down; a node is 200 wide. Files are relative to the graph."},
+            {"example", json::parse(graph::starter())},
+            {"nodes", std::move(nodes)}};
+}
+
+}  // namespace
 
 json AgentTools::writeScript(const json& args, std::string& summary) {
     if (!writeScripts) {
@@ -2712,7 +2769,12 @@ json AgentTools::writeScript(const json& args, std::string& summary) {
     const auto        relative = files::toPath(path).lexically_relative(files::toPath(host_.assets().folder()));
     if (relative.empty() || *relative.begin() == "..") throw std::runtime_error("scripts can only be written in the asset folder, " + host_.assets().folder());
     if (!scripting::trusted(path)) throw std::runtime_error("the user has not allowed the scripts of this folder to run; ask them to press \"Allow scripts\" in the agent bar");
-    const std::string source = args.at("source").get<std::string>();
+    std::string source = args.at("source").get<std::string>();
+    if (files::extension(path) == ".graph") {  // so that people can read it, too
+        graph::Graph g = graph::read(source);
+        graph::arrange(g);
+        source = graph::write(g);
+    }
     if (source.size() > 1000000) throw std::runtime_error("the text is too long");
     std::error_code ec;
     const bool      existed = std::filesystem::exists(files::toPath(path), ec);
@@ -2727,6 +2789,7 @@ json AgentTools::writeScript(const json& args, std::string& summary) {
     scripting::forget(path);
     json result = readScript(path);
     result.erase("source");
+    result.erase("python");
     if (Runtime* runtime = host_.runtime(); runtime && runtime->scripts()) {
         const uint64_t before = runtime->eventCount();
         runtime->scripts()->reload();

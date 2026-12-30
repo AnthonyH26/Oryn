@@ -141,6 +141,7 @@ bool Editor::moveAsset(const std::string& from, const std::string& to, bool only
     moves::inMemory(plan.moved);
     history_.moved(scene_, plan.moved, &savedState_);
     listenPath_ = plan.moved.of(listenPath_);
+    graph_.moved(plan.moved);
     std::string problem;
     if (!(plan.project == project_) && !changeProject(plan.project, problem)) plan.notes.push_back("the project file could not be saved: " + problem);
     return true;
@@ -588,7 +589,7 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
         scene_.selected = entity;
         applyTexture(entity, guessTextureSlot(path), path);
     } else {
-        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .webp, .tga, .bmp, .ktx2, .hdr), sounds (.wav, .ogg, .mp3, .flac) and scripts (.py) can be dropped here", true);
+        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .webp, .tga, .bmp, .ktx2, .hdr), sounds (.wav, .ogg, .mp3, .flac) and scripts (.py, .graph) can be dropped here", true);
     }
 }
 

@@ -5,6 +5,7 @@
 #include "project/Project.h"
 #include "assets/AssetDatabase.h"
 #include "editor/Canvas.h"
+#include "editor/GraphWindow.h"
 #include "editor/Recovery.h"
 #include "check/SceneCheck.h"
 #include "core/InputDevices.h"
@@ -224,8 +225,9 @@ private:
     void initScripts();
     void updateScripts(const std::vector<std::string>& changed);  // takes over changed files, and shows errors
     bool addScript(entt::entity entity, const std::string& path);
-    void createScript(entt::entity entity, std::string name);
-    void openScript(const std::string& path);  // in another program
+    std::string createScript(std::string name);  // .py or .graph; returns its path, or "" if there is a problem
+    void openScript(const std::string& path);    // in another program, or as a graph
+    GraphWindow::Host graphHost();
     void writeScriptHints(const std::string& folder) const;
     void trustFolders(const std::vector<std::string>& folders);
     std::vector<std::string> untrustedFolders() const;  // of scripts in the scene that the user has not allowed to run
@@ -560,6 +562,8 @@ private:
     double                              nextScriptCheck_ = 0.0;
     uint64_t                            errorsSeen_ = 0;
     std::string                         newScript_;
+    bool                                newGraph_ = false;  // instead of Python
+    GraphWindow                         graph_{graphHost()};
 
     // The hierarchy.
     int                          rowWithMenu_ = -1;

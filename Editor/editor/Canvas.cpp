@@ -6,6 +6,11 @@
 #include <cmath>
 
 namespace ui {
+namespace {
+
+float unit() { return px(100.0f) / 100.0f; }  // px() rounds to whole pixels
+
+}  // namespace
 
 void Canvas::begin(const char* id, ImVec2 size) {
     size.x = std::max(size.x, px(40)), size.y = std::max(size.y, px(40));
@@ -52,17 +57,17 @@ void Canvas::fit(glm::vec2 low, glm::vec2 high) {
     fitted = true;
     centre = (low + high) * 0.5f;
     const glm::vec2 room = high - low + 60.0f;
-    zoom   = std::clamp(std::min(size_.x / px(room.x), size_.y / px(room.y)), 0.25f, 1.0f);
+    zoom   = std::clamp(std::min(size_.x / room.x, size_.y / room.y) / unit(), 0.25f, 1.0f);
 }
 
-float Canvas::scale(float v) const { return px(v) * zoom; }
+float Canvas::scale(float v) const { return v * unit() * zoom; }
 ImVec2 Canvas::toScreen(glm::vec2 p) const {
     const glm::vec2 d = (p - centre) * scale(1.0f);
     return ImVec2(min_.x + size_.x * 0.5f + d.x, min_.y + size_.y * 0.5f + d.y);
 }
 glm::vec2 Canvas::toPlane(ImVec2 p) const { return centre + glm::vec2(p.x - min_.x - size_.x * 0.5f, p.y - min_.y - size_.y * 0.5f) / scale(1.0f); }
 
-float Canvas::textWidth(const std::string& text, float size) const { return ImGui::GetFont()->CalcTextSizeA(px(size), FLT_MAX, 0.0f, text.c_str()).x / px(1); }
+float Canvas::textWidth(const std::string& text, float size) const { return ImGui::GetFont()->CalcTextSizeA(size * unit(), FLT_MAX, 0.0f, text.c_str()).x / unit(); }
 
 void Canvas::text(glm::vec2 at, const std::string& text, ImU32 colour, float size, float width) const {
     const float letters = scale(size);

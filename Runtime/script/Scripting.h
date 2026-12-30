@@ -1,6 +1,7 @@
 #pragma once
 
-// Game code in Python. A script is a .py file with a class that derives from oryn.Script; entities run it by their Scripts
+// Game code in Python. A script is a .py file with a class that derives from oryn.Script, or a .graph file that is translated to
+// one (see Graph.h); entities run it by their Scripts
 // component. The language comes with the engine, in the folder python/ beside the program. Main thread only.
 // What scripts can use is described in oryn.pyi.
 

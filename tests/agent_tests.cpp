@@ -919,6 +919,21 @@ void testScriptTools() {
     r = call("list_assets", {{"type", "script"}});
     CHECK(!call.failed && r["assets"].size() == 1 && r["assets"][0]["class"] == "Lift" && r["assets"][0]["description"] == "Goes up.");
 
+    // Graphs: the nodes explain themselves, and mistakes are named.
+    r = call("get_graph_nodes");
+    CHECK(!call.failed && r["nodes"].size() > 8 && r["nodes"]["Flow"].contains("if") && r["example"]["nodes"].size() == 4);
+    CHECK(call("get_graph_nodes", {{"search", "sound"}})["nodes"]["Effects"].contains("play_sound") && !call.text.empty() && call.text.find("raycast") == std::string::npos);
+    r["example"]["nodes"][0].erase("at");
+    r = call("write_script", {{"file", "scripts/turn.graph"}, {"source", r["example"].dump()}});
+    CHECK(!call.failed && r["class"] == "Turn" && r["properties"].size() == 1 && r["properties"][0]["name"] == "speed" && !r.contains("problems") && !r.contains("error"));
+    r = call("read_script", {{"file", "scripts/turn.graph"}});
+    CHECK(!call.failed && r["python"].get<std::string>().find("self.entity.rotate(") != std::string::npos && json::parse(r["source"].get<std::string>())["nodes"][0].contains("at"));
+    call("write_script", {{"file", "scripts/turn.graph"}, {"source", "{\"nodes\": 1"}, {"overwrite", true}});
+    CHECK(call.failed);
+    r = call("write_script", {{"file", "scripts/turn.graph"}, {"source", R"({"nodes": [{"id": 1, "kind": "start"}, {"id": 2, "kind": "fly"}], "links": [["1.then", "2.do"]]})"}, {"overwrite", true}});
+    CHECK(!call.failed && r["problems"].size() == 1 && r["problems"][0]["node"] == 2);
+    std::filesystem::remove(dir / "scripts" / "turn.graph");
+
     // On entities: values are checked, entities are given by name.
     const std::string path  = files::normalized((dir / "scripts" / "lift.py").string());
     auto              files = [&](const json& values) { return json{{"files", {{{"file", path}, {"values", values}}}}}; };

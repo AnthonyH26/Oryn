@@ -1,6 +1,7 @@
 #include "script/Scripting.h"
 
 #include "assets/Files.h"
+#include "script/Graph.h"
 #include "script/ScriptHost.h"
 
 #include <nanobind/stl/string.h>
@@ -10,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <set>
 #include <thread>
@@ -178,6 +180,19 @@ const Property* ScriptInfo::find(const std::string& name) const {
     return it == properties.end() ? nullptr : &*it;
 }
 
+GraphSource ofGraph(const std::string& path) {
+    const std::vector<uint8_t> data = files::read(path);
+    const graph::Graph         g    = graph::read({data.begin(), data.end()});
+    graph::Python              p    = graph::translate(g, files::fileName(path));
+    GraphSource                source{std::move(p.text)};
+    for (const int node : p.nodes) source.places.push_back(graph::titleOf(g, node));
+    if (!p.problems.empty()) {
+        const graph::Problem& first = p.problems.front();
+        source.problem              = (first.node ? graph::titleOf(g, first.node) + ": " : "") + first.text;
+    }
+    return source;
+}
+
 void forget(const std::string& path) { infos().erase(files::normalized(path)); }
 
 const ScriptInfo& describe(const std::string& requested) {
@@ -187,8 +202,12 @@ const ScriptInfo& describe(const std::string& requested) {
     if (!added) return info;
     if (!start(info.error)) return info;
     try {
-        const std::vector<uint8_t> data = files::read(path);
+        const bool  drawn = files::extension(path) == ".graph";
+        GraphSource made;
+        if (drawn) made = ofGraph(path);
+        const std::vector<uint8_t> data = drawn ? std::vector<uint8_t>() : files::read(path);
         std::string                source(data.begin(), data.end());
+        if (drawn) source = std::move(made.text);
         if (source.starts_with("\xEF\xBB\xBF")) source.erase(0, 3);
         nb::object text = nb::steal(PyUnicode_DecodeUTF8(source.data(), static_cast<Py_ssize_t>(source.size()), "strict"));
         if (!text.is_valid()) {
@@ -200,6 +219,10 @@ const ScriptInfo& describe(const std::string& requested) {
         info.className   = j.at("class");
         info.description = j.at("description");
         info.error       = j.at("error");
+        // Only code that somebody has written into a node can still be wrong.
+        if (const int line = drawn && info.error.starts_with("line ") ? std::atoi(info.error.c_str() + 5) : 0; line > 0 && line <= static_cast<int>(made.places.size()) && !made.places[static_cast<size_t>(line) - 1].empty())
+            info.error.replace(0, info.error.find(':'), made.places[static_cast<size_t>(line) - 1]);
+        if (!made.problem.empty()) info.error = made.problem;
         info.callbacks   = j.at("callbacks").get<std::vector<std::string>>();
         for (const json& p : j.at("properties")) {
             Property          out{.name = p.at("name")};
@@ -235,19 +258,8 @@ std::string api() {
 }
 
 std::string starter(const std::string& fileName) {
-    std::string name;
-    bool        upper = true;
-    for (const char c : fileName.substr(0, fileName.rfind('.'))) {  // my_door.py -> MyDoor
-        if (!std::isalnum(static_cast<unsigned char>(c)) || static_cast<unsigned char>(c) > 127) {
-            upper = true;
-            continue;
-        }
-        name += upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
-        upper = false;
-    }
-    if (name.empty() || std::isdigit(static_cast<unsigned char>(name[0]))) name = "Script" + name;
-    if (name == "Script") name = "MyScript";
-    return "from oryn import Script, Vec3, game, input\n\n\nclass " + name +
+    if (files::extension(fileName) == ".graph") return graph::starter();
+    return "from oryn import Script, Vec3, game, input\n\n\nclass " + graph::className(fileName) +
            "(Script):\n    speed = 90.0  # degrees per second\n\n    def start(self):\n        pass\n\n"
            "    def update(self, dt):\n        self.entity.rotate((0, 1, 0), self.speed * dt)\n";
 }

@@ -15,6 +15,7 @@ _CALLBACKS = ("start", "update", "on_collision", "on_collision_end", "on_trigger
               "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_setting",
               "on_connected", "on_disconnected", "on_player_join", "on_player_leave", "on_message", "on_load", "on_destroy")
 _folders = set()
+_places = {}  # of .graph files: for each line of the Python that they became, the node that it comes from
 
 
 class Script:
@@ -48,16 +49,29 @@ class _Output:
 _sys.stdout = _sys.stderr = _Output()
 
 
+class _GraphError(Exception):
+    pass
+
+
+def _place(path, line, function=""):
+    file, places = _os.path.basename(path), _places.get(path, ())
+    if line and line <= len(places):
+        return f"{file}, {places[line - 1]}: " if places[line - 1] else f"{file}: "
+    return f"{file}, line {line}{function}: "
+
+
 def _problem(error):
+    if isinstance(error, _GraphError):
+        return str(error), str(error)
     where = ""
     if isinstance(error, SyntaxError) and error.filename:
-        where = f"{_os.path.basename(error.filename)}, line {error.lineno}: "
+        where = _place(error.filename, error.lineno)
     else:
         for frame in reversed(_traceback.extract_tb(error.__traceback__)):
             if frame.filename.startswith("<") or _os.path.dirname(frame.filename) not in _folders:
                 continue
             function = "" if frame.name == "<module>" else f", in {frame.name}"
-            where = f"{_os.path.basename(frame.filename)}, line {frame.lineno}{function}: "
+            where = _place(frame.filename, frame.lineno, function)
             break
     message = error.msg if isinstance(error, SyntaxError) else str(error)
     summary = where + type(error).__name__ + (": " + message if message else "")
@@ -74,6 +88,20 @@ def _forget_modules():
             del _sys.modules[name]
 
 
+def _read(path):
+    if not path.endswith(".graph"):
+        with open(path, encoding="utf-8-sig") as f:
+            return f.read()
+    try:
+        source, _places[path], problem = _graph(path)
+    except Exception as error:
+        problem = str(error)
+    if problem:
+        raise _GraphError(f"{_os.path.basename(path)}, {problem}")
+    _linecache.cache[path] = (len(source), None, source.splitlines(True), path)  # for the details of errors
+    return source
+
+
 def _load(path):
     """Runs a file and returns its class."""
     folder, file = _os.path.split(path)
@@ -83,8 +111,7 @@ def _load(path):
         _sys.path.append(folder)  # so that scripts can import each other
     module = _sys.modules.get(name)
     if module is None or _os.path.normcase(getattr(module, "__file__", None) or "") != _os.path.normcase(path):
-        with open(path, encoding="utf-8-sig") as f:
-            source = f.read()
+        source = _read(path)
         module = _types.ModuleType(name)
         module.__file__ = path
         own = name not in _sys.stdlib_module_names and name not in _sys.builtin_module_names and name != "oryn"
@@ -185,7 +212,7 @@ def _own(thing):
 def _find(module, name):
     found = _sys.modules.get(module)
     if found is None or _os.path.dirname(getattr(found, "__file__", None) or "") not in _folders:
-        raise LookupError(f"there is no script {module}.py any more")
+        raise LookupError(f"there is no script {module if module.endswith(".graph") else module + ".py"} any more")
     for part in name.split("."):
         found = getattr(found, part)
     if not _own(found):
@@ -296,7 +323,7 @@ def _save(scripts, functions, data, carry):
         for name, v in list(vars(script).items()):
             if name == "entity":
                 continue
-            s.where, s.quiet = f"Saved game: {type(script).__module__}.py: self.{name}", name.startswith("_")  # those know what they do
+            s.where, s.quiet = f"Saved game: {_os.path.basename(getattr(_sys.modules.get(type(script).__module__), "__file__", None) or "?")}: self.{name}", name.startswith("_")  # those know what they do
             v = s.value(v)
             if v is not _SKIP:
                 found[name] = v
@@ -306,7 +333,7 @@ def _save(scripts, functions, data, carry):
         s.where, s.quiet = "", True
         v = s.value(f)
         if v is _SKIP:
-            place = f"{_os.path.basename(code.co_filename)}, line {code.co_firstlineno}: " if code else ""
+            place = _place(code.co_filename, code.co_firstlineno) if code else ""
             s.problems.append(f"Saved game: {place}this timer or listener will be gone, as only methods of scripts and other functions with a name can be saved")
         state["functions"].append(None if v is _SKIP else v)
     s.where, s.quiet = "Saved game: game.data" if not carry else "game.data", False

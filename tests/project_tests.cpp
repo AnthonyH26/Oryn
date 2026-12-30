@@ -477,7 +477,15 @@ void testServerBuild() {
     f.options.project.multiplayer.kind = Project::Multiplayer::Kind::PeerToPeer;
     CHECK(errorOf([&] { f.build(); }).find("dedicated") != std::string::npos && !fs::exists(files::toPath(f.options.output)));
     f.options.project.multiplayer.kind = Project::Multiplayer::Kind::Both;
+    // A graph, and what its nodes use.
+    const Project& p = f.options.project;
+    writeFile(files::toPath(p.path("assets/scripts/door.graph")), std::string(R"({"nodes": [{"id": 1, "kind": "start"}, {"id": 2, "kind": "place", "values": {"file": "../box.prefab"}}], "links": [["1.then", "2.do"]]})"));
+    writeFile(files::toPath(p.path("assets/box.prefab")), json{{"prefab", 1}, {"version", 6}, {"next", 2}, {"entities", {{{"id", 1}, {"name", "Box"}, {"mesh", {{"shape", "Cube"}}}}}}}.dump());
+    json scene = json::parse(textOf(files::toPath(p.path("scenes/Main.scene"))));
+    scene["entities"][1]["scripts"]["files"][0]["file"] = "../assets/scripts/door.graph";
+    writeFile(files::toPath(p.path("scenes/Main.scene")), scene.dump());
     const GameBuildResult r            = f.build();
+    CHECK(f.has("game/assets/scripts/door.graph") && f.has("game/assets/box.prefab"));
     CHECK(fs::path(r.program).filename() == "Test Game Server.exe" && f.has("Test Game Server.exe") && f.has("game/server.txt") && !f.has("Test Game.exe"));
     CHECK(!f.has("game/assets/bricks.png") && !f.has("game/external") && f.has("game/assets/models/robot.glb") && f.has("game/assets/scripts/play.py") && f.has("game/assets/sounds/chime.wav"));
     SceneState  state;
@@ -787,6 +795,7 @@ void testMoving() {
     writeFile(files::toPath(p.path("assets/models/hut.mtl")), std::string("newmtl a\nmap_Kd -s 2 2 ../textures/old/wall one.png\n"));
     writeFile(files::toPath(p.path("assets/scripts/tools.py")), std::string("def f(): pass\n"));
     writeFile(files::toPath(p.path("assets/scripts/build.py")), std::string("from oryn import Script\nfrom tools import f\n\nWALL = '../textures/old/wall one.png'\n"));
+    writeFile(files::toPath(p.path("assets/scripts/door.graph")), std::string(R"({"nodes": [{"id": 1, "kind": "sound_file", "values": {"file": "../textures/old/wall one.png"}, "note": "wall one.png"}]})"));
     const std::string untouched = "{ \"version\": 6,   \"entities\": [] }";
     writeFile(files::toPath(p.path("scenes/Empty.scene")), untouched);
     put("scenes/Main.scene", {{"version", 6}, {"entities", {
@@ -829,13 +838,14 @@ void testMoving() {
 
     const int  textures = TextureLibrary::count(), models = MeshLibrary::count(), id = scene.registry().get<Surface>(find("Own")).colorMap.id;
     const auto look = moves::plan(p, "textures/old", "pictures/new");
-    CHECK(look.corrected.size() == 5 && look.notes.size() == 1 && look.notes[0].find("build.py") != std::string::npos && look.notes[0].ends_with("line 4") && has("assets/textures/old/wall one.png"));
+    CHECK(look.corrected.size() == 6 && look.notes.size() == 1 && look.notes[0].find("build.py") != std::string::npos && look.notes[0].ends_with("line 4") && has("assets/textures/old/wall one.png"));
     move("textures/old", "pictures/new");
     CHECK(has("assets/pictures/new/wall one.png") && !has("assets/textures/old") && p.include[0] == "assets/pictures/new" && loadProject(p.filePath()) == p);
     CHECK(read("assets/wall.material")["colorMap"] == "pictures/new/wall one.png" && read("assets/lamp.prefab")["entities"][0]["material"]["colorMap"] == "pictures/new/wall one.png");
     CHECK(read("assets/models/house.gltf")["images"][0]["uri"] == "../pictures/new/wall%20one.png" && read("assets/models/house.gltf")["images"][1]["uri"] == "data:image/png;base64,AA==");
     CHECK(textOf(files::toPath(p.path("assets/models/hut.mtl"))) == "newmtl a\nmap_Kd -s 2 2 ../pictures/new/wall one.png\n");
     CHECK(textOf(files::toPath(p.path("scenes/Empty.scene"))) == untouched);
+    CHECK(read("assets/scripts/door.graph")["nodes"][0]["values"]["file"] == "../pictures/new/wall one.png" && read("assets/scripts/door.graph")["nodes"][0]["note"] == "wall one.png");
     json main = read("scenes/Main.scene");
     CHECK(main["entities"][1]["material"]["colorMap"] == "../assets/pictures/new/wall one.png" && main["entities"][3]["prefab"]["changes"]["material"]["normalMap"] == "../assets/pictures/new/wall one.png");
     CHECK(main["entities"][1]["scripts"]["files"][0]["values"]["what"] == "../pictures/new/wall one.png" && main["entities"][1]["scripts"]["files"][0]["values"]["say"] == "wall one");

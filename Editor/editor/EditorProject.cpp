@@ -184,6 +184,7 @@ void Editor::openProjectOf(const std::string& path) {
 void Editor::useProject(Project project) {
     stopPlaying();
     stopNavigating();
+    graph_.close();
     project_ = std::move(project);
     project_.use();
     loadFlySpeed();

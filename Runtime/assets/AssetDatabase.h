@@ -11,7 +11,7 @@
 
 enum class AssetType { Model, Texture, Sound, Script, Prefab, Material };
 
-bool isScriptFile(const std::string& path);  // Python
+bool isScriptFile(const std::string& path);  // Python, or a graph that becomes that
 
 struct AssetInfo {
     enum class State { Pending, Ready, Failed };

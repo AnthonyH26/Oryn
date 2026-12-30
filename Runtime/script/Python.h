@@ -32,6 +32,13 @@ private:
 ScriptHost*                  currentHost();    // null outside of games
 const std::filesystem::path& currentFolder();  // of the script that is running: file names are relative to it
 
+struct GraphSource {
+    std::string              text;    // in Python
+    std::vector<std::string> places;  // for each line, the node that it comes from, such as "node 3 (Push)"; "" = none
+    std::string              problem;
+};
+GraphSource ofGraph(const std::string& path);  // throws std::exception if it cannot be read
+
 struct Problem {
     std::string summary;  // one line: file, line, function and message
     std::string details;  // with all calls that led there

@@ -17,7 +17,7 @@ namespace {
 const wchar_t kSceneFilter[] = L"Scenes (*.scene)\0*.scene\0All files\0*.*\0";
 const wchar_t kModelFilter[] = L"Models (*.glb, *.gltf, *.obj)\0*.glb;*.gltf;*.obj\0";
 const wchar_t kSoundFilter[] = L"Sounds (*.wav, *.ogg, *.mp3, *.flac)\0*.wav;*.ogg;*.mp3;*.flac\0";
-const wchar_t kScriptFilter[] = L"Scripts (*.py)\0*.py\0";
+const wchar_t kScriptFilter[] = L"Scripts (*.py, *.graph)\0*.py;*.graph\0";
 const wchar_t kProjectFilter[] = L"Oryn projects (*.oryn)\0*.oryn\0";
 const wchar_t kTextureFilter[] = L"Images (*.png, *.jpg, *.webp, *.tga, *.bmp, *.ktx2, *.hdr)\0*.png;*.jpg;*.jpeg;*.webp;*.tga;*.bmp;*.ktx2;*.hdr\0";
 

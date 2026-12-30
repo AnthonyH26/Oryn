@@ -10,6 +10,7 @@
 #include "scene/Materials.h"
 #include "scene/Prefabs.h"
 #include "scene/SceneJson.h"
+#include "script/Graph.h"
 
 #include <algorithm>
 #include <chrono>
@@ -85,6 +86,16 @@ public:
                 if (const auto a = own->find("animation"); a != own->end()) rename(*a, renamed);
             }
         }
+    }
+
+    // Files that nodes and variables name; those are relative to the graph.
+    void graph(graph::Graph& g) {
+        const auto text = [&](json& v) {
+            if (!v.is_string() || v.get_ref<const std::string&>().size() > 500 || files::extension(v.get<std::string>()).empty()) return;
+            if (const auto now = of(v.get<std::string>(), true)) v = *now, changed_ = true;
+        };
+        for (graph::Node& n : g.nodes) for (auto& [name, v] : n.values) if (name != "code") text(v);
+        for (graph::Variable& v : g.variables) text(v.value);
     }
 
     void gltf(json& file) {
@@ -208,6 +219,11 @@ std::string corrected(const Moved& moved, const std::string& path, const std::st
     Correction        c(moved, path);
     const std::string kind = files::extension(path);
     if (kind == ".obj" || kind == ".mtl") return c.lines(text);
+    if (kind == ".graph") {
+        graph::Graph g = graph::read(text);
+        c.graph(g);
+        return c.changed() ? graph::write(g) : text;
+    }
     if (!SceneJson::harmless(text)) throw std::runtime_error("it is damaged");
     json file = json::parse(text);
     if (!file.is_object()) return text;
@@ -231,7 +247,7 @@ std::string mentions(const Moved& moved, const std::string& path, const std::str
     static const std::regex kNames(R"re("([^"\n\\]{1,500}\.[A-Za-z0-9]{2,8})"|'([^'\n\\]{1,500}\.[A-Za-z0-9]{2,8})')re");
     static const std::regex kImport(R"re(^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_.]*))re");
     const Correction        c(moved, path);
-    const bool              module = isScriptFile(moved.from);
+    const bool              module = files::extension(moved.from) == ".py";
     std::string             lines;
     int                     number = 0, found = 0;
     for (size_t at = 0; at < text.size();) {
@@ -298,7 +314,7 @@ Plan plan(const Project& project, const std::string& requested, const std::strin
             continue;
         }
         const std::string kind = files::extension(name);
-        if (kind == ".scene" || kind == ".prefab" || kind == ".material" || kind == ".gltf" || kind == ".obj" || kind == ".mtl" || kind == ".py") paths.push_back(files::normalized(files::toUtf8(it->path())));
+        if (kind == ".scene" || kind == ".prefab" || kind == ".material" || kind == ".gltf" || kind == ".obj" || kind == ".mtl" || kind == ".py" || kind == ".graph") paths.push_back(files::normalized(files::toUtf8(it->path())));
     }
     if (ec) throw std::runtime_error("the project folder cannot be read: " + ec.message());
 

@@ -5,17 +5,12 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Editor](#1-editor) | **Next.** Working faster, and visual tools |
-| 2 | [Automatic builds and tests](#2-automatic-builds-and-tests) | Comes last |
+| **1** | [Automatic builds and tests](#1-automatic-builds-and-tests) | Comes last, after the small steps |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, larger worlds, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer. Refinements are listed there |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, larger worlds, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer, tools of the editor. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
-
-## 1. Editor
-
-- [ ] **Visual scripting**: a node graph on the same gameplay API as Python.
 
 ## Alongside the rest
 
@@ -28,7 +23,7 @@ Later:
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
 
-## 2. Automatic builds and tests
+## 1. Automatic builds and tests
 
 The last thing to do, once everything else is in place.
 
@@ -145,6 +140,15 @@ and line, a time limit, asking before scripts from elsewhere run, and tools for 
 - [ ] **Editor tools in Python**: scripts only run in games so far.
 - [ ] **Less to ship**: leave out parts of Python that a game does not use; it is 16 of the 30 MB of a small game.
 
+### Scripts as graphs
+
+Done: scripts drawn with nodes and lines, which become Python: 139 nodes, an editor with search, undo and a view of the Python, errors that name the node, values in the Inspector,
+changes while the game runs, saved games, finished games, and tools for agents.
+
+- [ ] **Seeing it run**: which nodes are being done and what the values are, while the game plays.
+- [ ] **Graphs in graphs**: nodes that are used together as one node of your own. *Function* and *Call function* do some of it.
+- [ ] **Try it with several players**: the nodes for playing together are tested only as the Python that they become.
+
 ### Projects and standalone builds
 
 Done: project folders with settings, recent files and tools for agents; `Editor/`, `Runtime/` and `Plugins/`; finished games with only the assets that are
@@ -162,7 +166,7 @@ used, prepared for fast loading; going from scene to scene.
 Done: several entities selected, moved and changed together, copy and paste between scenes, groups, search in the hierarchy, hiding, lining up, and a list of the undo steps
 that says what was done and whether an agent did it. Files that are renamed or moved in the Assets panel, with everything in the project that uses them.
 
-- [ ] **Scripts that name a moved file** are only pointed out. Scenes cannot be renamed like this yet.
+- [ ] **Scripts in Python that name a moved file** are only pointed out. Scenes cannot be renamed like this yet.
 
 ### Editor camera, recovery
 

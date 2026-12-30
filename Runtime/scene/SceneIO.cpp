@@ -851,7 +851,7 @@ void read(const json& j, Scripts& c, Context& ctx) {
         ScriptFile        f;
         std::error_code   ec;
         if (!file.empty()) f.path = absolutePath(file, ctx.dir);
-        if (!file.empty() && files::extension(f.path) != ".py") throw std::runtime_error("\"" + file + "\" is not a .py file");
+        if (!file.empty() && files::extension(f.path) != ".py" && files::extension(f.path) != ".graph") throw std::runtime_error("\"" + file + "\" is not a .py or .graph file");
         if (!file.empty() && !std::filesystem::exists(files::toPath(f.path), ec)) ctx.warning = "Script \"" + file + "\" is missing";
         if (item.is_object() && item.contains("values")) for (const auto& [name, value] : item["values"].items()) SceneJson::read(value, f.values[name]);
         if (std::any_of(c.files.begin(), c.files.end(), [&](const ScriptFile& other) { return other.path == f.path; })) throw std::runtime_error("\"" + file + "\" is there twice");

@@ -35,7 +35,10 @@ bool isCompanion(const std::string& path) {
 
 }  // namespace
 
-bool isScriptFile(const std::string& path) { return files::extension(path) == ".py"; }
+bool isScriptFile(const std::string& path) {
+    const std::string ext = files::extension(path);
+    return ext == ".py" || ext == ".graph";
+}
 
 struct AssetDatabase::Shared {
     std::mutex              mutex;

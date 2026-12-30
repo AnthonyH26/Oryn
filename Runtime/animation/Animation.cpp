@@ -984,7 +984,7 @@ bool animation::preview(Scene& scene, entt::entity e, const Look& look) {
             next.faded = std::clamp(look.fade, 0.0f, 1.0f);
             s.layers[layer].push_back(next);
         }
-        for (const auto& [parameter, value] : look.values) if (const int i = findParameter(*a, parameter); i >= 0) s.parameters[static_cast<size_t>(i)] = value;
+        for (const auto& [parameter, value] : look.values) if (const int known = findParameter(*a, parameter); known >= 0) s.parameters[static_cast<size_t>(known)] = value;
         s.preview       = true;
         *i.state        = std::move(s);
         show(i, scene, 0.0f, nullptr);

@@ -580,6 +580,9 @@ NB_MODULE(oryn, m) {
         propertiesOf(key);
         return Component{{id, host().serial()}, key}; });
     m.def("_route", [](nb::handle self, const std::string& function, const std::string& where, bool anybody, nb::handle arguments) { return host().route(self, function, where, anybody, arguments); });
+    m.def("_graph", [](const std::string& path) {
+        GraphSource s = ofGraph(path);
+        return nb::make_tuple(s.text, s.places, s.problem); });
     m.def("_component_of", [](const Component& c) { return std::pair(c.entity.id, c.key); });
 
     nb::class_<PyGame>(m, "Game")

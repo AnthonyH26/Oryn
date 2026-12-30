@@ -171,6 +171,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawInput();
     drawEvents();
     drawAnimationWindow();
+    graph_.draw();
     drawMixer();
     drawLayers();
     drawSavedGames();
@@ -361,6 +362,8 @@ void Editor::drawMenuBar() {
         ImGui::MenuItem("Performance", nullptr, &showPerformance_);
         ImGui::MenuItem("Animation", nullptr, &showAnimation_);
         ImGui::SetItemTooltip("States, transitions, layers and more of the selected object");
+        ImGui::MenuItem("Graph", nullptr, &graph_.shown);
+        ImGui::SetItemTooltip("Scripts that are drawn instead of written");
         ImGui::MenuItem("Game Events", nullptr, &showEvents_);
         ImGui::SetItemTooltip("Collisions, triggers and messages of the running game");
         ImGui::MenuItem("Input Mapping", nullptr, &showInput_);
@@ -1820,6 +1823,7 @@ void Editor::handleShortcuts() {
         if (ImGui::IsKeyPressed(ImGuiKey_O, false)) return request(FileAction::Open);
         if (playing()) return;
         if (ImGui::IsKeyPressed(ImGuiKey_S, false)) save(io.KeyShift);
+        else if (graph_.focused()) return;  // the rest is for what is drawn there
         else if (ImGui::IsKeyPressed(ImGuiKey_Z)) io.KeyShift ? history_.redo(scene_) : history_.undo(scene_);
         else if (ImGui::IsKeyPressed(ImGuiKey_Y)) history_.redo(scene_);
         else if (ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelected();
@@ -1830,6 +1834,7 @@ void Editor::handleShortcuts() {
         else if (ImGui::IsKeyPressed(ImGuiKey_A, false)) selectAll();
         return;
     }
+    if (graph_.focused() && !playing()) return;
     if (!playing() && ImGui::IsKeyPressed(ImGuiKey_F, false)) focusSelected();
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         if (playing() && scene_.environment.input.uses(InputSource::Escape)) {}  // it is the game's; Ctrl+P also frees the mouse

@@ -150,9 +150,11 @@ void Editor::updateScripts(const std::vector<std::string>& changed) {
     if (!now.empty()) {
         for (const std::string& path : now) scripting::forget(path);
         std::string error;
+        const bool  drawn = graph_.shown && now.size() == 1 && now[0] == graph_.path();  // says itself what is wrong
         for (const std::string& path : now) if (const std::string& e = scripting::describe(path).error; !e.empty() && e.find("no class") == std::string::npos) error = files::fileName(path) + ", " + e;
         if (runtime_ && runtime_->scripts()) runtime_->scripts()->reload();
-        if (!error.empty()) notify(error, true);
+        if (drawn) {}
+        else if (!error.empty()) notify(error, true);
         else notify(now.size() == 1 ? "Reloaded " + files::fileName(now[0]) : "Reloaded " + std::to_string(now.size()) + " scripts");
     }
 
@@ -187,6 +189,7 @@ void Editor::writeScriptHints(const std::string& folder) const {
 }
 
 void Editor::openScript(const std::string& path) {
+    if (files::extension(path) == ".graph") return graph_.open(path);
     writeScriptHints(folderOf(path));
     if (!FileDialog::openTextEditor(window_.handle(), path)) notify("No program was found to edit " + files::fileName(path) + " with", true);
 }
@@ -208,19 +211,38 @@ bool Editor::addScript(entt::entity e, const std::string& requested) {
     return true;
 }
 
-void Editor::createScript(entt::entity e, std::string name) {
-    if (files::extension(name) != ".py") name += ".py";
+std::string Editor::createScript(std::string name) {
+    if (!isScriptFile(name)) name += ".py";
     const std::string folder = files::normalized(assets_->folder() + "/scripts"), path = files::normalized(folder + "/" + name);
     std::error_code   ec;
-    if (std::filesystem::exists(files::toPath(path), ec)) return notify(name + " exists already", true);
+    if (std::filesystem::exists(files::toPath(path), ec)) return notify(name + " exists already", true), "";
     std::filesystem::create_directories(files::toPath(folder), ec);
     std::ofstream out(files::toPath(path), std::ios::binary);
     out << scripting::starter(name);
-    if (!out.flush()) return notify("The script could not be written to " + folder, true);
+    if (!out.flush()) return notify("The script could not be written to " + folder, true), "";
     out.close();
     scripting::forget(path);
-    addScript(e, path);
-    openScript(path);
+    return path;
+}
+
+GraphWindow::Host Editor::graphHost() {
+    GraphWindow::Host h;
+    h.notify  = [this](const std::string& text, bool problem) { notify(text, problem); };
+    h.changed = [](const std::string& path) { scripting::forget(path); };
+    h.create  = [this](const std::string& name) { return createScript(name); };
+    h.user    = [this] { return playing() || scene_.selected == entt::null ? "" : scene_.name(scene_.selected); };
+    h.use     = [this](const std::string& path) { if (!playing() && scene_.selected != entt::null) changeSelected([&] { addScript(scene_.selected, path); }); };
+    h.names   = [this](GraphWindow::Names what) {
+        std::vector<std::string> list;
+        if (what == GraphWindow::Names::Entities) for (const entt::entity e : scene_.entities()) list.push_back(scene_.name(e));
+        else if (what == GraphWindow::Names::Actions) for (const InputAction& a : scene_.environment.input.actions) list.push_back(a.name);
+        else for (const AssetInfo& a : assets_->assets()) {
+            const bool fits = what == GraphWindow::Names::Graphs ? files::extension(a.path) == ".graph" : what == GraphWindow::Names::Prefabs ? a.type == AssetType::Prefab : a.type == AssetType::Sound;
+            if (fits) list.push_back(a.path);
+        }
+        return list;
+    };
+    return h;
 }
 
 // ---- Inspector ----
@@ -338,7 +360,8 @@ void Editor::drawScripts(entt::entity e) {
     }
     if (ImGui::BeginPopup("new")) {
         ImGui::TextUnformatted("Name of the script");
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        const bool first = ImGui::IsWindowAppearing();
+        if (first) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(ui::px(200));
         const bool enter = ImGui::InputTextWithHint("##name", "my_script", &newScript_, ImGuiInputTextFlags_EnterReturnsTrue);
         const bool valid = !newScript_.empty() && std::all_of(newScript_.begin(), newScript_.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; }) &&
@@ -347,9 +370,13 @@ void Editor::drawScripts(entt::entity e) {
         ImGui::BeginDisabled(!valid);
         const bool create = ImGui::Button("Create");
         ImGui::EndDisabled();
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::Checkbox("As a graph", &newGraph_);
+        ImGui::PopStyleVar();
+        ImGui::SetItemTooltip("Drawn with nodes and lines, instead of written in Python");
         ImGui::TextDisabled("%s", valid || newScript_.empty() ? "Made in the folder scripts of the assets" : "Use letters, digits and _ only");
         if (valid && (enter || create)) {
-            createScript(e, newScript_);
+            if (const std::string path = createScript(newScript_ + (newGraph_ ? ".graph" : ".py")); !path.empty()) addScript(e, path), openScript(path);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

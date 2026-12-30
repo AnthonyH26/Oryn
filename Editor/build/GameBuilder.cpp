@@ -1,5 +1,6 @@
 #include "build/GameBuilder.h"
 
+#include "assets/AssetDatabase.h"
 #include "assets/Files.h"
 #include "assets/ModelImporter.h"
 #include "assets/Sound.h"
@@ -226,7 +227,7 @@ private:
         if (!fs::is_regular_file(files::toPath(path), ec)) return false;
         const auto [it, added] = uses_.try_emplace(path, use);
         Use& u                 = it->second;
-        if (added && files::extension(path) == ".py") script(path);
+        if (added && isScriptFile(path)) script(path);
         if (added) return true;
         u.model |= use.model;
         u.clips |= use.clips;
@@ -263,7 +264,7 @@ private:
         for (std::sregex_iterator it(source.begin(), source.end(), kNames), end; it != end; ++it) guess((*it)[1].matched ? (*it)[1].str() : (*it)[2].str(), folder);
 
         // It may import others beside it.
-        if (project_.relative(path).empty()) return;
+        if (project_.relative(path).empty() || files::extension(path) != ".py") return;
         std::error_code ec;
         for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
             if (it->path().extension() == ".py") need(files::normalized(utf8(it->path())), {.copy = true});
