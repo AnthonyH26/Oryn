@@ -1,5 +1,7 @@
 # VulkanEngine
 
+[![Build and test](https://github.com/AnthonyH26/Oryn/actions/workflows/build.yml/badge.svg)](https://github.com/AnthonyH26/Oryn/actions/workflows/build.yml)
+
 C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 **[Documentation](https://oryn-docs.github.io)**: getting started, a tutorial, scripting and guides. Its source is [here](https://github.com/oryn-docs/oryn-docs.github.io); after changes to `Runtime/script/oryn.pyi`, copy that file to its `tools/`.
@@ -594,6 +596,8 @@ Headless tests cover the job system, levels of detail, memory leaks (counted in 
 cmake --build build --config Debug --target engine_tests
 ctest --test-dir build -C Debug -j4
 ```
+
+Every push to GitHub is built and tested there, in Release and Debug (`.github/workflows/build.yml`).
 
 **Speed**: five fixed scenes in `tests/speed` show whether a change has made something slower: many objects, falling bodies, lights with mirror, glass and fog, a crowd with fires, and a landscape. Measure before and
 after, in a Release build and with nothing else running; it takes about a minute:

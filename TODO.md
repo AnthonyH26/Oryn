@@ -1,30 +1,20 @@
 # To do
 
-In the order in which it should be done. Every feature has to work for a person in the editor **and** for an agent over MCP,
+The main steps are done. Every feature has to work for a person in the editor **and** for an agent over MCP,
 and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [Automatic builds and tests](#1-automatic-builds-and-tests) | Comes last, after the small steps |
-| – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
-| ✓ | [Finished steps](#finished-steps) | Done: runtime, larger worlds, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer, tools of the editor. Refinements are listed there |
+| – | [What is left](#what-is-left) | A decision about the licence, and other systems |
+| ✓ | [Finished steps](#finished-steps) | Done: runtime, larger worlds, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer, tools of the editor, example projects, automatic builds and tests. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
 
-## Alongside the rest
+## What is left
 
-Soon:
 - [ ] **Licence**: without one, others may not use the code. Finished games include those of the libraries.
-
-Later:
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
-
-## 1. Automatic builds and tests
-
-The last thing to do, once everything else is in place.
-
-- [ ] **Builds and tests on GitHub** for every push.
 
 ## Finished steps
 
@@ -145,6 +135,13 @@ changes while the game runs, saved games, finished games, and tools for agents.
 - [ ] **Seeing it run**: which nodes are being done and what the values are, while the game plays.
 - [ ] **Graphs in graphs**: nodes that are used together as one node of your own. *Function* and *Call function* do some of it.
 - [ ] **Try it with several players**: the nodes for playing together are tested only as the Python that they become.
+
+### Automatic builds, speed, examples
+
+Done: every push is built and tested on GitHub, in Release and Debug; measuring the speed of fixed scenes and of any project; shaders compiled on all cores at the first start; example projects with tests.
+
+- [ ] **A download** of the finished engine, once it has a licence. Until then, everybody has to build it.
+- [ ] **Speed on GitHub**: its computers have no graphics card, so `--measure` only runs at home.
 
 ### Projects and standalone builds
 
