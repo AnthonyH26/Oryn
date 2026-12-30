@@ -1,0 +1,60 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+
+env:
+  VULKAN_VERSION: 1.4.370.0
+  VULKAN_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+
+jobs:
+  windows:
+    name: Windows, ${{ matrix.config }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: { config: [Release, Debug] }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Vulkan SDK from the cache
+        id: sdk
+        uses: actions/cache@v6
+        with: { path: 'C:\VulkanSDK', key: "vulkan-${{ env.VULKAN_VERSION }}" }
+      - name: Install the Vulkan SDK
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          $file = "$env:RUNNER_TEMP\vulkan.exe"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe" -OutFile $file
+          if ((Get-FileHash $file).Hash -ne $env:VULKAN_SHA256) { throw "The installer is not the expected one" }
+          $p = Start-Process $file -Wait -PassThru -ArgumentList "--root C:\VulkanSDK\$env:VULKAN_VERSION --accept-licenses --default-answer --confirm-command install com.lunarg.vulkan.volk"
+          if ($p.ExitCode) { throw "The installer ended with $($p.ExitCode)" }
+      - run: |
+          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" >> $env:GITHUB_PATH
+
+      # The libraries take longest. Files of the engine are newer after the checkout, so they are always compiled again.
+      - name: Libraries from the cache
+        uses: actions/cache@v6
+        with:
+          path: build
+          key: build-${{ matrix.config }}-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: build-${{ matrix.config }}-
+
+      - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - run: cmake --build build --config ${{ matrix.config }} --parallel
+      - run: ctest --test-dir build -C ${{ matrix.config }} -j 2 --output-on-failure --timeout 900
+
+      - name: Build a game
+        if: matrix.config == 'Release'
+        run: |
+          .\build\Release\VulkanEngine.exe --build "examples/Gem Hunt/Gem Hunt.oryn" --output "$env:RUNNER_TEMP\Gem Hunt"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path "$env:RUNNER_TEMP\Gem Hunt\Gem Hunt.exe")) { throw "The game has no program" }
