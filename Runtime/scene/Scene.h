@@ -88,6 +88,9 @@ struct Environment {
 
     float     fog      = 0.0f;  // density per metre; 0 = none
     glm::vec3 fogColor{0.105f, 0.11f, 0.125f};  // sRGB
+    float     fogHeight = 0.0f;  // metres over which it gets three times thinner, above fogBase; 0 = the same everywhere
+    float     fogBase   = 0.0f;  // up to this height it is as dense as `fog` says
+    float     fogLight  = 0.0f;  // how much light of the sun and of lamps is seen in it; 0 = none, 1 = natural
 
     InputMap      input;
     AudioSettings audio;

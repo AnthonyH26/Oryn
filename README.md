@@ -72,8 +72,11 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Mirrors, glass and water**: *Mirror*, *Opacity*, *Refraction*, *Clarity* and *Waves* of a material, or *Water* and *Mirror* in the list of what to add; see [below](#mirrors-glass-and-water).
 - **Lighting**: every new scene has a *Sun*, a directional light that can be moved, changed and deleted like anything else (also under
   *Environment*). The ambient light of the sky comes with it: without any light, a scene is dark. Scenes from before get their sun when opened.
-  Soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
+  Point, spot and directional lights with optional shadows; ambient light, fog and exposure.
+  With a *Size*, a light casts shadows that are sharp where things touch and get softer farther away; new suns have 1°.
   The sun casts shadows in up to four ranges, sharper near the camera; how far is under *Environment*.
+- **Fog** can lie on the ground (*Fog height*) and show beams of the sun and of lamps, with shadows in them (*Light in fog*), all under *Environment*. The light is worked out in a coarse
+  volume in front of the camera (`shaders/fog.comp`), so that smoke, glass and the sky fade into it, too. Lamps and shadows count up to 100 m.
 - **Sky pictures**: *Environment > Sky picture* takes a picture of all directions (`.hdr`, or an ordinary one). It is seen behind everything, lights the scene and is reflected by metals.
 - **Picture**: light stays in full range until one last pass, with tone mapping, contrast, colours, glow around bright things, darker corners (ambient occlusion) and reflections of what is near, all under *Environment*.
 - **Quality**: *View > Picture Quality* for the editor; players have a setting of their own, see [below](#game-settings).
@@ -306,7 +309,7 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 - **Kept for each player** in `%LOCALAPPDATA%\<name>\settings.json`, apart from saved games. Only what differs from the project is in it. While you test in the editor, your changes go to
   `%LOCALAPPDATA%\Oryn Editor\player settings`; *Forget what I have set* deletes them.
 - **In the editor**, window, resolution, vertical sync and frame rate are remembered, but only change something in `OrynPlayer` and finished games.
-- **Quality**: *Low*, *Medium*, *High* and *Very high* decide about anti-aliasing, resolution, shadows, ambient occlusion, reflections and the size of textures. A project can leave some of them out.
+- **Quality**: *Low*, *Medium*, *High* and *Very high* decide about anti-aliasing, resolution, shadows, ambient occlusion, reflections, soft shadows, light in fog and the size of textures. A project can leave some of them out.
   *Automatic*, which everyone starts with, goes by the memory of the graphics card. *Resolution scale* draws the scene smaller and enlarges it, with sharp menus.
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.

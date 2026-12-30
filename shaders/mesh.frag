@@ -4,6 +4,7 @@
 #include "frame.glsl"
 #include "tone.glsl"
 #include "sky.glsl"
+#include "fog.glsl"
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vNormal;
@@ -20,6 +21,8 @@ layout(set = 0, binding = 2) uniform sampler2DArrayShadow lightShadowMaps;
 
 layout(set = 0, binding = 17) uniform sampler2D occlusionMap;
 layout(set = 0, binding = 18) uniform sampler2D sceneDepth;  // of what one doesn't see through
+layout(set = 0, binding = 27) uniform sampler2DArray shadowDepths;
+layout(set = 0, binding = 28) uniform sampler2DArray lightShadowDepths;
 
 layout(std430, set = 0, binding = 6) readonly buffer Cells { Cell cells[]; };
 layout(std430, set = 0, binding = 26) readonly buffer DecalCells { DecalCell decalCells[]; };
@@ -63,6 +66,65 @@ vec3 sky(vec3 dir, float roughness) {
     return mix(vec3(0.20, 0.18, 0.16), vec3(0.50, 0.58, 0.72), dir.y * 0.5 + 0.5) * 0.45 * frame.params.x;
 }
 
+// Shadows of lights that have a size: the farther away what casts them is, the softer.
+const int MOST_BLOCKERS = 14;
+float turned() { return TAU * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); }
+vec2  onDisk(int i, int count, float turn) {
+    float r = sqrt((float(i) + 0.5) / float(count)), a = float(i) * 2.39996323 + turn;
+    return vec2(cos(a), sin(a)) * r;
+}
+
+// With parallel light. `m` takes the world to the map; `p` is the place in it, `slope` how the depth of the surface changes there.
+float softShadow(sampler2DArrayShadow map, sampler2DArray depths, mat4 m, vec3 p, float layer, vec3 N, float size) {
+    vec3  X = vec3(m[0].x, m[1].x, m[2].x), Y = vec3(m[0].y, m[1].y, m[2].y), Z = vec3(m[0].z, m[1].z, m[2].z);
+    vec3  s = vec3(length(X), length(Y), length(Z)), n = vec3(dot(N, X) / s.x, dot(N, Y) / s.y, dot(N, Z) / s.z);
+    vec2  slope = clamp(-n.xy / (abs(n.z) > 0.05 ? n.z : 0.05 * (n.z < 0.0 ? -1.0 : 1.0)), -6.0, 6.0) * s.z;  // depth per metre
+    int   count = int(frame.counts.z), search = min(count, MOST_BLOCKERS);
+    vec2  uv = p.xy * 0.5 + 0.5, pixels = vec2(textureSize(depths, 0).xy);
+    float texel = 2.0 / (s.x * pixels.x), turn = turned();
+    float reach = clamp(size * min(p.z / s.z, 25.0) * 0.5, 2.0 * texel, 60.0 * texel);  // metres
+    float sum = 0.0, found = 0.0;
+    for (int i = 0; i < search; ++i) {
+        vec2  d = onDisk(i, search, turn) * reach;
+        float z = texelFetch(depths, ivec3(clamp((uv + d * s.xy * 0.5) * pixels, vec2(0.0), pixels - 1.0), int(layer)), 0).r;
+        if (z < p.z + dot(slope, d) - texel * s.z) sum += z, found += 1.0;
+    }
+    if (found == 0.0) {  // nothing, or too thin
+        if (textureGrad(map, vec4(uv, layer, p.z - texel * s.z), vec2(0.0), vec2(0.0)) > 0.99) return 1.0;
+        sum = p.z, found = 1.0;
+    }
+    float radius = clamp((p.z - sum / found) / s.z * size * 0.5, 1.2 * texel, 60.0 * texel);
+    float seen = 0.0;
+    for (int i = 0; i < count; ++i) {
+        vec2 d = onDisk(i, count, turn) * radius;
+        seen += textureGrad(map, vec4(uv + d * s.xy * 0.5, layer, p.z + min(dot(slope, d), 0.0) - texel * s.z * 0.5), vec2(0.0), vec2(0.0));
+    }
+    return seen / float(count);
+}
+
+// Of a lamp. `away` = distance along the direction of the map, `metre` = how large one is in it, there.
+float softShadow(vec2 uv, int layer, float depth, float away, float metre, float range, float size) {
+    int   count = int(frame.counts.z), search = min(count, MOST_BLOCKERS);
+    vec2  pixels = vec2(textureSize(lightShadowDepths, 0).xy);
+    float texel = 1.0 / pixels.x, turn = turned(), sum = 0.0, found = 0.0, first = min(0.05, range * 0.5);
+    float reach = clamp(size * metre * 2.0, 2.0 * texel, 40.0 * texel);
+    for (int i = 0; i < search; ++i) {
+        vec2  at = (uv + onDisk(i, search, turn) * reach) * pixels;
+        float z  = texelFetch(lightShadowDepths, ivec3(clamp(at, vec2(0.0), pixels - 1.0), layer), 0).r;
+        float d  = first * range / (range - z * (range - first));
+        if (d < away * 0.985 - 0.01) sum += d, found += 1.0;
+    }
+    if (found == 0.0) {
+        if (textureGrad(lightShadowMaps, vec4(uv, float(layer), depth), vec2(0.0), vec2(0.0)) > 0.99) return 1.0;
+        sum = away, found = 1.0;
+    }
+    float between = sum / found, radius = clamp((away - between) / between * size * 0.5 * metre, 1.2 * texel, 40.0 * texel), seen = 0.0;
+    float nearer = away - away * radius / texel * 0.0012;  // a wide look would otherwise find the surface itself
+    depth = min(depth, (range - first * range / max(nearer, first)) / (range - first));
+    for (int i = 0; i < count; ++i) seen += textureGrad(lightShadowMaps, vec4(uv + onDisk(i, count, turn) * radius, float(layer), depth), vec2(0.0), vec2(0.0));
+    return seen / float(count);
+}
+
 // Fraction of sunlight that reaches the surface (1 = fully lit), with 3x3 filtering.
 float sunVisibility(vec3 N, float NdotL) {
     if (frame.toSun.w < 0.5 || NdotL <= 0.0) return 1.0;
@@ -75,7 +137,8 @@ float sunVisibility(vec3 N, float NdotL) {
         float inside = clamp((0.99 - max(max(abs(p.x), abs(p.y)), p.z)) * 12.0, 0.0, 1.0);  // also not behind it
         if (inside <= 0.0) continue;
         float sum = 0.0;
-        for (int y = -1; y <= 1; ++y) {
+        if (!GRASS && frame.counts.z > 0u && frame.sunColor.w > 0.0) sum = 9.0 * softShadow(shadowMap, shadowDepths, frame.sunViewProj[i], p, float(i), N, frame.sunColor.w);
+        else for (int y = -1; y <= 1; ++y) {
             for (int x = -1; x <= 1; ++x) sum += textureGrad(shadowMap, vec4(p.xy * 0.5 + 0.5 + vec2(x, y) * texel, float(i), p.z), vec2(0.0), vec2(0.0));
         }
         seen += min(inside, left) * sum / 9.0;
@@ -102,6 +165,10 @@ float lightVisibility(int i, vec3 N, vec3 fromLight, float NdotL) {
     vec3 p  = clip.xyz / clip.w;
     vec2 uv = p.xy * 0.5 + 0.5;
     if (p.z > 1.0 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 1.0;
+    if (!GRASS && frame.counts.z > 0u && lights[i].params.w > 0.0) {
+        if (type == LIGHT_DIRECTIONAL) return softShadow(lightShadowMaps, lightShadowDepths, frame.shadowViewProj[layer], p, float(layer), N, lights[i].params.w);
+        return softShadow(uv, layer, p.z, clip.w, 1.0 / (lights[i].params.z * float(textureSize(lightShadowMaps, 0).x) * clip.w), lights[i].positionRange.w, lights[i].params.w);
+    }
     vec2  size = 1.0 / vec2(textureSize(lightShadowMaps, 0).xy);
     float sum  = 0.0;
     for (int y = -1; y <= 1; ++y) {
@@ -120,8 +187,8 @@ float openSky(float depth) {
 }
 
 vec3 finish(vec3 color) {
-    float seen = exp(-frame.fog.w * length(toEye(vWorldPos)));
-    return min(mix(frame.fog.rgb, color, seen) * frame.params.w, vec3(60000.0));
+    vec4 fog = fogAt(vWorldPos, vec4(gl_FragCoord.xy / frame.clusters.xy * 2.0 - 1.0, 0.0, 1.0));
+    return min((color * fog.a + fog.rgb) * frame.params.w, vec3(60000.0));
 }
 
 // Lambert diffuse + GGX specular. Light colours are scaled so that a white surface facing a light

@@ -898,7 +898,14 @@ void Editor::drawLight(Light& light) {
     }
     ui::propertyLabel("Shadows");
     checkbox("##shadows", &light.shadows);
-    ImGui::SetItemTooltip("Shadows of 16 views at a time: a point light takes 6, the others 1");
+    ImGui::SetItemTooltip("Shadows of 32 views at a time: a point light takes 6, the others 1");
+    if (light.shadows) {
+        const bool sun = light.type == Light::Type::Directional;
+        ui::propertyLabel("Size");
+        ImGui::DragFloat("##size", &light.size, 0.01f, 0.0f, 20.0f, light.size <= 0.0f ? "None" : sun ? "%.2f°" : "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip(sun ? "How large it looks in the sky. The real sun has 0.5°, a hazy one more.\nShadows are sharp where things touch, and get softer farther away. Not in low quality"
+                                  : "Of the lamp. Shadows are sharp where things touch, and get softer farther away.\nNot in low quality");
+    }
 }
 
 void Editor::drawCamera(entt::entity e) {
@@ -1312,6 +1319,17 @@ void Editor::drawEnvironment() {
             ui::propertyLabel("Fog color");
             ImGui::ColorEdit3("##fogColor", &env.fogColor.x);
             ImGui::SetItemTooltip("Choose the same as the backdrop to let objects fade into it");
+            ui::propertyLabel("Light in fog");
+            ImGui::SliderFloat("##fogLight", &env.fogLight, 0.0f, 4.0f, env.fogLight > 0.0f ? "%.2f" : "None");
+            ImGui::SetItemTooltip("Beams of the sun and a glow around lamps, with shadows in them.\nNot in low quality");
+            ui::propertyLabel("Fog height");
+            ImGui::DragFloat("##fogHeight", &env.fogHeight, 0.05f, 0.0f, 10000.0f, env.fogHeight > 0.0f ? "%.1f m" : "Everywhere", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("Over how many metres it gets thinner towards the top, for mist that lies on the ground");
+            if (env.fogHeight > 0.0f) {
+                ui::propertyLabel("Fog from");
+                ImGui::DragFloat("##fogBase", &env.fogBase, 0.05f, -100000.0f, 100000.0f, "%.1f m");
+                ImGui::SetItemTooltip("Up to this height it is equally dense");
+            }
         }
         ui::propertyLabel("Exposure");
         ImGui::SliderFloat("##exposure", &env.exposure, 0.0f, 4.0f, "%.2f");

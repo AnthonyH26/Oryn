@@ -432,6 +432,7 @@ json toJson(const Light& c, const std::filesystem::path&) {
         j["softness"] = c.softness;
     }
     j["shadows"] = c.shadows;
+    j["size"]    = c.size;
     return j;
 }
 
@@ -440,6 +441,7 @@ void read(const json& j, Light& c, Context&) {
     SceneJson::read(j, "angle", c.angle, 1.0f, 170.0f);
     SceneJson::read(j, "softness", c.softness, 0.0f, 1.0f);
     read(j, "shadows", c.shadows);
+    SceneJson::read(j, "size", c.size, 0.0f, 20.0f);
     SceneJson::read(j, "color", c.color);
     SceneJson::read(j, "intensity", c.intensity, 0.0f, 1000.0f);
     SceneJson::read(j, "range", c.range, 0.1f, 1000.0f);
@@ -1291,7 +1293,7 @@ json SceneJson::toJson(const Environment& env, const std::filesystem::path& dir)
             {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"toneMapping", toneMappingName(static_cast<int>(env.toneMapping))}, {"contrast", env.contrast}, {"saturation", env.saturation},
             {"bloom", env.bloom}, {"occlusion", env.occlusion}, {"reflections", env.reflections}, {"shadowDistance", env.shadowDistance}, {"wind", env.wind}, {"windDirection", env.windDirection},
             {"sky", env.sky.empty() ? "" : relativePath(env.sky, dir)}, {"skyBrightness", env.skyBrightness}, {"skyRotation", env.skyRotation}, {"fog", env.fog},
-            {"fogColor", toJson(env.fogColor)}, {"audio", toJson(env.audio)}, {"collisionLayers", toJson(env.collision)},
+            {"fogColor", toJson(env.fogColor)}, {"fogHeight", env.fogHeight}, {"fogBase", env.fogBase}, {"fogLight", env.fogLight}, {"audio", toJson(env.audio)}, {"collisionLayers", toJson(env.collision)},
             {"navigation", {{"radius", env.navigation.radius}, {"height", env.navigation.height}, {"climb", env.navigation.climb}, {"slope", env.navigation.slope}}}};
 }
 
@@ -1321,6 +1323,9 @@ void SceneJson::read(const json& j, Environment& env, const std::filesystem::pat
     }
     read(j, "fog", env.fog, 0.0f, 10.0f);
     read(j, "fogColor", env.fogColor);
+    read(j, "fogHeight", env.fogHeight, 0.0f, 10000.0f);
+    read(j, "fogBase", env.fogBase, -100000.0f, 100000.0f);
+    read(j, "fogLight", env.fogLight, 0.0f, 10.0f);
     if (const auto audio = j.find("audio"); audio != j.end()) read(*audio, env.audio);
     if (const auto layers = j.find("collisionLayers"); layers != j.end()) read(*layers, env.collision);
     if (const auto n = j.find("navigation"); n != j.end()) {

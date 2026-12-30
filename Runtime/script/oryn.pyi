@@ -191,6 +191,7 @@ class Light(Component):
     angle: float | None
     softness: float | None
     shadows: bool
+    size: float  # metres, or degrees in the sky for a directional light. Larger: softer shadows, the farther from what casts them
 
 class RigidBody(Component):
     type: Literal["static", "dynamic", "trigger"]

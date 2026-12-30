@@ -18,6 +18,8 @@ struct Quality {
     float distance    = 1.0f;  // times the shadow distance of the scene
     float plants      = 1.0f;  // times the distances up to which the plants of terrains are seen
     int   lightShadows = 1024;  // the same for the other lights
+    int   softShadows = 16;    // samples for shadows of lights with a size; 0 = all are equally soft
+    int   fogSteps    = 64;    // into the distance, in which light in fog is worked out; 0 = none
     int   occlusion   = 3;     // directions in which ambient occlusion looks; 0 = none
     int   reflections = 24;    // steps in which reflected light is followed through the picture; 0 = none
     bool  fineOcclusion = false;  // for each pixel instead of every fourth

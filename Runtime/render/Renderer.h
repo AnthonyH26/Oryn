@@ -160,6 +160,8 @@ private:
         std::array<ShadowState, kShadowLayers>          layerShadows{};
         VkImageView behind     = VK_NULL_HANDLE;  // of `post`, that is a texture for the shaders
         uint32_t    behindSlot = 0;
+        GpuImage    fog;            // light in it, as far as it is worked out
+        uint32_t    fogSteps = 0;   // its layers
         bool        behindMade = false;  // it still has the last picture
     };
     // What a camera of the scene draws into, to be used like a texture; or what a mirror shows, then with more levels and as light.
@@ -325,6 +327,7 @@ private:
     VkPipeline            terrainPipeline_      = VK_NULL_HANDLE, earlyTerrainPipeline_ = VK_NULL_HANDLE, shadowTerrainPipeline_ = VK_NULL_HANDLE;
     VkPipeline            cullPipeline_         = VK_NULL_HANDLE;
     VkPipeline            lightsPipeline_       = VK_NULL_HANDLE;
+    VkPipeline            fogPipeline_          = VK_NULL_HANDLE;
     VkPipeline            overlayPipeline_      = VK_NULL_HANDLE;
     VkPipeline            linesPipeline_        = VK_NULL_HANDLE, hiddenLinesPipeline_ = VK_NULL_HANDLE;
     VkPipeline            moveParticlesPipeline_ = VK_NULL_HANDLE, particlesPipeline_ = VK_NULL_HANDLE;

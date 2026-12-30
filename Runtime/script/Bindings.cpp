@@ -101,7 +101,7 @@ std::string snake(const std::string& s) {
 const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties = {
     {"mesh", {"shape", "model", "block"}},
     {"material", {"color", "gradient", "roughness", "metallic", "emissive", "imported", "color_map", "normal_map", "metallic_roughness_map", "occlusion_map", "emissive_map", "tiling", "mirror", "opacity", "refraction", "clarity", "waves", "file"}},
-    {"light", {"type", "color", "intensity", "range", "angle", "softness", "shadows"}},
+    {"light", {"type", "color", "intensity", "range", "angle", "softness", "shadows", "size"}},
     {"rigidBody", {"type", "mass", "friction", "bounciness", "layer", "shape", "shape_size", "shape_offset", "shape_axis", "lock_move", "lock_turn"}},
     {"joint", {"type", "target", "anchor", "axis", "limited", "min", "max", "motor", "speed", "goal", "force", "friction", "stiffness", "damping", "target_anchor",
                "length", "break_force", "collide"}},

@@ -200,6 +200,7 @@ EntityData sunData() {
     light.type           = Light::Type::Directional;
     light.color          = {1.0f, 0.985f, 0.965f};
     light.intensity      = 1.0f;
+    light.size           = 1.0f;
     return d;
 }
 
@@ -438,6 +439,7 @@ void Scene::startNew() {
     environment.bloom     = 0.3f;  // what a new scene begins with; those from files only have what they say
     environment.occlusion = 1.0f;
     environment.reflections = 1.0f;
+    environment.fogLight    = 1.0f;  // as soon as there is fog
     selected              = entt::null;
 }
 

@@ -57,6 +57,9 @@ constexpr uint32_t pyramidComp[] = {
 constexpr uint32_t cullComp[] = {
 #include "shaders/cull.comp.inc"
 };
+constexpr uint32_t fogComp[] = {
+#include "shaders/fog.comp.inc"
+};
 constexpr uint32_t lightsComp[] = {
 #include "shaders/lights.comp.inc"
 };
@@ -99,6 +102,7 @@ constexpr uint32_t kNoPose          = 0xffffffffu;
 constexpr uint32_t kTimestamps      = 7;
 constexpr float    kClear           = 2.0f;  // in Instance::extra: shows what is behind it
 constexpr uint32_t kMirrorShift     = 28;    // in Instance::emissiveMap
+constexpr float    kFogReach        = 100.0f;  // metres up to which lamps and shadows are seen in fog
 constexpr int      kMostCopies      = 4;     // of what is behind clear things, in one picture
 constexpr VkFormat kPictureFormat   = VK_FORMAT_R8G8B8A8_UNORM;  // of cameras of the scene
 constexpr size_t   kMaxPictures     = 8;
@@ -138,6 +142,7 @@ struct FrameUBO {
     glm::vec4  clip;
     glm::vec4  mirrorPlanes[4];
     glm::uvec4 mirrorSlots;
+    glm::vec4  fogShape;
     glm::uvec4 behind;  // its texture, its levels, those of mirrors
 };
 
@@ -438,6 +443,7 @@ void destroyBuffers(VulkanContext& ctx, auto& f) {
 
 void Renderer::destroy(View& view) {
     ctx_.destroy(view.pyramid);
+    ctx_.destroy(view.fog);
     for (ShadowMap* m : {&view.sunMap, &view.lightMaps}) {
         for (VkImageView v : m->layers) vkDestroyImageView(ctx_.device, v, nullptr);
         ctx_.destroy(m->image);
@@ -538,7 +544,8 @@ void Renderer::createShadowSampler() {
 // For the frames of one view.
 VkDescriptorPool Renderer::createPool() {
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9 * kFramesInFlight},
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 20 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
@@ -554,8 +561,8 @@ void Renderer::createDescriptors() {
     constexpr VkShaderStageFlags kCompute = VK_SHADER_STAGE_COMPUTE_BIT;
     const VkDescriptorSetLayoutBinding bindings[] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, kAll, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, kAll, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, kAll, nullptr},
         {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kAll, nullptr},                                      // instances
         {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},    // visible ones
         {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kAll, nullptr},                                      // lights
@@ -580,6 +587,10 @@ void Renderer::createDescriptors() {
         {24, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},             // instances that seem to be hidden
         {25, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // decals
         {26, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // decals of each cell
+        {27, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},     // shadow maps, for how far away what casts it is
+        {28, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {29, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, kCompute, nullptr},                                  // light in fog
+        {30, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, kAll, nullptr},
     };
     // Pictures only exist while something needs them.
     std::array<VkDescriptorBindingFlags, std::size(bindings)> flags{};
@@ -616,7 +627,7 @@ VkShaderModule Renderer::loadShader(std::span<const uint32_t> code) {
 
 void Renderer::destroyPipelines() {
     for (VkPipeline* p : {&solidPipeline_, &cutoutPipeline_, &grassPipeline_, &terrainPipeline_, &earlyTerrainPipeline_, &shadowTerrainPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_,
-                          &cullPipeline_, &pyramidPipeline_, &lightsPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &particlesPipeline_}) {
+                          &cullPipeline_, &pyramidPipeline_, &lightsPipeline_, &fogPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &particlesPipeline_}) {
         vkDestroyPipeline(ctx_.device, *p, nullptr);
         *p = VK_NULL_HANDLE;
     }
@@ -647,6 +658,7 @@ void Renderer::createPipelines() {
     cullPipeline_         = createComputePipeline(shaders::cullComp);
     pyramidPipeline_      = createComputePipeline(shaders::pyramidComp);
     lightsPipeline_       = createComputePipeline(shaders::lightsComp);
+    fogPipeline_          = createComputePipeline(shaders::fogComp);
     VkShaderModule uiVert = loadShader(shaders::uiVert);
     VkShaderModule uiFrag = loadShader(shaders::uiFrag);
     overlayPipeline_      = createPipeline({.blend = true, .overlay = true}, uiVert, uiFrag);
@@ -926,6 +938,27 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     known.x     = view_->behindSlot, known.y = view_->post.behindLevels;
     known.w     = reflects && view_->behindMade ? static_cast<uint32_t>(quality_.reflections) : 0;
     view_->behindMade = reflects;
+    // Light in fog, for the window.
+    const uint32_t steps = !picture_ && !p.flat && env.fog > 0.0f && env.fogLight > 0.0f ? static_cast<uint32_t>(std::clamp(quality_.fogSteps, 0, 256)) : 0;
+    if (steps != view_->fogSteps) {
+        if (view_->fog.image) frame.garbage.images.push_back(view_->fog);
+        view_->fog      = {};
+        view_->fogSteps = steps;
+        ++pictures_;
+        if (steps) {
+            VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+            ii.imageType   = VK_IMAGE_TYPE_3D;
+            ii.format      = PostProcess::kColorFormat;
+            ii.extent      = {steps * 7 / 2, steps * 63 / 32, steps};
+            ii.mipLevels   = 1;
+            ii.arrayLayers = 1;
+            ii.samples     = VK_SAMPLE_COUNT_1_BIT;
+            ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
+            ii.usage       = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            view_->fog     = ctx_.createImage(ii, VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+    }
+    if (steps) reinterpret_cast<FrameUBO*>(frame.uniforms.mapped)->fogShape.w = kFogReach;
     const glm::uvec2 finest(std::bit_floor(std::max(s.scene.width, 2u)) / 2, std::bit_floor(std::max(s.scene.height, 2u)) / 2);
     if (s.depth && finest != view_->pyramidSize) {
         if (view_->pyramid.buffer) frame.garbage.buffers.push_back(view_->pyramid);
@@ -960,6 +993,10 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     if (std::exchange(frame.pictures, pictures_) == pictures_) return;
     const std::pair<uint32_t, VkDescriptorImageInfo> images[] = {{1, {shadowSampler_, view_->sunMap.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
                                                                  {2, {shadowSampler_, view_->lightMaps.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
+                                                                 {27, {view_->post.sampler(), view_->sunMap.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
+                                                                 {28, {view_->post.sampler(), view_->lightMaps.image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
+                                                                 {29, {VK_NULL_HANDLE, view_->fog.view, VK_IMAGE_LAYOUT_GENERAL}},
+                                                                 {30, {view_->post.sampler(), view_->fog.view, VK_IMAGE_LAYOUT_GENERAL}},
                                                                  {17, {view_->post.sampler(), view_->post.occlusion.view, VK_IMAGE_LAYOUT_GENERAL}},
                                                                  {18, {view_->post.sampler(), view_->post.early.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
                                                                  {19, {sky_.sampler(), sky_.reflections(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}},
@@ -970,7 +1007,7 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
         write.dstSet          = frame.descriptorSet;
         write.dstBinding      = binding;
         write.descriptorCount = 1;
-        write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.descriptorType  = binding == 29 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         write.pImageInfo      = &info;
         vkUpdateDescriptorSets(ctx_.device, 1, &write, 0, nullptr);
     }
@@ -1189,7 +1226,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     ubo.cameraUp      = glm::vec4(glm::vec3(axes[1]), 0.0f);
     ubo.cameraForward = glm::vec4(-glm::vec3(axes[2]), env.reflections);
     ubo.toSun         = glm::vec4(toSun, sunShadows ? 1.0f : 0.0f);
-    ubo.sunColor      = sunLight ? glm::vec4(toLinear(sunLight->color) * sunLight->intensity, 0.0f) : glm::vec4(0.0f);
+    ubo.sunColor      = sunLight ? glm::vec4(toLinear(sunLight->color) * sunLight->intensity, std::tan(glm::radians(sunLight->size))) : glm::vec4(0.0f);
     ubo.fog           = glm::vec4(lightOf(env.fogColor, env.toneMapping), env.fog);
     ubo.lens          = flat ? glm::vec4(proj[0][0], proj[1][1], -proj[3][0], -proj[3][1]) : glm::vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
     ubo.depthLens     = {proj[2][2], proj[3][2], 0.0f, 0.0f};
@@ -1328,7 +1365,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         out.positionRange = glm::vec4(position, range);
         out.color         = glm::vec4(toLinear(light.color) * light.intensity, static_cast<float>(light.type));
         out.direction     = glm::vec4(forward, std::cos(half));
-        out.params        = glm::vec4(std::cos(half * (1.0f - std::clamp(light.softness, 0.01f, 1.0f))), static_cast<float>(first), 0.0f, 0.0f);
+        out.params        = glm::vec4(std::cos(half * (1.0f - std::clamp(light.softness, 0.01f, 1.0f))), static_cast<float>(first), 0.0f, light.type == Light::Type::Directional ? std::tan(glm::radians(light.size)) : light.size);
         out.bounds        = job.bounds;
         if (first >= 0) {
             Reach reach{!job.directional, job.bounds, view, entt::to_integral(job.entity), {}};  // a lamp would cover its own bulb
@@ -1355,6 +1392,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
     ubo.params = glm::vec4(scene.skyLight(), static_cast<float>(lights.size()), static_cast<float>(ranges), env.exposure);
     ubo.clip = clip_;
+    ubo.fogShape = {env.fogBase, env.fogHeight > 0.0f ? 1.0f / env.fogHeight : 0.0f, quality_.fogSteps > 0 && !picture_ && !flat ? env.fogLight : 0.0f, 0.0f};
     ubo.mirrorSlots = glm::uvec4(0);
     if (!picture_) {
         for (size_t i = 0; i < kMaxMirrors; ++i) if (mirrors_[i]) ubo.mirrorPlanes[i] = mirrors_[i]->plane, ubo.mirrorSlots[static_cast<int>(i)] = mirrors_[i]->slot, ubo.behind.z = mirrors_[i]->levels;
@@ -1414,7 +1452,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
     frame.stats.decals = static_cast<uint32_t>(decalJobs.size());
 
-    ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), static_cast<uint32_t>(decalJobs.size()), 0, 0);
+    ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), static_cast<uint32_t>(decalJobs.size()), static_cast<uint32_t>(std::clamp(quality_.softShadows, 0, 64)), 0);
     std::memcpy(frame.uniforms.mapped, &ubo, sizeof(ubo));
 
     // ---- Objects. First count what there is of each mesh and level of detail, then write the instances ----
@@ -1897,9 +1935,10 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
     std::vector<VkImageMemoryBarrier2> barriers;
     auto add = [&](VkImage image, uint32_t layer, uint32_t count, bool before, VkImageLayout from, VkImageLayout to) {
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        b.srcStageMask     = before ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | kDepthStages : kDepthStages;
+        constexpr VkPipelineStageFlags2 kReaders = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        b.srcStageMask     = before ? kReaders | kDepthStages : kDepthStages;
         b.srcAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        b.dstStageMask     = before ? kDepthStages : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        b.dstStageMask     = before ? kDepthStages : kReaders;
         b.dstAccessMask    = before ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
         b.oldLayout        = from;
         b.newLayout        = to;
@@ -2178,6 +2217,29 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     vkCmdBindVertexBuffers(cmd, 0, 1, &vertices, &offset);
     vkCmdBindIndexBuffer(cmd, gpuScene_.indices(), 0, VK_INDEX_TYPE_UINT32);
     recordShadows(cmd, frame, p);
+    if (view_->fogSteps) {
+        constexpr VkPipelineStageFlags2 kUsers = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask     = kUsers | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        b.dstStageMask     = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        b.dstAccessMask    = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        b.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout        = VK_IMAGE_LAYOUT_GENERAL;
+        b.image            = view_->fog.image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        d.imageMemoryBarrierCount = 1;
+        d.pImageMemoryBarriers    = &b;
+        vkCmdPipelineBarrier2(cmd, &d);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fogPipeline_);
+        vkCmdDispatch(cmd, (view_->fogSteps * 7 / 2 + 7) / 8, (view_->fogSteps * 63 / 32 + 7) / 8, 1);
+        b.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        b.dstStageMask  = kUsers;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        b.oldLayout     = VK_IMAGE_LAYOUT_GENERAL;
+        vkCmdPipelineBarrier2(cmd, &d);
+    }
     timestamp(2);
     if (view_->post.setup().depth) recordEarlyDepth(cmd, frame, p, env);
     if (p.commandCount && !picture_) {
@@ -2470,6 +2532,7 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
     const Quality  full    = quality_;
     quality_.occlusion     = 0;
     quality_.reflections   = 0;
+    quality_.softShadows  /= 2;
     quality_.sunRanges     = std::min(quality_.sunRanges, 2);
     quality_.sunShadows    = std::max(quality_.sunShadows / 2, 512);
     quality_.lightShadows  = std::max(quality_.lightShadows / 2, 256);

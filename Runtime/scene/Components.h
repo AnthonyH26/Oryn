@@ -135,6 +135,7 @@ struct Light {
     float     angle     = 50.0f;  // of the whole cone of a spot light, in degrees
     float     softness  = 0.3f;   // of the edge of the cone: 0 = sharp, 1 = fades from the centre
     bool      shadows   = true;   // the light's own mesh casts none
+    float     size      = 0.0f;   // of the lamp in metres; directional: how large it looks in the sky, in degrees. Shadows get softer with the distance from what casts them. 0 = equally soft everywhere
 
     bool operator==(const Light&) const = default;
 };

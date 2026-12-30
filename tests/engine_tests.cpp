@@ -480,6 +480,19 @@ void testCameraPictures() {
     CHECK(findings() == 1);
 }
 
+// The size of lights in files: old ones have none.
+void testLightSize() {
+    std::string warning;
+    Scene       scene;
+    scene.startNew();
+    CHECK(scene.find<Light>(scene.sun())->size == 1.0f && Light{}.size == 0.0f);
+    EntityData read;
+    SceneJson::read({{"light", {{"type", "directional"}}}}, read, {}, warning);
+    CHECK(read.get<Light>()->size == 0.0f);
+    SceneJson::read({{"light", {{"size", 0.4f}}}}, read, {}, warning);
+    CHECK(read.get<Light>()->size == 0.4f && SceneJson::component(scene, scene.sun(), "light", {})["size"] == 1.0f && warning.empty());
+}
+
 // Glass, water and mirrors in files.
 void testClearMaterials() {
     const auto  dir = tempDir("clear");
@@ -613,6 +626,7 @@ void testCameras() {
     }
     testCameraPictures();
     testClearMaterials();
+    testLightSize();
 }
 
 const char* const kQuad = "v 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nf 1 2 3 4\n";

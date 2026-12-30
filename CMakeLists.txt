@@ -325,7 +325,7 @@ set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
 set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers, which become part of the program
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
-set(SHADER_FILES grass.vert mesh.vert mesh.frag shadow.vert shadow.frag cull.comp pyramid.comp lights.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag
+set(SHADER_FILES grass.vert mesh.vert mesh.frag shadow.vert shadow.frag cull.comp pyramid.comp lights.comp fog.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag
     depth.frag resolve.comp bloom.comp ao.comp ao_blur.comp final.vert final.frag sky.frag sky.comp)
 file(GLOB SHADER_PARTS CONFIGURE_DEPENDS ${SHADER_SRC_DIR}/*.glsl)
 set(SPIRV_FILES)

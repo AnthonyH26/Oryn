@@ -1,0 +1,44 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+#include "air.glsl"
+#include "fog.glsl"
+
+// Light in fog: for each part of the picture, step by step into the distance. Each layer has everything up to there.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 29, rgba16f) uniform writeonly image3D result;
+
+void main() {
+    ivec3 size = imageSize(result);
+    ivec2 id   = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(id, size.xy))) return;
+    // Four places in each cell, so that the edges of beams are smooth.
+    const int  PARTS = 4;
+    const vec2 SPREAD[PARTS] = vec2[](vec2(-0.1, -0.6), vec2(0.6, 0.1), vec2(-0.6, -0.1), vec2(0.1, 0.6));
+    vec3 ways[PARTS];
+    for (int i = 0; i < PARTS; ++i) {
+        vec2 p  = (vec2(id) + 0.5 + SPREAD[i]) / vec2(size.xy) * 2.0 - 1.0;
+        ways[i] = frame.cameraForward.xyz + frame.cameraRight.xyz * (p.x + frame.lens.z) / frame.lens.x + frame.cameraUp.xyz * (p.y + frame.lens.w) / frame.lens.y;
+    }
+    vec3  way = 0.25 * (ways[0] + ways[1] + ways[2] + ways[3]);
+    float one = length(way), reach = frame.fogShape.w, before = 0.0;
+    vec3  V   = -way / one, sum = vec3(0.0);
+    float seen = 1.0;
+    // A texture is looked up between the centres of its layers, so each has what is up to its own centre.
+    for (int z = 0; z < size.z; ++z) {
+        float s = (float(z) + 0.5) / float(size.z), far = s * s * reach, step = far - before;
+        vec3  light = vec3(0.0);
+        float dense = 0.0;
+        for (int i = 0; i < PARTS; ++i) {
+            vec3  at = frame.cameraPos.xyz + ways[i] * (before + step * (float(i) + 0.5) / float(PARTS));
+            float d  = fogDensity(at.y);
+            dense   += d;
+            light   += d * (frame.fog.rgb + lampsAt(at, frame.viewProj * vec4(at, 1.0), V, FOG_FORWARD) * frame.fogShape.z * FOG_LIGHT);
+        }
+        float left = exp(-dense / float(PARTS) * step * one);
+        sum   += seen * light / max(dense, 1e-6) * (1.0 - left);
+        seen  *= left;
+        before = far;
+        imageStore(result, ivec3(id, z), vec4(sum, seen));
+    }
+}

@@ -8,7 +8,7 @@ struct Light {
     vec4 color;          // linear rgb * intensity, w = type
     vec4 direction;      // xyz = where it shines, w = cosine of the outer edge of the cone
     vec4 params;         // x = cosine of the inner edge, y = first shadow layer or -1,
-                         // z = world size of a shadow texel (at a distance of 1 for point and spot lights)
+                         // z = world size of a shadow texel (at a distance of 1 for point and spot lights), w = its size, or for directional ones that in the sky, as a tangent
     vec4 bounds;         // sphere around everything it reaches
 };
 
@@ -41,12 +41,12 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 cameraRight;
     vec4 cameraUp;
     vec4 toSun;          // xyz = direction to the sun, w = 1 if shadows are on
-    vec4 sunColor;       // linear rgb * intensity
+    vec4 sunColor;       // linear rgb * intensity, w = its size in the sky, as a tangent
     vec4 params;         // x = ambient strength, y = light count, z = shadow maps of the sun, w = exposure
     vec4 fog;            // linear rgb, w = density
     vec4 lens;           // projection: x and y scale, x and y offset. A place at (x, y) of the picture is (x + z) / x to the right, times its distance with perspective
     vec4 clusters;       // window size in pixels, distance of the first and of the last slice
-    uvec4 counts;        // x = directional lights, which come first; y = decals
+    uvec4 counts;        // x = directional lights, which come first; y = decals; z = samples for soft shadows
     vec4 screen;         // x = strength of ambient occlusion, y = 1 if the depth of the scene is known, z = tone mapping, w = 1 if there is a sky map
     vec4 depthLens;      // xy = z of the projection, see distanceOf()
     vec4 skyMap;         // cosine and sine of its rotation, brightness, roughest level
@@ -58,6 +58,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 clipPlane;       // only what is on this side of it is drawn
     vec4 mirrorPlanes[4];
     uvec4 mirrorSlots;    // their pictures
+    vec4 fogShape;        // x = height up to which it is dense, y = 1 / metres over which it thins out or 0, z = light in it, w = how far the volume reaches, 0 = there is none
     uvec4 behind;         // x = texture with what has been drawn already, y = its levels, z = those of mirrors, w = steps for reflections; before anything is copied, it is the last picture
 } frame;
 
