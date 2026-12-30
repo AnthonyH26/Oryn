@@ -1,6 +1,9 @@
 #include "render/Blocks.h"
 
+#include <mapbox/earcut.hpp>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -16,37 +19,12 @@ float area(const Profile& p) {
     return sum * 0.5f;
 }
 
-// Cuts a simple, counter-clockwise polygon into triangles by taking one corner after the other away.
+// Cuts a simple, counter-clockwise polygon into triangles that are so, too.
 std::vector<uint32_t> triangles(const Profile& p) {
-    std::vector<uint32_t> left(p.size()), out;
-    for (uint32_t i = 0; i < left.size(); ++i) left[i] = i;
-    while (left.size() > 3) {
-        const size_t n = left.size();
-        size_t       best = n;
-        for (size_t i = 0; i < n && best == n; ++i) {
-            const uint32_t  ia = left[(i + n - 1) % n], ib = left[i], ic = left[(i + 1) % n];
-            const glm::vec2 a = p[ia], b = p[ib], c = p[ic];
-            if (cross(b - a, c - b) <= 1e-9f) continue;  // points inwards
-            const bool free = std::ranges::none_of(left, [&](uint32_t k) {
-                const glm::vec2 q = p[k];
-                if (k == ia || k == ib || k == ic || q == a || q == b || q == c) return false;
-                return cross(b - a, q - a) >= 0.0f && cross(c - b, q - b) >= 0.0f && cross(a - c, q - c) >= 0.0f;
-            });
-            if (free) best = i;
-        }
-        if (best == n) {  // only corners in a straight line are left
-            for (size_t i = 0; i < n && best == n; ++i) {
-                const glm::vec2 a = p[left[(i + n - 1) % n]], b = p[left[i]], c = p[left[(i + 1) % n]];
-                if (std::abs(cross(b - a, c - b)) <= 1e-6f) best = i;
-            }
-            if (best == n) best = 0;
-            left.erase(left.begin() + static_cast<std::ptrdiff_t>(best));
-            continue;
-        }
-        out.insert(out.end(), {left[(best + n - 1) % n], left[best], left[(best + 1) % n]});
-        left.erase(left.begin() + static_cast<std::ptrdiff_t>(best));
-    }
-    if (left.size() == 3) out.insert(out.end(), left.begin(), left.end());
+    std::vector<std::vector<std::array<double, 2>>> outline(1);
+    for (const glm::vec2& at : p) outline[0].push_back({at.x, at.y});
+    std::vector<uint32_t> out = mapbox::earcut<uint32_t>(outline);
+    for (size_t i = 0; i + 2 < out.size(); i += 3) if (cross(p[out[i + 1]] - p[out[i]], p[out[i + 2]] - p[out[i]]) < 0.0f) std::swap(out[i + 1], out[i + 2]);
     return out;
 }
 

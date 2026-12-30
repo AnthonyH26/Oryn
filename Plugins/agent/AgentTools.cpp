@@ -1,5 +1,6 @@
 #include "agent/AgentTools.h"
 
+#include "assets/JsonText.h"
 #include "agent/EngineHost.h"
 #include "animation/Animation.h"
 #include "assets/Sound.h"
@@ -2857,7 +2858,7 @@ json graphNodes(const std::string& search) {
                       "\"nodes\": [{\"id\": number above 0, \"kind\", \"values\": {input: value without a link}, \"note\", \"at\": [x, y]}], \"links\": [[\"1.then\", \"4.do\"], [\"2.value\", \"4.degrees\"]]}. "
                       "Events begin a chain of actions, linked from \"then\" (or yes, each, ...) to \"do\". An output of the flow leads to one action; several can lead to the same one. Values are linked from an output to an input of a type that fits; "
                       "entity fits vector (its position), any and bool fit text, number and vector, everything fits text and bool. Leave out \"at\" and the nodes are arranged. Positions have y down; a node is 200 wide. Files are relative to the graph."},
-            {"example", json::parse(graph::starter())},
+            {"example", jsontext::parse<json>(graph::starter())},
             {"nodes", std::move(nodes)}};
 }
 
@@ -3115,7 +3116,7 @@ void AgentTools::gameTests(const json& args, const Respond& respond, const Progr
         for (const std::string& file : gametest::find(project)) {
             std::ifstream     in(files::toPath(project.path(file)), std::ios::binary);
             const std::string text(std::istreambuf_iterator<char>(in), {});
-            const json        test    = SceneJson::harmless(text) ? json::parse(text) : json();
+            const json        test    = SceneJson::harmless(text) ? jsontext::parse<json>(text) : json();
             const std::string problem = gametest::problem(test);
             json              j       = {{"file", file}, {"about", problem.empty() ? test.value("about", "") : ""}};
             if (!problem.empty()) j["problem"] = problem;
@@ -3139,7 +3140,7 @@ void AgentTools::gameTests(const json& args, const Respond& respond, const Progr
         std::ifstream in(files::toPath(path), std::ios::binary);
         if (!in) throw std::runtime_error("there is no file " + project.relative(path));
         const std::string text(std::istreambuf_iterator<char>(in), {});
-        return respond(textResult(SceneJson::harmless(text) ? json::parse(text) : json(text)), "read " + files::fileName(path));
+        return respond(textResult(SceneJson::harmless(text) ? jsontext::parse<json>(text) : json(text)), "read " + files::fileName(path));
     }
     if (!args.contains("test")) throw std::runtime_error("\"test\" is missing");
     if (const std::string problem = gametest::problem(args["test"]); !problem.empty()) throw std::runtime_error(problem);

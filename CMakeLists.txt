@@ -133,6 +133,23 @@ FetchContent_Declare(webp
     EXCLUDE_FROM_ALL
     SYSTEM)
 
+# yyjson - reading JSON fast; fpng - writing PNG fast; earcut - cutting outlines into triangles
+FetchContent_Declare(yyjson
+    GIT_REPOSITORY https://github.com/ibireme/yyjson.git
+    GIT_TAG        0.12.0
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  _not_a_dir)
+FetchContent_Declare(fpng
+    GIT_REPOSITORY https://github.com/richgel999/fpng.git
+    GIT_TAG        925796543b9d26b8edfcdcecd94c1dac280f29fc
+    SOURCE_SUBDIR  _not_a_dir)
+FetchContent_Declare(earcut
+    GIT_REPOSITORY https://github.com/mapbox/earcut.hpp.git
+    GIT_TAG        v3.2.5
+    GIT_SHALLOW    TRUE
+    GIT_SUBMODULES ""
+    SOURCE_SUBDIR  _not_a_dir)
+
 # miniaudio - sound card and audio files; with stb_vorbis for .ogg
 declare_sparse(miniaudio https://github.com/mackron/miniaudio.git 0.11.26 "extras" SOURCE_SUBDIR _not_a_dir)
 
@@ -163,11 +180,16 @@ FetchContent_Declare(recast
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  _not_a_dir)
 
-# bc7enc - textures for the GPU, when a game is built
-FetchContent_Declare(bc7enc
-    GIT_REPOSITORY https://github.com/richgel999/bc7enc.git
-    GIT_TAG        f66c2e489b07138f2673a2fb3d27c1aa1d565c48
-    SOURCE_SUBDIR  _not_a_dir)
+# bc7e - textures for the GPU, on all lanes of the processor: in the editor, and when a game is built. It is written in ISPC, whose compiler
+# comes with it for Windows.
+set(BC7E_VERSION b9438627eef73a1157e84201b6fa6eb2ffd6d9f0)
+FetchContent_Declare(bc7e
+    DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
+    COMMAND ${GIT_EXECUTABLE} init --quiet <SOURCE_DIR>
+    COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> remote add origin https://github.com/richgel999/bc7enc_rdo.git
+    COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> fetch --quiet --depth 1 origin ${BC7E_VERSION}
+    COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    SOURCE_SUBDIR _not_a_dir)
 
 # GameNetworkingSockets - encrypted connections between players; protobuf - what it needs
 set(protobuf_BUILD_TESTS          OFF CACHE BOOL "" FORCE)
@@ -213,7 +235,7 @@ function(protobuf_generate_cpp sources headers)
 endfunction()
 FetchContent_MakeAvailable(gamenetworkingsockets)
 
-FetchContent_MakeAvailable(bc7enc vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu webp miniaudio python_dev python_embed nanobind recast)
+FetchContent_MakeAvailable(bc7e vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu webp miniaudio python_dev python_embed nanobind recast yyjson fpng earcut)
 
 add_library(recast STATIC
     ${recast_SOURCE_DIR}/Recast/Source/Recast.cpp
@@ -257,8 +279,9 @@ if(MSVC)
     target_compile_options(miniaudio PRIVATE /w)
 endif()
 
-add_library(basisu_transcoder STATIC ${basisu_SOURCE_DIR}/transcoder/basisu_transcoder.cpp ${basisu_SOURCE_DIR}/zstd/zstddeclib.c)
-target_include_directories(basisu_transcoder SYSTEM PUBLIC ${basisu_SOURCE_DIR}/transcoder)
+# Its Zstandard also packs saved games and terrains.
+add_library(basisu_transcoder STATIC ${basisu_SOURCE_DIR}/transcoder/basisu_transcoder.cpp ${basisu_SOURCE_DIR}/zstd/zstd.c)
+target_include_directories(basisu_transcoder SYSTEM PUBLIC ${basisu_SOURCE_DIR}/transcoder ${basisu_SOURCE_DIR}/zstd)
 target_compile_definitions(basisu_transcoder PUBLIC BASISD_SUPPORT_KTX2=1 BASISD_SUPPORT_KTX2_ZSTD=1)
 if(MSVC)
     target_compile_options(basisu_transcoder PRIVATE /w /utf-8)
@@ -272,6 +295,9 @@ add_library(assets STATIC
     Runtime/assets/Clips.cpp
     Runtime/assets/ThirdParty.cpp
     Runtime/assets/Files.cpp
+    Runtime/assets/JsonText.cpp
+    ${yyjson_SOURCE_DIR}/src/yyjson.c
+    ${fpng_SOURCE_DIR}/src/fpng.cpp
     Runtime/assets/Image.cpp
     Runtime/assets/Sound.cpp
     Runtime/assets/FontFile.cpp
@@ -286,7 +312,10 @@ add_library(assets STATIC
     Runtime/render/Blocks.cpp
     Runtime/render/Mesh.cpp)
 target_include_directories(assets PUBLIC Runtime)
-target_include_directories(assets SYSTEM PRIVATE ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR})
+target_include_directories(assets SYSTEM PRIVATE ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR} ${yyjson_SOURCE_DIR}/src ${fpng_SOURCE_DIR}/src ${earcut_SOURCE_DIR}/include)
+if(MSVC)
+    set_source_files_properties(${yyjson_SOURCE_DIR}/src/yyjson.c ${fpng_SOURCE_DIR}/src/fpng.cpp PROPERTIES COMPILE_OPTIONS "/w")
+endif()
 target_link_libraries(assets PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json Threads::Threads
     meshoptimizer draco::draco basisu_transcoder webp miniaudio)
 target_compile_definitions(assets PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
@@ -500,7 +529,7 @@ foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
     endif()
 endforeach()
 set(LICENCES "This program contains the following libraries.\n")
-foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu webp miniaudio nanobind recast protobuf gamenetworkingsockets)
+foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu webp miniaudio nanobind recast protobuf gamenetworkingsockets yyjson earcut)
     file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/License.txt ${${library}_SOURCE_DIR}/copying.txt ${${library}_SOURCE_DIR}/COPYING)
     if(licence)
         list(GET licence 0 licence)
@@ -510,6 +539,8 @@ foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco 
         message(WARNING "No licence found for ${library}")
     endif()
 endforeach()
+string(APPEND LICENCES "\n\n======== fpng ========\n\nBy Richard Geldreich, Jr.; public domain (unlicense.org).\n")
+string(APPEND LICENCES "\n\n======== Zstandard ========\n\nCopyright (c) Meta Platforms, Inc. and affiliates. All rights reserved. Licensed under the BSD licence; its text is above, with basisu.\n")
 string(APPEND LICENCES "\n\n======== Roboto ========\n\nThe font of games' user interfaces. Copyright Google, licensed under the Apache License, Version 2.0; its text is above, with draco.\n")
 file(READ ${nanobind_SOURCE_DIR}/ext/robin_map/LICENSE text)
 string(APPEND LICENCES "\n\n======== robin-map ========\n\n${text}")
@@ -519,15 +550,26 @@ string(APPEND LICENCES "\n\n======== volk (MIT licence) ========\n\n${text}\n")
 file(CONFIGURE OUTPUT ${REDIST_FILES}/licences.txt CONTENT "${LICENCES}" @ONLY)
 
 # Making a finished game from a project: only for the editor and the tests.
-add_library(bc7enc STATIC ${bc7enc_SOURCE_DIR}/bc7enc.c)
-target_include_directories(bc7enc SYSTEM PUBLIC ${bc7enc_SOURCE_DIR})
-add_library(building STATIC Editor/build/GameBuilder.cpp Editor/build/PrepareAssets.cpp Editor/build/ProgramDetails.cpp Editor/build/TextureCompressor.cpp)
+# The code is there once for each kind of processor; the best that this one can do is chosen when it runs.
+if(WIN32)
+    set(ISPC ${bc7e_SOURCE_DIR}/ispc.exe)
+else()
+    find_program(ISPC ispc REQUIRED)
+endif()
+set(BC7E_FOLDER ${CMAKE_CURRENT_BINARY_DIR}/bc7e)
+file(MAKE_DIRECTORY ${BC7E_FOLDER})
+set(BC7E_OBJECTS ${BC7E_FOLDER}/bc7e.obj ${BC7E_FOLDER}/bc7e_sse2.obj ${BC7E_FOLDER}/bc7e_sse4.obj ${BC7E_FOLDER}/bc7e_avx2.obj)
+add_custom_command(OUTPUT ${BC7E_OBJECTS} ${BC7E_FOLDER}/bc7e_ispc.h
+    COMMAND ${ISPC} --quiet -O2 --arch=x86-64 --target=sse2,sse4,avx2 --opt=disable-assertions ${bc7e_SOURCE_DIR}/bc7e.ispc -o ${BC7E_FOLDER}/bc7e.obj -h ${BC7E_FOLDER}/bc7e_ispc.h
+    DEPENDS ${bc7e_SOURCE_DIR}/bc7e.ispc
+    COMMENT "Compiling bc7e.ispc"
+    VERBATIM)
+set_source_files_properties(${BC7E_OBJECTS} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+add_library(building STATIC Editor/build/GameBuilder.cpp Editor/build/PrepareAssets.cpp Editor/build/ProgramDetails.cpp Editor/build/TextureCompressor.cpp ${BC7E_OBJECTS} ${BC7E_FOLDER}/bc7e_ispc.h)
 engine_settings(building)
 target_include_directories(building PUBLIC Editor)
-target_link_libraries(building PUBLIC runtime PRIVATE bc7enc meshoptimizer)
-if(MSVC)
-    target_compile_options(bc7enc PRIVATE /w)
-endif()
+target_include_directories(building SYSTEM PRIVATE ${BC7E_FOLDER})
+target_link_libraries(building PUBLIC runtime PRIVATE meshoptimizer)
 
 # The agent tools work on the running game, too.
 target_link_libraries(agent PUBLIC runtime PRIVATE scripting)
@@ -624,8 +666,11 @@ add_executable(engine_tests
     Editor/editor/Recovery.cpp
     Editor/measure/MeasureResults.cpp
     Editor/core/FileTypes.cpp)
-target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # bc7decomp
-target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
+target_include_directories(engine_tests SYSTEM PRIVATE ${bc7e_SOURCE_DIR})  # bc7decomp
+target_sources(engine_tests PRIVATE ${bc7e_SOURCE_DIR}/bc7decomp.cpp)
+if(MSVC)
+    set_source_files_properties(${bc7e_SOURCE_DIR}/bc7decomp.cpp PROPERTIES COMPILE_OPTIONS "/w")
+endif()
 target_include_directories(engine_tests PRIVATE Editor)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 target_link_libraries(engine_tests PRIVATE runtime agent building webp $<$<PLATFORM_ID:Windows>:version>

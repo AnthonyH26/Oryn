@@ -36,7 +36,9 @@ struct Greyscale {
 Greyscale loadGreyscale(const std::string& path);  // throws std::runtime_error
 
 // Compresses any data without loss, and back. The latter throws std::runtime_error unless the result has the expected size.
-std::vector<uint8_t> deflate(const std::vector<uint8_t>& data);
-std::vector<uint8_t> inflate(const uint8_t* data, size_t size, size_t expected);
+std::vector<uint8_t> pack(const void* data, size_t size);
+std::vector<uint8_t> unpack(const uint8_t* data, size_t size, size_t expected);  // also what older versions have packed, with zlib
+bool                 isPacked(const uint8_t* data, size_t size);
+std::vector<uint8_t> unpack(const uint8_t* data, size_t size);  // knows itself how large it was
 
 constexpr int kMaxTextureSize = 4096;  // every Vulkan device supports this

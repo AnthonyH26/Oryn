@@ -3,6 +3,8 @@
 
 #include "animation/Animation.h"
 #include "assets/Files.h"
+#include "assets/Image.h"
+#include "assets/JsonText.h"
 #include "check.h"
 #include "render/MeshLibrary.h"
 #include "runtime/Runtime.h"
@@ -110,7 +112,9 @@ void testWorld() {
         std::ifstream in(folder() / "games" / "Slot 1.save", std::ios::binary);
         std::string   header;
         std::getline(in, header);
-        auto   old  = SavedGames::json::parse(files::rest(in));
+        const std::string rest = files::rest(in);
+        const auto        text = unpack(reinterpret_cast<const uint8_t*>(rest.data()), rest.size());
+        auto              old  = SavedGames::json::parse(text.begin(), text.end());
         auto   head = SavedGames::json::parse(header);
         size_t many = 0;
         for (auto& n : old["game"]["physics"]["bodies"]) {
@@ -121,7 +125,7 @@ void testWorld() {
             n = std::move(named);
             ++many;
         }
-        CHECK(head["savedGame"] == 2 && many >= 4);
+        CHECK(head["savedGame"] == 3 && many >= 4);
         head["savedGame"] = 1;
         std::ofstream(folder() / "games" / "Old.save", std::ios::binary) << head.dump() << '\n' << old.dump() << '\n';
         Running now, then;
@@ -256,9 +260,12 @@ void testFiles() {
     const auto damage = [&](const char* name, const std::string& content) { std::ofstream(folder() / "games" / (std::string(name) + ".save"), std::ios::binary) << content; };
     damage("empty", "");
     damage("half", text.substr(0, text.size() / 2));
-    std::string rest = text;
+    const size_t line  = text.find('\n') + 1;
+    const auto   plain = unpack(reinterpret_cast<const uint8_t*>(text.data()) + line, text.size() - line);
+    std::string  rest(plain.begin(), plain.end());
     rest.replace(rest.find("\"bodies\""), 8, "\"bodie5\"");
-    damage("rest", rest);
+    const auto packed = pack(rest.data(), rest.size());
+    damage("rest", text.substr(0, line) + std::string(packed.begin(), packed.end()));
     CHECK(a.game->game().savedGames().size() >= 3);
     const int changes = a.game->sceneChanges();
     CHECK(!a.game->loadGame("empty", problem) && !a.game->loadGame("half", problem) && a.game->sceneChanges() == changes);
@@ -401,12 +408,16 @@ class Two(Script):
 
 }  // namespace
 
+void testJsonText();
+
 void testSaves() {
     scripting::install();
     std::error_code ec;
     fs::remove_all(folder(), ec);
     const auto use = [] { Runtime::keepSaves(files::toUtf8(folder() / "games"), files::toUtf8(fs::temp_directory_path() / "vulkan_engine_tests")); };
     use();
+    fs::create_directories(folder());
+    testJsonText();
     testWorld();
     testMoving();
     testScripts();
@@ -415,6 +426,50 @@ void testSaves() {
 }
 
 // How long it takes to save and load a large game: engine_tests benchSaves.
+// The fast way to read JSON gives the same as nlohmann's own, and complains about the same.
+void testJsonText() {
+    const auto same = [](const std::string& text) {
+        const auto read = [&](const auto& f) {
+            try {
+                return f().dump(-1, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
+            } catch (const std::exception& e) {
+                return std::string("!") + e.what();
+            }
+        };
+        const std::string a = read([&] { return nlohmann::ordered_json::parse(text); }), b = read([&] { return jsontext::parse<nlohmann::ordered_json>(text); });
+        const std::string c = read([&] { return nlohmann::json::parse(text); }), d = read([&] { return jsontext::parse<nlohmann::json>(text); });
+        if (a != b || c != d) std::cout << "differs: " << text.substr(0, 80) << "\n  " << a.substr(0, 200) << "\n  " << b.substr(0, 200) << "\n";
+        return a == b && c == d && jsontext::valid(text) == nlohmann::json::accept(text);
+    };
+    std::string many = "{";
+    for (int i = 0; i < 60; ++i) many += "\"k" + std::to_string(i % 40) + "\": " + std::to_string(i) + ", ";
+    many += "\"end\": null}";
+    for (const std::string& text : {std::string(R"({"b": 1, "a": [1, -2, 3.5, 1e3, -0.0, 0.1, 1e-7, 18446744073709551615, -9223372036854775808, 123456789012345678901234567890, true, false, null, ""]})"), std::string(R"({"a": 1, "b": {"a": 2}, "a": [3]})"),
+                                    many, std::string("\"\\u00e9\\ud83d\\ude00\\n\\/ \xc3\xa9\""), std::string("  [ ]  "), std::string("{}"), std::string("7"), std::string(), std::string("{\"a\": }"), std::string("[1, 2,]"), std::string("{\"a\": 1} x"),
+                                    std::string("\"\xff\""), std::string("[1e999]"), std::string("NaN"), std::string("\xef\xbb\xbf{\"bom\": 1}"), std::string("[\"a\0b\"]", 7), std::string(300, '[') + std::string(300, ']'), std::string(150, '[') + std::string(150, ']'), std::string("[") + std::string(1000, '[')}) {
+        CHECK(same(text));
+    }
+    // What was packed is the same again, and damage is noticed.
+    const auto packed = pack(many.data(), many.size());
+    const auto again  = unpack(packed.data(), packed.size());
+    CHECK(isPacked(packed.data(), packed.size()) && packed.size() < many.size() && std::string(again.begin(), again.end()) == many);
+    for (const size_t cut : {size_t(5), packed.size() / 2, packed.size() - 1}) {
+        bool told = false;
+        try {
+            unpack(packed.data(), cut);
+        } catch (const std::exception&) {
+            told = true;
+        }
+        CHECK(told);
+    }
+    Image picture{37, 21, {}, {}};
+    for (int i = 0; i < 37 * 21 * 4; ++i) picture.rgba.push_back(static_cast<uint8_t>(i * 7 + i / 90));
+    const auto png  = encodePng(picture);
+    std::ofstream(folder() / "round.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    const Image back = loadImage(files::toUtf8(folder() / "round.png"));
+    CHECK(back.width == 37 && back.height == 21 && back.rgba == picture.rgba);
+}
+
 void benchSaves() {
     Runtime::keepSaves(files::toUtf8(folder() / "games"), "");
     Running a;

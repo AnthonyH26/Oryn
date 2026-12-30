@@ -35,6 +35,7 @@
 #include <bc7decomp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <cmath>
@@ -1226,6 +1227,21 @@ void benchEditing() {
         std::cout << " " << used() - start;
     }
     std::cout << " ms\n";
+}
+
+// How long a texture of 2048 x 2048 takes, with all its smaller sizes: engine_tests benchTextures.
+void benchTextures() {
+    const Image bricks = loadImage(shipped("textures/bricks_color.png"));
+    Image       large{2048, 2048, {}, {}};
+    large.rgba.resize(size_t(2048) * 2048 * 4);
+    for (size_t y = 0; y < 2048; ++y) for (size_t x = 0; x < 2048 * 4; ++x) large.rgba[y * 2048 * 4 + x] = bricks.rgba[(y / 3 % size_t(bricks.height) * size_t(bricks.width) + x / 4 % size_t(bricks.width)) * 4 + x % 4];
+    std::atomic<bool> never = false;
+    for (const std::atomic<bool>* cancelled : {static_cast<const std::atomic<bool>*>(nullptr), static_cast<const std::atomic<bool>*>(&never)}) {
+        Image      image = large;
+        const auto start = std::chrono::steady_clock::now();
+        prepare::compress(image, true, cancelled);
+        std::cout << "2048 x 2048, " << (cancelled ? "in the background" : "on all cores") << ": " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() << " ms\n";
+    }
 }
 
 // How much faster prepared files load.

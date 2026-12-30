@@ -10,7 +10,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer, Basis Universal, libwebp, miniaudio, nanobind, bc7enc, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
+meshoptimizer, Basis Universal, libwebp, miniaudio, nanobind, bc7e, yyjson, fpng, earcut, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
 Python does not have to be installed; what scripts need is copied beside the programs (16 MB in `python/`, and two DLLs).
 
 ```powershell
@@ -196,6 +196,9 @@ used, but a build points them out, because they get lost when the folder is move
   always in full size. The performance panel and `get_performance` show both numbers.
 - **Very many bodies**: from 3,000 moving bodies on, physics no longer gives exactly the same result each time, which saves a fifth of the time: about 11 instead of 14 ms per step for 10,000 bodies in one pile
   (`engine_tests benchPile`).
+- **Files**: scenes, saved games and what goes over the network are read with yyjson, saved games and terrains are packed with Zstandard, thumbnails are written with fpng, and textures are compressed with bc7e, which
+  uses all lanes of the processor. A saved game with 5,000 bodies has 300 KB instead of 3.2 MB and is loaded in about 80 ms (`engine_tests benchSaves`); a texture of 2048 x 2048 with all its smaller sizes takes 135 ms
+  (`engine_tests benchTextures`). What older versions have saved can still be opened.
 - **An even pace**: with vertical sync, the engine waits until earlier pictures are on the screen (`VK_KHR_present_wait`). Otherwise, frames could come in pairs, which looks like stutter.
 
 When physics cannot keep up, as with many more than 10,000 bodies in one pile, the game runs in slow motion.

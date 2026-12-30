@@ -1,5 +1,6 @@
 #include "check/GameTest.h"
 
+#include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "project/Project.h"
 #include "runtime/Runtime.h"
@@ -441,7 +442,7 @@ std::vector<Result> run(const Project& project, const std::vector<std::string>& 
             std::ifstream in(files::toPath(project.path(file)), std::ios::binary);
             if (!in) wrong("the file cannot be read");
             const std::string text(std::istreambuf_iterator<char>(in), {});
-            const json        test = SceneJson::harmless(text) ? json::parse(text) : json();
+            const json        test = SceneJson::harmless(text) ? jsontext::parse<json>(text) : json();
             if (test.is_null()) wrong("the file is not valid JSON");
             check(test);
             r.about = test.value("about", "");

@@ -6,11 +6,12 @@
 #include "assets/TextureCache.h"
 #include "core/Jobs.h"
 
-#include <bc7enc.h>
+#include <bc7e_ispc.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -78,22 +79,25 @@ Image half(const Image& in, bool srgb, const std::atomic<bool>* cancelled) {
     return out;
 }
 
-void encode(const Image& image, bool srgb, const std::atomic<bool>* cancelled, uint8_t* out) {
+void encode(const Image& image, const std::atomic<bool>* cancelled, uint8_t* out) {
     static std::once_flag once;
-    std::call_once(once, bc7enc_compress_block_init);
-    bc7enc_compress_block_params params;
-    bc7enc_compress_block_params_init(&params);
-    if (!srgb) bc7enc_compress_block_params_init_linear_weights(&params);  // normals and the like: all channels matter
+    std::call_once(once, ispc::bc7e_compress_block_init);
+    ispc::bc7e_compress_block_params params;
+    ispc::bc7e_compress_block_params_init_veryfast(&params, false);
     const int columns = (image.width + 3) / 4, lines = (image.height + 3) / 4;
     rows(static_cast<size_t>(lines), 4, cancelled, [&](size_t begin, size_t end) {
-        uint8_t block[64];
-        for (size_t row = begin; row < end; ++row) for (int column = 0; column < columns; ++column) {
-            for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {  // the edge continues beyond the picture
-                const int      sx = std::min(column * 4 + x, image.width - 1), sy = std::min(static_cast<int>(row) * 4 + y, image.height - 1);
+        constexpr int                 kTogether = 64;  // as its author recommends
+        std::array<uint8_t, kTogether * 64>  pixels;
+        std::array<uint64_t, kTogether * 2> done;
+        for (size_t row = begin; row < end; ++row) for (int first = 0; first < columns; first += kTogether) {
+            const int many = std::min(kTogether, columns - first);
+            for (int b = 0; b < many; ++b) for (int y = 0; y < 4; ++y) for (int x = 0; x < 4; ++x) {  // the edge continues beyond the picture
+                const int      sx = std::min((first + b) * 4 + x, image.width - 1), sy = std::min(static_cast<int>(row) * 4 + y, image.height - 1);
                 const uint8_t* p  = &image.rgba[(size_t(sy) * size_t(image.width) + size_t(sx)) * 4];
-                std::copy(p, p + 4, block + (y * 4 + x) * 4);
+                std::copy(p, p + 4, pixels.data() + (b * 16 + y * 4 + x) * 4);
             }
-            bc7enc_compress_block(out + (row * size_t(columns) + size_t(column)) * 16, block, &params);
+            ispc::bc7e_compress_blocks(static_cast<uint32_t>(many), done.data(), reinterpret_cast<const uint32_t*>(pixels.data()), &params);
+            std::memcpy(out + (row * size_t(columns) + size_t(first)) * 16, done.data(), size_t(many) * 16);
         }
     });
 }
@@ -106,7 +110,7 @@ void compress(Image& image, bool srgb, const std::atomic<bool>* cancelled) {
     size_t               at = 0;
     Image                level;
     for (const Image* now = &image;;) {
-        encode(*now, srgb, cancelled, blocks.data() + at);
+        encode(*now, cancelled, blocks.data() + at);
         at += size_t((now->width + 3) / 4) * size_t((now->height + 3) / 4) * 16;
         if (now->width == 1 && now->height == 1) break;
         level = half(*now, srgb, cancelled);

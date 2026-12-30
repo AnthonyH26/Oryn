@@ -51,6 +51,7 @@ void testAssets();
 void testCompression();
 void testProject();
 void benchLoading();
+void benchTextures();
 void benchEditing();
 void testMeasuring();  // measure_tests.cpp
 void testExamples();   // example_tests.cpp
@@ -1207,6 +1208,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "compression") testCompression();
         if (only.empty() || only == "project") testProject();
         if (only == "benchLoading") benchLoading();
+        if (only == "benchTextures") benchTextures();
         if (only == "benchEditing") benchEditing();
     } catch (const std::exception& e) {
         std::cerr << "Exception: " << e.what() << "\n";

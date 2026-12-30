@@ -1,5 +1,6 @@
 #include "scene/Editing.h"
 
+#include "assets/JsonText.h"
 #include "physics/Placement.h"
 #include "scene/SceneJson.h"
 #include "scene/Snapshot.h"
@@ -49,7 +50,7 @@ std::string toText(const Copied& c) {
 std::optional<Copied> fromText(const std::string& text, std::string& problem) {
     if (text.find("\"oryn\"") == std::string::npos || !SceneJson::harmless(text)) return std::nullopt;
     try {
-        json j = json::parse(text);
+        json j = jsontext::parse<json>(text);
         if (!j.is_object() || j.value("oryn", "") != "entities") return std::nullopt;
         SceneState state;
         SceneJson::read(j, state, {}, problem);

@@ -1,5 +1,6 @@
 #include "project/Moves.h"
 
+#include "assets/JsonText.h"
 #include "assets/AssetDatabase.h"
 #include "assets/Files.h"
 #include "audio/SoundLibrary.h"
@@ -249,7 +250,7 @@ std::string corrected(const Moved& moved, const std::optional<Moved>& ground, co
         return c.changed() ? graph::write(g) : text;
     }
     if (!SceneJson::harmless(text)) throw std::runtime_error("it is damaged");
-    json file = json::parse(text);
+    json file = jsontext::parse<json>(text);
     if (!file.is_object()) return text;
     if (kind == ".gltf") {
         c.gltf(file);
@@ -273,7 +274,7 @@ std::string test(const Moved& moved, const Project& project, const std::string& 
     std::string             out;
     size_t                  at = 0;
     for (std::sregex_iterator it(text.begin(), text.end(), kScene), last; it != last; ++it) {
-        const std::string          name = json::parse((*it)[1].str()).get<std::string>();
+        const std::string          name = jsontext::parse<json>((*it)[1].str()).get<std::string>();
         std::optional<std::string> now;
         if (const std::string path = files::normalized(project.path(name)); path.size() == moved.from.size() && moved.within(path)) now = project.relative(moved.to);
         else if (moved.names && name.find_first_of("/\\") == std::string::npos) now = assets::renamedScene(moved, name);

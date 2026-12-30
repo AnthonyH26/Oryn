@@ -1,4 +1,5 @@
 #include "assets/Look.h"
+#include "assets/JsonText.h"
 #include "assets/ModelImporter.h"
 #include "render/Blocks.h"
 #include "scene/Prefabs.h"
@@ -20,7 +21,7 @@ json readJson(const std::string& path) {
     const std::vector<uint8_t> data = files::read(path);
     const std::string          text(data.begin(), data.end());
     if (!SceneJson::harmless(text)) throw std::runtime_error("the file is damaged");
-    return json::parse(text);
+    return jsontext::parse<json>(text);
 }
 
 }  // namespace

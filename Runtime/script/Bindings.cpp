@@ -1,6 +1,7 @@
 // The module oryn, as described in oryn.pyi.
 #include "script/ScriptHost.h"
 
+#include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "core/Noise.h"
 #include "scene/Scene.h"
@@ -433,7 +434,7 @@ nb::object toPython(const oryn::Event& e, EntityId self) {
     out.speed        = e.speed;
     out.text         = e.text;
     out.player       = e.player;
-    out.data         = e.type == oryn::Event::Type::Message ? toPython(json::parse(e.text)) : nb::none();
+    out.data         = e.type == oryn::Event::Type::Message ? toPython(jsontext::parse<json>(e.text)) : nb::none();
     out.point        = e.point;
     out.normal       = other ? -e.normal : e.normal;
     out.name         = other ? e.otherName : e.name;

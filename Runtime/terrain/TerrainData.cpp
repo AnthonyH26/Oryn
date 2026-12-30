@@ -567,14 +567,14 @@ std::vector<uint8_t> packed(const TerrainData::Heights& h) {
         for (size_t b = 0; b < 4; ++b) raw[b * n + i] = static_cast<uint8_t>(z >> (8 * b));
         before = v;
     }
-    return deflate(raw);
+    return pack(raw.data(), raw.size());
 }
 
 std::vector<uint8_t> packed(const TerrainData::Paint& p) {
     constexpr size_t     n = kTile * kTile;
     std::vector<uint8_t> raw(n * TerrainData::kLayers);
     for (size_t i = 0; i < n; ++i) for (size_t l = 0; l < TerrainData::kLayers; ++l) raw[l * n + i] = p.at[i][l];
-    return deflate(raw);
+    return pack(raw.data(), raw.size());
 }
 
 struct Known {
@@ -679,7 +679,7 @@ std::vector<TerrainPtr> terrain::load(const std::string& name) {
         jobs::parallelFor(g->heights.size(), 2, [&](size_t begin, size_t end) {
             constexpr size_t kSamples = kTile * kTile;
             for (size_t i = begin; i < end; ++i) {
-                const auto raw = inflate(data.data() + parts[i * 2].first, parts[i * 2].second, kSamples * 4);
+                const auto raw = unpack(data.data() + parts[i * 2].first, parts[i * 2].second, kSamples * 4);
                 auto       h   = std::make_shared<TerrainData::Heights>();
                 int32_t    before = 0;
                 std::array<int32_t, kTile> above{};
@@ -694,7 +694,7 @@ std::vector<TerrainPtr> terrain::load(const std::string& name) {
                 measure(*h);
                 g->heights[i] = std::move(h);
                 if (!parts[i * 2 + 1].second) continue;
-                const auto weights = inflate(data.data() + parts[i * 2 + 1].first, parts[i * 2 + 1].second, kSamples * TerrainData::kLayers);
+                const auto weights = unpack(data.data() + parts[i * 2 + 1].first, parts[i * 2 + 1].second, kSamples * TerrainData::kLayers);
                 auto       p       = std::make_shared<TerrainData::Paint>();
                 for (size_t k = 0; k < kSamples; ++k) for (size_t l = 0; l < TerrainData::kLayers; ++l) p->at[k][l] = weights[l * kSamples + k];
                 g->paint[i] = std::move(p);

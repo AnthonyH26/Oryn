@@ -4,12 +4,10 @@
 #include "assets/Files.h"
 #include "assets/Prepared.h"
 
+#include <fpng.h>
 #include <stb_image.h>
-#include <stb_image_write.h>
 #include <webp/decode.h>
-
-// Part of stb_image_write, but not declared by it.
-extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int data_len, int* out_len, int quality);
+#include <zstd.h>
 
 #include <algorithm>
 #include <cmath>
@@ -115,14 +113,9 @@ Image shrinkImage(const Image& in, int maxSize) {
 }
 
 std::vector<uint8_t> encodePng(const Image& image) {
+    static const bool    ready = (fpng::fpng_init(), true);
     std::vector<uint8_t> out;
-    stbi_write_png_to_func(
-        [](void* target, void* data, int size) {
-            const auto* p = static_cast<const uint8_t*>(data);
-            auto*       v = static_cast<std::vector<uint8_t>*>(target);
-            v->insert(v->end(), p, p + size);
-        },
-        &out, image.width, image.height, 4, image.rgba.data(), image.width * 4);
+    if (!ready || !fpng::fpng_encode_image_to_memory(image.rgba.data(), static_cast<uint32_t>(image.width), static_cast<uint32_t>(image.height), 4, out)) throw std::runtime_error("the picture could not be written");
     return out;
 }
 
@@ -157,17 +150,28 @@ Greyscale loadGreyscale(const std::string& path) {
     return out;
 }
 
-std::vector<uint8_t> deflate(const std::vector<uint8_t>& data) {
-    int            size = 0;
-    unsigned char* p    = stbi_zlib_compress(const_cast<unsigned char*>(data.data()), static_cast<int>(data.size()), &size, 6);
-    if (!p) throw std::bad_alloc();
-    std::vector<uint8_t> out(p, p + size);
-    std::free(p);
+std::vector<uint8_t> pack(const void* data, size_t size) {
+    std::vector<uint8_t> out(ZSTD_compressBound(size));
+    const size_t         used = ZSTD_compress(out.data(), out.size(), data, size, 1);
+    if (ZSTD_isError(used)) throw std::runtime_error(std::string("it could not be packed: ") + ZSTD_getErrorName(used));
+    out.resize(used);
     return out;
 }
 
-std::vector<uint8_t> inflate(const uint8_t* data, size_t size, size_t expected) {
+bool isPacked(const uint8_t* data, size_t size) { return size >= 4 && data[0] == 0x28 && data[1] == 0xb5 && data[2] == 0x2f && data[3] == 0xfd; }
+
+std::vector<uint8_t> unpack(const uint8_t* data, size_t size) {
+    const unsigned long long expected = isPacked(data, size) ? ZSTD_getFrameContentSize(data, size) : ZSTD_CONTENTSIZE_ERROR;
+    if (expected == ZSTD_CONTENTSIZE_ERROR || expected == ZSTD_CONTENTSIZE_UNKNOWN || expected > (1ull << 32)) throw std::runtime_error("the file is damaged");
+    return unpack(data, size, static_cast<size_t>(expected));
+}
+
+std::vector<uint8_t> unpack(const uint8_t* data, size_t size, size_t expected) {
     std::vector<uint8_t> out(expected);
+    if (isPacked(data, size)) {
+        if (ZSTD_decompress(out.data(), out.size(), data, size) != expected) throw std::runtime_error("the file is damaged");
+        return out;
+    }
     if (size > size_t(std::numeric_limits<int>::max()) ||
         stbi_zlib_decode_buffer(reinterpret_cast<char*>(out.data()), static_cast<int>(expected), reinterpret_cast<const char*>(data), static_cast<int>(size)) != static_cast<int>(expected)) {
         throw std::runtime_error("the file is damaged");

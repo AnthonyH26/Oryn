@@ -1,5 +1,6 @@
 #include "scene/SceneIO.h"
 
+#include "assets/JsonText.h"
 #include "audio/SoundLibrary.h"
 #include "scene/AssetUse.h"
 #include "core/Jobs.h"
@@ -183,7 +184,7 @@ void read(const json&, Hidden&, Context&) {}
 json toJson(const PrefabPart& c, const std::filesystem::path& dir) {
     json j = {{"part", c.part}};
     if (!c.file.empty()) j["file"] = relativePath(c.file, dir);
-    if (!c.changes.empty()) j["changes"] = json::parse(c.changes);
+    if (!c.changes.empty()) j["changes"] = jsontext::parse<json>(c.changes);
     if (!c.removed.empty()) j["removed"] = c.removed;
     return j;
 }
@@ -1214,7 +1215,7 @@ bool SceneJson::harmless(const std::string& text) {
         else if ((c == '[' || c == '{') && ++depth > 32) return false;
         else if (c == ']' || c == '}') --depth;
     }
-    return json::accept(text);
+    return jsontext::valid(text);
 }
 
 std::vector<std::string> SceneJson::keys() {
@@ -1759,7 +1760,7 @@ assets::Files sceneFiles(const std::string& path, bool areasLater) {
     try {
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
         std::ifstream               in(file, std::ios::binary);
-        json                        j = json::parse(files::rest(in));
+        json                        j = jsontext::parse<json>(files::rest(in));
         if (const auto env = j.find("environment"); env != j.end() && env->is_object()) env->erase("sky");
         const assets::Later later;
         SceneState          state;
@@ -1779,7 +1780,7 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
         std::ifstream               in(file, std::ios::binary);
         if (!in) throw std::runtime_error("the file could not be opened");
-        json j = json::parse(files::rest(in));
+        json j = jsontext::parse<json>(files::rest(in));
         SceneState  loaded;
         std::string warning;
         SceneJson::read(j, loaded, file.parent_path(), warning, areasLater);

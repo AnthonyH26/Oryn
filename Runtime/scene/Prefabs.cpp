@@ -1,5 +1,6 @@
 #include "scene/Prefabs.h"
 
+#include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "scene/Materials.h"
 #include "scene/SceneJson.h"
@@ -250,7 +251,7 @@ void forEachCopy(std::vector<EntityData>& all, F&& f) {
 
 Content read(const std::string& text, const std::string& path) {
     if (!SceneJson::harmless(text)) throw std::runtime_error("it is not a prefab");
-    json file = json::parse(text);
+    json file = jsontext::parse<json>(text);
     if (!file.is_object() || !file.contains("prefab") || !file.contains("entities")) throw std::runtime_error("it is not a prefab");
     if (file.at("prefab").get<int>() > kVersion) throw std::runtime_error("it was made by a newer version");
     SceneState  state;
@@ -550,7 +551,7 @@ void bringUpToDate(std::vector<EntityData>& all, const std::filesystem::path& di
         own.removed.insert(top.removed.begin(), top.removed.end());
         for (const auto& [part, index] : copy.parts) {
             const std::string& text = all[index].get<PrefabPart>()->changes;
-            if (!text.empty()) own.changes[part] = json::parse(text);
+            if (!text.empty()) own.changes[part] = jsontext::parse<json>(text);
         }
         rebuild(all, copy, *content, own, dir, next, warning);
     });

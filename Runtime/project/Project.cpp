@@ -1,5 +1,6 @@
 #include "project/Project.h"
 
+#include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "network/Packet.h"
 #include "network/Session.h"
@@ -159,7 +160,7 @@ Project loadProject(const std::string& requested) {
     if (files::extension(requested) != Project::kExtension) throw std::runtime_error("a project is a file that ends with .oryn, not " + files::fileName(requested));
     std::ifstream in(file, std::ios::binary);
     if (!in) throw std::runtime_error("there is no project file " + files::toUtf8(file));
-    const json j = json::parse(files::rest(in));
+    const json j = jsontext::parse<json>(files::rest(in));
     if (!j.is_object() || !j.contains("name")) throw std::runtime_error("this is not a project file");
     if (j.value("version", 1) > kVersion) throw std::runtime_error("the project was made by a newer version");
 

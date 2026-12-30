@@ -1,5 +1,6 @@
 #include "runtime/SharedWorld.h"
 
+#include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "audio/SoundLibrary.h"
 #include "runtime/Runtime.h"
@@ -572,7 +573,7 @@ void SharedWorld::call(EntityId e, Reader& r, uint32_t from) {
     const auto        script   = r.read<uint8_t>();
     const std::string function = r.text(200), text = r.text(network::kMessageBytes);
     if (!r.ok() || !e || !runtime_.scripts_ || !SceneJson::harmless(text)) return;
-    json arguments = json::parse(text);
+    json arguments = jsontext::parse<json>(text);
     translate(arguments, [this](uint32_t x) { return x & kLocal ? 0 : resolve(x); });
     runtime_.scripts_->called(e, script, function, arguments, from);
 }
@@ -941,7 +942,7 @@ void SharedWorld::handle(const std::string& state) {
                 const auto         number = r.read<uint32_t>();
                 const std::string  text   = r.text(network::kStateBytes);
                 const entt::entity e      = runtime_.scene_.findById(resolve(number & kPlace));
-                if (r.ok() && e != entt::null && SceneJson::harmless(text)) change(e, json::parse(text));
+                if (r.ok() && e != entt::null && SceneJson::harmless(text)) change(e, jsontext::parse<json>(text));
                 break;
             }
             case Thing::Called: {
@@ -968,7 +969,7 @@ void SharedWorld::handle(const std::string& state) {
                 if (!r.ok() || index < shapedHere_) break;  // one that came while joining, and again with all of them
                 shapedHere_ = index + 1;
                 if (e == entt::null || !runtime_.scene_.has<Terrain>(e) || !SceneJson::harmless(text)) break;
-                const json change = json::parse(text);
+                const json change = jsontext::parse<json>(text);
                 if (change.contains("file") && (!change["file"].is_string() || !safeFile(change["file"].get<std::string>()))) break;
                 try {
                     runtime_.game().entity(runtime_.scene_.id(e)).shapeGround(text, files::toUtf8(runtime_.root()));
@@ -980,7 +981,7 @@ void SharedWorld::handle(const std::string& state) {
             case Thing::Look: {
                 const std::string text = r.text(network::kStateBytes);
                 if (!r.ok() || !SceneJson::harmless(text)) break;
-                const json all = json::parse(text);
+                const json all = jsontext::parse<json>(text);
                 json       known = json::object();
                 if (all.is_object()) for (const char* name : SceneJson::lookOf()) if (all.contains(name)) known[name] = all[name];
                 std::string warning;
@@ -1019,7 +1020,7 @@ void SharedWorld::handle(const std::string& state) {
                 const std::string text   = r.text(network::kStateBytes);
                 const EntityId    id     = resolve(number & kPlace);
                 if (!r.ok() || !id || !runtime_.scripts_ || !SceneJson::harmless(text)) break;
-                json values = json::parse(text);
+                json values = jsontext::parse<json>(text);
                 translate(values, [this](uint32_t x) { return x & kLocal ? 0 : resolve(x); });
                 runtime_.scripts_->share(id, values);
                 break;
@@ -1148,7 +1149,7 @@ void SharedWorld::readCreated(Reader& r) {
     const std::string text   = r.text(network::kStateBytes);
     if (!r.ok() || !number || number > kPlace || theirs_.contains(number) || !SceneJson::harmless(text)) return;
     Scene& scene = runtime_.scene_;
-    json   about = json::parse(text);
+    json   about = jsontext::parse<json>(text);
     if (place) {
         if (serverHash_ != hash_ || !hash_ || place > originals_.size()) return giveUp("The scene here is not the same as that of the server");
         entt::entity e    = scene.findById(originalIds_[place - 1]);

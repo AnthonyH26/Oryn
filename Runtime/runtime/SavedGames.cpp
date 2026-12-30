@@ -1,6 +1,8 @@
 #include "runtime/SavedGames.h"
 
 #include "assets/Files.h"
+#include "assets/Image.h"
+#include "assets/JsonText.h"
 #include "core/Jobs.h"
 #include "project/Project.h"
 
@@ -13,7 +15,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr int         kVersion   = 2;
+constexpr int         kVersion   = 3;
 constexpr const char* kExtension = ".save";
 
 oryn::SavedGame readHeader(std::istream& in, const std::string& name) {
@@ -89,14 +91,17 @@ void SavedGames::write(const oryn::SavedGame& about, const json& content) const 
     if (folder_.empty()) throw std::runtime_error("there is no folder for saved games");
     if (const std::string problem = nameProblem(about.name); !problem.empty()) throw std::runtime_error(problem);
     const json        header = {{"savedGame", kVersion}, {"scene", about.scene}, {"date", about.date}, {"time", about.time}};
-    const std::string text   = header.dump() + '\n' + textOf(content) + '\n';
+    // The first line can be read as it is; the rest takes a tenth of the space when it is packed.
+    const std::string text   = textOf(content);
+    const auto        packed = pack(text.data(), text.size());
     const fs::path    file   = files::toPath(path(about.name));
     fs::create_directories(file.parent_path());
     fs::path temp = file;
     temp += ".tmp";
     {
         std::ofstream out(temp, std::ios::binary);
-        out << text;
+        out << header.dump() << '\n';
+        out.write(reinterpret_cast<const char*>(packed.data()), static_cast<std::streamsize>(packed.size()));
         out.close();
         if (!out) throw std::runtime_error("the file could not be written");
     }
@@ -115,5 +120,9 @@ SavedGames::json SavedGames::read(const std::string& name, oryn::SavedGame& abou
     if (!exists(name)) throw std::runtime_error("there is no saved game \"" + name + "\"");
     std::ifstream in(files::toPath(path(name)), std::ios::binary);
     about = readHeader(in, name);
-    return json::parse(files::rest(in));
+    const std::string rest = files::rest(in);
+    const auto*       data = reinterpret_cast<const uint8_t*>(rest.data());
+    if (!isPacked(data, rest.size())) return jsontext::parse<json>(rest);  // up to version 2
+    const auto text = unpack(data, rest.size());
+    return jsontext::parse<json>({reinterpret_cast<const char*>(text.data()), text.size()});
 }

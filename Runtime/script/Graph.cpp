@@ -1,5 +1,6 @@
 #include "script/Graph.h"
 
+#include "assets/JsonText.h"
 #include "scene/SceneJson.h"
 
 #include <algorithm>
@@ -282,7 +283,7 @@ std::vector<Pin> pinsOf(const std::string& text, bool output) {
                 }
             }
         } else if (p.type == Type::Any) {
-            if (!part.empty()) p.value = json::parse(part);
+            if (!part.empty()) p.value = jsontext::parse<json>(part);
         } else if (p.type != Type::Entity && p.type != Type::Flow) p.value = part;
         pins.push_back(std::move(p));
     }
@@ -1055,7 +1056,7 @@ int         Graph::freeId() const {
 
 Graph read(const std::string& text) {
     if (!SceneJson::harmless(text)) throw std::runtime_error("this is not valid JSON");
-    const json j = json::parse(text);
+    const json j = jsontext::parse<json>(text);
     if (!j.is_object()) throw std::runtime_error("this is not a graph");
     const auto known = [](const json& o, std::initializer_list<const char*> keys, const char* what) {
         if (!o.is_object()) throw std::runtime_error(std::string("a ") + what + " has to be an object");

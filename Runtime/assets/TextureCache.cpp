@@ -17,7 +17,7 @@ namespace fs = std::filesystem;
 namespace texturecache {
 namespace {
 
-constexpr char kVersion = '1';  // change it when compressing gives other results
+constexpr char kVersion = '2';  // change it when compressing gives other results
 constexpr auto kEnding  = ".texture";
 
 std::string& folder() {

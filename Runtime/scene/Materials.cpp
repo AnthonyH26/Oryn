@@ -1,5 +1,6 @@
 #include "scene/Materials.h"
 
+#include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "render/TextureLibrary.h"
 #include "scene/AssetUse.h"
@@ -56,7 +57,7 @@ std::filesystem::path folderOf(const std::string& path) { return files::toPath(p
 
 ContentPtr parse(const std::string& text, const std::string& path) {
     if (!SceneJson::harmless(text)) throw std::runtime_error("it is damaged");
-    const json j = json::parse(text);
+    const json j = jsontext::parse<json>(text);
     if (!j.is_object() || j.value("material", 0) < 1) throw std::runtime_error("it is not a material");
     if (j.value("material", 0) > kVersion) throw std::runtime_error("it was made by a newer version of the engine");
     const assets::Later paths;  // the textures are loaded for those who use them

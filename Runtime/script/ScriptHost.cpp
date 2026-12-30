@@ -1,5 +1,6 @@
 #include "script/ScriptHost.h"
 
+#include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "runtime/SharedWorld.h"
 #include "scene/Scene.h"
@@ -365,7 +366,7 @@ ScriptHost::json ScriptHost::encode(const std::vector<Instance*>& instances, con
         for (const auto& f : functions) callbacks.append(nb::borrow(f->f));
         const auto [text, found] = nb::cast<std::pair<std::string, std::vector<std::string>>>(helper("_save")(scripts, callbacks, sharedData(), carry, tasks));
         problems.insert(problems.end(), found.begin(), found.end());
-        return json::parse(text);
+        return jsontext::parse<json>(text);
     } catch (nb::python_error& e) {
         e.restore();
         throw std::runtime_error("the values of the scripts cannot be saved: " + takeProblem().summary);
