@@ -647,6 +647,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     const float deltaSeconds = realSeconds * timeScale_;
     delta_ = deltaSeconds;
     time_ += deltaSeconds;
+    if (Environment& env = scene_.environment; env.dayNight && env.dayLength > 0.0f) env.time = std::fmod(env.time + deltaSeconds * 24.0f / (env.dayLength * 60.0f), 24.0f);
     updateNetwork();
     if (shared_) shared_->receive(realSeconds);
     areas_.update();
@@ -1375,6 +1376,8 @@ bool Game::loadScene(const std::string& file) {
     runtime_.nextScene_ = to;
     return true;
 }
+const Environment& Game::environment() const { return runtime_.scene_.environment; }
+void               Game::setEnvironment(const Environment& env) { runtime_.scene_.environment = env; }
 std::string Game::scene() const { return files::toUtf8(files::toPath(runtime_.sceneFile_).stem()); }
 void        Game::quit() { runtime_.quit_ = true; }
 

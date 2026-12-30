@@ -629,6 +629,35 @@ class SavedGame:
     date: float  # as in time.time()
     time: float  # of the game, in seconds
 
+class Environment:
+    """The sky, the light and the air of the scene, as under Environment in the editor. Changes last until the game ends. In a multiplayer game,
+    those of the server are seen by all, except for `sky`."""
+    day_night: bool  # a sky with sun, clouds and stars by the time of day
+    time: float  # hours, 0 to 24; larger ones start again
+    day_length: float  # minutes that a whole day takes; 0 = the time stands still
+    clouds: float  # 0 to 1
+    sky: str  # a picture of the sky instead; "" = none
+    sky_brightness: float
+    sky_rotation: float  # degrees
+    ambient: float
+    background: Vec3Like
+    fog: float  # density per metre; 0 = none
+    fog_color: Vec3Like
+    fog_height: float
+    fog_base: float
+    fog_light: float
+    wind: float  # m/s
+    wind_direction: float  # degrees
+    gravity: float
+    exposure: float
+    contrast: float
+    saturation: float
+    tone_mapping: Literal["none", "neutral", "filmic"]
+    bloom: float
+    occlusion: float
+    reflections: float
+    shadow_distance: float
+
 class Settings:
     """What the player can set, kept for each of them, apart from saved games. View > Game Settings says which ones players can change
     and what they are at first. The engine sees to its own: fullscreen, resolution, vsync, fps_limit, volume, volume:Music (and so on for
@@ -771,6 +800,8 @@ class Game:
     @property
     def network(self) -> Network:
         """Playing together with others."""
+    @property
+    def environment(self) -> Environment: ...
     def quit(self) -> None:
         """Ends the program, or play mode in the editor."""
     def log(self, text: str) -> None: ...

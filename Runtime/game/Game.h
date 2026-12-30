@@ -28,6 +28,7 @@
 #include <vector>
 
 class Runtime;
+struct Environment;
 
 namespace oryn {
 
@@ -212,6 +213,9 @@ public:
     // Goes on in another scene after this frame: "Level2", in the folder of the current scene, or a path. Nothing of the current
     // one stays, neither timers nor listeners; onGameStart() is called again. False if there is no such file.
     bool        loadScene(const std::string& file);
+    // Sky, time of day, fog, wind and so on, as under Environment in the editor. In a multiplayer game, the server's are those of all, but for the picture of the sky.
+    const Environment& environment() const;
+    void               setEnvironment(const Environment& env);
     std::string scene() const;  // the name of the current one, without folder and ending; "" if it was never saved
     void        quit();         // ends the program, or play mode in the editor
 

@@ -77,6 +77,9 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   The sun casts shadows in up to four ranges, sharper near the camera; how far is under *Environment*.
 - **Fog** can lie on the ground (*Fog height*) and show beams of the sun and of lamps, with shadows in them (*Light in fog*), all under *Environment*. The light is worked out in a coarse
   volume in front of the camera (`shaders/fog.comp`), so that smoke, glass and the sky fade into it, too. Lamps and shadows count up to 100 m.
+- **Day and night**: *Environment > Day and night* draws the sky by the time of day: blue air, red evenings, clouds that move with the wind, stars and a moon. It lights the scene, and moves and
+  colours the light of the sun. With *Day lasts*, the time goes on while playing. The model of the air is one file, `shaders/daysky.glsl`, which is compiled for the GPU and as C++, so that the light on
+  surfaces is that of the sky one sees. Scripts change it, and fog, wind and the rest, with `game.environment`; in a multiplayer game, those of the server are seen by all.
 - **Sky pictures**: *Environment > Sky picture* takes a picture of all directions (`.hdr`, or an ordinary one). It is seen behind everything, lights the scene and is reflected by metals.
 - **Picture**: light stays in full range until one last pass, with tone mapping, contrast, colours, glow around bright things, darker corners (ambient occlusion) and reflections of what is near, all under *Environment*.
 - **Quality**: *View > Picture Quality* for the editor; players have a setting of their own, see [below](#game-settings).
@@ -585,6 +588,7 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/render/Swapchain.*` | Swapchain, normal or HDR, recreation on resize |
 | `Runtime/render/PostProcess.*` | Pictures that a scene is drawn into, ambient occlusion, glow, and the last pass to the screen |
 | `Runtime/render/Quality.*` | What the levels of quality mean, and which one suits a graphics card |
+| `Runtime/render/DaySky.*`, `shaders/daysky.glsl` | The sky by the time of day: where the sun is, and the light of everything |
 | `Runtime/render/SkyLibrary.*`, `SkyMap.*` | Pictures of the sky: loading and their light; the GPU side |
 | `Runtime/render/DxgiPresenter.*` | HDR through Direct3D, for laptops in which another graphics chip drives the screen |
 | `Runtime/core/HdrScreen.*` | Whether the screen of a window shows HDR, and how bright |

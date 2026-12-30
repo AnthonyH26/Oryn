@@ -189,7 +189,7 @@ void testNonsense() {
     SteamNetworkingIPAddr    address;
     address.SetIPv4(0x7f000001, static_cast<uint16>(port));
     network::Writer good;
-    good << uint8_t(0) << uint32_t(5) << kRules.game << kRules.version << std::string("Mallory");
+    good << uint8_t(0) << uint32_t(6) << kRules.game << kRules.version << std::string("Mallory");
     std::mt19937                      random(5);
     std::vector<std::vector<uint8_t>> messages{{}, {9}, {0}, {1, 1, 0, 0, 0}, {4, 1, 0, 0, 0, 'x', 1, 0, 0, 0, '1'}, std::vector<uint8_t>(100000, 0xFF)};
     for (int i = 0; i < 40; ++i) {
@@ -361,6 +361,21 @@ class Look(Script):
     a.find("Ball").setVelocity({3, 6, 0});
     a.find("Ship").setScale({2, 2, 2});
     CHECK(play([&] { const auto l = b.find("Ship").get<Light>(); return l && l->intensity == 7.0f && l->type == Light::Type::Spot && b.find("Ship").get<Surface>() && b.find("Ship").get<Surface>()->roughness == 0.25f && b.find("Ship").scale().x > 1.99f; }));
+    // Sky, fog and so on are those of the server.
+    {
+        Environment env = a.runtime->game().environment();
+        env.dayNight = true, env.time = 23.9f, env.dayLength = 2.0f, env.fog = 0.25f, env.gravity = 9.0f;
+        a.runtime->game().setEnvironment(env);
+        const auto agrees = [&](Game& p) {
+            const Environment& o = p.runtime->game().environment();
+            return o.dayNight && o.fog == 0.25f && o.gravity == 9.0f && std::abs(std::remainder(o.time - a.runtime->game().environment().time, 24.0f)) < 0.2f;
+        };
+        CHECK(play([&] { return agrees(b) && agrees(c); }));
+        CHECK(play([&] { return a.runtime->game().environment().time < 1.0f && a.runtime->game().environment().time > 0.3f; }) && agrees(b) && agrees(c));  // over midnight
+        env.dayNight = false, env.fog = 0.0f, env.gravity = 9.81f;
+        a.runtime->game().setEnvironment(env);
+        CHECK(play([&] { return !b.runtime->game().environment().dayNight && c.runtime->game().environment().fog == 0.0f; }));
+    }
     a.find("Ship").remove<Light>();
     a.find("Ship").setName("Boat");
     CHECK(play([&] { return c.find("Boat").exists() && !c.find("Boat").get<Light>(); }));

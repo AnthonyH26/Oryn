@@ -1292,11 +1292,13 @@ void Editor::drawEnvironment() {
                 height             = glm::degrees(std::asin(std::clamp(to.y, -1.0f, 1.0f)));
             }
             if (azimuth < 0.0f) azimuth += 360.0f;
+            ImGui::BeginDisabled(env.dayNight);  // the time of day says where it is
             ui::propertyLabel("Direction");
             bool turned = ImGui::SliderFloat("##azimuth", &azimuth, 0.0f, 360.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
             ui::propertyLabel("Height");
             turned |= ImGui::SliderFloat("##elevation", &height, 1.0f, 90.0f, "%.0f°", ImGuiSliderFlags_AlwaysClamp);
             if (turned) rotation = Light::sunRotation(azimuth, height);
+            ImGui::EndDisabled();
             ui::propertyLabel("Color");
             ImGui::ColorEdit3("##sunColor", &light.color.x);
             ui::propertyLabel("Intensity");

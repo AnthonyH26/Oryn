@@ -413,6 +413,28 @@ void Editor::setSky(const std::string& path) {
 
 void Editor::drawSkySlot() {
     Environment& env = scene_.environment;
+    ui::propertyLabel("Day and night");
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::Checkbox("##dayNight", &env.dayNight);
+    ImGui::PopStyleVar();
+    ImGui::SetItemTooltip("A sky with sun, clouds, stars and moon by the time of day. It lights the scene\nand turns the sun, whose intensity and shadows stay as they are set above");
+    if (env.dayNight) {
+        ui::propertyLabel("Time");
+        char clock[16];
+        const int minutes = static_cast<int>(env.time * 60.0f + 0.5f) % 1440;
+        std::snprintf(clock, sizeof(clock), "%d:%02d", minutes / 60, minutes % 60);
+        ImGui::SliderFloat("##time", &env.time, 0.0f, 24.0f, clock, ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat);
+        ui::propertyLabel("Clouds");
+        ImGui::SliderFloat("##clouds", &env.clouds, 0.0f, 1.0f, env.clouds > 0.0f ? "%.2f" : "None", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("They move with the wind and dim the sun if there are many");
+        ui::propertyLabel("Day lasts");
+        ImGui::DragFloat("##dayLength", &env.dayLength, 0.1f, 0.0f, 100000.0f, env.dayLength > 0.0f ? "%.1f min" : "Time stands still", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How long 24 hours take while the game runs");
+        ui::propertyLabel("Turned");
+        ImGui::SliderFloat("##skyRotation", &env.skyRotation, -180.0f, 180.0f, "%.0f°");
+        ImGui::SetItemTooltip("Without it, the sun rises along the red axis (X)");
+        return;
+    }
     ui::propertyLabel("Sky picture");
     const float  height = ImGui::GetFrameHeight(), gap = ui::px(4);
     const bool   used   = !env.sky.empty();

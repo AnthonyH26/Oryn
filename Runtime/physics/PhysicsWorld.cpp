@@ -1385,6 +1385,13 @@ std::vector<CharacterPlace> PhysicsWorld::correct(const Scene& scene, entt::enti
 void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves, const CharacterDrivers* drivers) {
     Impl&                    w = *impl_;
     std::vector<PlayerInput> own;
+    if (w.gravity != scene.environment.gravity) {  // a script has changed it
+        w.gravity = scene.environment.gravity;
+        w.system->physics.SetGravity(JPH::Vec3(0, -w.gravity, 0));
+        JPH::BodyIDVector all;
+        w.system->physics.GetBodies(all);
+        if (!all.empty()) w.interface().ActivateBodies(all.data(), static_cast<int>(all.size()));
+    }
     w.contacts.clear();
     w.broken.clear();
     w.clearGaps();

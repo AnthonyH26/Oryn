@@ -32,7 +32,7 @@ constexpr size_t   kPast      = 180;
 constexpr uint32_t kOriginal  = 0x80000000u, kLocal = 0x40000000u, kPlace = 0x3FFFFFFFu;  // kinds of references
 
 enum class Kind : uint8_t { Things, Motion, Answer };
-enum class Thing : uint8_t { World, Created, Complete, Changed, Removed, Moved, Played, Values, Called, Sound, Silent, Burst, File, FileStops, Ground };
+enum class Thing : uint8_t { World, Created, Complete, Changed, Removed, Moved, Played, Values, Called, Sound, Silent, Burst, File, FileStops, Ground, Look };
 enum class Up : uint8_t { Commands, Call };  // from the players
 
 // So exactly it is sent, and used here as well.
@@ -91,6 +91,12 @@ void translate(nlohmann::ordered_json& j, const std::function<uint32_t(uint32_t)
 
 // Whose other values stay if some are left out, as a server may not have the pictures.
 bool merges(const std::string& component) { return component == "material" || component == "ui" || component == "particles"; }
+
+nlohmann::ordered_json lookOf(const Environment& env) {
+    nlohmann::ordered_json all = SceneJson::toJson(env, {}), out = nlohmann::ordered_json::object();
+    for (const char* name : SceneJson::lookOf()) out[name] = std::move(all[name]);
+    return out;
+}
 
 }  // namespace
 
@@ -729,6 +735,8 @@ void SharedWorld::welcome() {
         const Scene& scene = runtime_.scene_;
         for (const entt::entity e : scene.entities()) if (shared(e)) add(e);
         for (auto& [number, o] : ours_) remember(o, scene.findById(o.id));
+        look_   = lookOf(scene.environment);
+        lookAt_ = clock_;
         joiners_.push_back(0);  // everybody
     }
     for (const uint32_t player : std::exchange(joiners_, {})) {
@@ -740,7 +748,7 @@ void SharedWorld::welcome() {
             writeShaped(i);
             if (batch_.bytes().size() > kBatch) flush();
         }
-        batch_ << Thing::Complete;
+        batch_ << Thing::Look << lookOf(runtime_.scene_.environment).dump() << Thing::Complete;
         flush();
         to_ = 0;
     }
@@ -756,6 +764,20 @@ void SharedWorld::send(float deltaSeconds) {
     until_ = std::max(until_ + kTick, 0.0f);
 
     const Scene& scene = runtime_.scene_;
+    // The time of day goes on by itself for everybody, so only a jump is told.
+    {
+        const Environment& env = scene.environment;
+        json now = lookOf(env), changes = json::object();
+        const double onward = env.dayNight && env.dayLength > 0.0f ? (clock_ - lookAt_) * 24.0 / (static_cast<double>(env.dayLength) * 60.0) : 0.0;
+        const double jump   = std::abs(std::remainder(static_cast<double>(env.time) - look_.value("time", 0.0) - onward, 24.0));
+        for (const auto& [name, value] : now.items()) if (name != "time" && value != look_[name]) changes[name] = value;
+        if (jump > 0.05 || !changes.empty()) {
+            changes["time"] = env.time;
+            batch_ << Thing::Look << changes.dump();
+            look_   = std::move(now);
+            lookAt_ = clock_;
+        }
+    }
     for (auto& [number, o] : ours_) o.there = false;
     std::unordered_set<entt::entity> added;
     for (const entt::entity top : scene.registry().view<NetworkObject>()) {
@@ -952,6 +974,20 @@ void SharedWorld::handle(const std::string& state) {
                     runtime_.game().entity(runtime_.scene_.id(e)).shapeGround(text, files::toUtf8(runtime_.root()));
                 } catch (const std::exception& x) {
                     trouble(std::string("The ground could not be changed like at the server: ") + x.what());
+                }
+                break;
+            }
+            case Thing::Look: {
+                const std::string text = r.text(network::kStateBytes);
+                if (!r.ok() || !SceneJson::harmless(text)) break;
+                const json all = json::parse(text);
+                json       known = json::object();
+                if (all.is_object()) for (const char* name : SceneJson::lookOf()) if (all.contains(name)) known[name] = all[name];
+                std::string warning;
+                try {
+                    SceneJson::read(known, runtime_.scene_.environment, {}, warning);
+                } catch (const std::exception& x) {
+                    trouble(std::string("The environment could not be changed like at the server: ") + x.what());
                 }
                 break;
             }

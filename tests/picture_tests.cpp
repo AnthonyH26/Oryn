@@ -6,6 +6,7 @@
 #include "assets/ModelImporter.h"
 #include "game/GameSettings.h"
 #include "project/Project.h"
+#include "render/DaySky.h"
 #include "render/Quality.h"
 #include "render/SkyLibrary.h"
 #include "scene/Camera.h"
@@ -16,6 +17,7 @@
 #include <glm/gtc/packing.hpp>
 
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -135,12 +137,43 @@ void testSky() {
     CHECK(!SkyLibrary::get(id).loaded && SkyLibrary::get(id).rgba.empty() && SkyLibrary::load(path, error) == id && !SkyLibrary::get(id).rgba.empty());
 
     // In a scene file, relative to it.
+    // By the time of day: the sun rises in the east, is highest in the south, and the light goes with it.
+    {
+        Environment e;
+        CHECK(!e.dayNight);
+        e.dayNight = true, e.clouds = 0.0f;
+        const auto look = [&](float time) {
+            e.time          = time;
+            daysky::State s = daysky::at(e, 0.0f);
+            daysky::measure(s);
+            return s;
+        };
+        const daysky::State noon = look(12.0f), evening = look(17.7f), night = look(0.0f), morning = look(7.0f);
+        std::printf("  sky at noon %.3f %.3f %.3f, evening %.3f %.3f %.3f, night %.4f %.4f %.4f\n", noon.around[0].r, noon.around[0].g, noon.around[0].b, evening.around[0].r, evening.around[0].g, evening.around[0].b,
+                    night.around[0].r, night.around[0].g, night.around[0].b);
+        CHECK(noon.sun.y > 0.85f && noon.sun.z > 0.4f && morning.sun.x > 0.9f && morning.sun.y > 0.1f && evening.sun.x < -0.9f && night.sun.y < -0.85f);
+        CHECK(noon.toLight == noon.sun && night.toLight == -night.sun && glm::distance(noon.light, glm::vec3(1.0f)) < 0.05f);
+        CHECK(evening.light.r > evening.light.b * 3.0f && evening.light.r < noon.light.r && night.light.b > night.light.r && night.light.b < 0.15f && night.light.b > 0.01f);
+        CHECK(noon.around[0].b > noon.around[0].r * 1.2f && glm::distance(noon.brightness, glm::vec3(1.0f)) < 0.01f && night.brightness.g < 0.1f && night.brightness.g > 0.001f);
+        const glm::vec3 up = daysky::color(noon, {0, 1, 0});
+        CHECK(up.b > up.r * 2.0f && evening.brightness.g < 0.7f);
+        e.clouds = 1.0f;
+        CHECK(look(12.0f).light.g < 0.3f && daysky::differs(look(12.0f), noon));
+        e.clouds = 0.0f, e.skyRotation = 90.0f;
+        CHECK(!daysky::differs(look(12.0f), look(12.001f)) && daysky::differs(look(12.0f), look(12.2f)));
+        for (float t = 0.0f; t < 24.0f; t += 0.25f) for (const glm::vec3& c : look(t).around) CHECK(std::isfinite(c.r + c.g + c.b));
+    }
+
     Scene scene;
     scene.startNew();
     CHECK(scene.environment.bloom > 0.0f && scene.environment.occlusion == 1.0f && scene.environment.reflections == 1.0f && scene.environment.fogLight == 1.0f && Environment{}.fogLight == 0.0f && Environment{}.reflections == 0.0f && Environment{}.bloom == 0.0f && Environment{}.occlusion == 0.0f);
     Environment& env = scene.environment;
     env.sky = path, env.skyId = id, env.skyBrightness = 2.0f, env.skyRotation = 90.0f;
     env.toneMapping = ToneMapping::Filmic, env.contrast = 1.2f, env.saturation = 0.5f, env.bloom = 0.7f, env.reflections = 0.5f, env.fog = 0.05f, env.fogHeight = 2.0f, env.fogBase = -1.0f, env.fogLight = 1.5f, env.shadowDistance = 60.0f;
+    env.time = 18.5f, env.dayLength = 12.0f, env.clouds = 0.6f;
+    env.dayNight = true;
+    CHECK(scene.skyLight() == env.ambient);
+    env.dayNight = false;
     CHECK(scene.skyLight() == env.ambient * 2.0f);
     scene.remove(scene.sun());
     CHECK(scene.skyLight() == env.ambient * 2.0f);  // a picture is light enough

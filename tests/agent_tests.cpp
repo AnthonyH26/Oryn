@@ -1099,6 +1099,13 @@ void testTools() {
     CHECK(!call.failed && nth.get<Surface>(0)->color.z == 1.0f && nth.get<RigidBody>(0)->mass == 3.0f && host.theScene.name(host.theScene.entities()[3]) == "Floor");
     call("set_environment", {{"gravity", 1.6}});
     CHECK(!call.failed && host.theScene.environment.gravity == 1.6f && host.theScene.environment.ambient == 1.0f);
+    {
+        const json day = call("set_environment", {{"dayNight", true}, {"time", 18.25}, {"clouds", 0.75}, {"dayLength", 10}});
+        const Environment& e = host.theScene.environment;
+        CHECK(!call.failed && e.dayNight && e.time == 18.25f && e.clouds == 0.75f && e.dayLength == 10.0f && day.dump().find("18.25") != std::string::npos);
+        call("undo");
+        CHECK(!host.theScene.environment.dayNight);
+    }
     call("set_environment", {{"toneMapping", "filmic"}, {"bloom", 0.5}, {"occlusion", 1}});
     CHECK(!call.failed && host.theScene.environment.toneMapping == ToneMapping::Filmic && host.theScene.environment.bloom == 0.5f);
     call("undo");

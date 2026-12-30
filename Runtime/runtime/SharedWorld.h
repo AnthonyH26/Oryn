@@ -196,6 +196,8 @@ private:
         uint32_t              to;
         std::function<void()> write;
     };
+    nlohmann::ordered_json                 look_;          // of the environment, that the others have
+    double                                 lookAt_ = 0.0;  // when they got it, on clock_
     std::vector<Told>                      told_;          // since the last look
     struct Shaped {
         EntityId    entity;

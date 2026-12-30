@@ -22,6 +22,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <cmath>
 #include <optional>
 #include <span>
 #include <string>
@@ -293,6 +294,7 @@ private:
     GpuTerrains    gpuTerrains_;
     GpuPlants      gpuPlants_;
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
+    float seconds() const { return std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start_).count(), 3600.0f); }
     WorldTransforms world_;
     TextureSizes    textureSizes_;
     View           main_;             // the window

@@ -196,6 +196,15 @@ struct PyInput {
 };
 const Input& PyInput::get() const { return entity ? PyEntity{entity, game}.get().input() : host().runtime().game().input(); }
 struct PySettings {};
+struct PyEnvironment {};
+void checkEnvironment(const std::string& name) {
+    std::string names;
+    for (const char* k : SceneJson::lookOf()) {
+        if (snake(k) == name) return;
+        names += (names.empty() ? "" : ", ") + snake(k);
+    }
+    if (name != "sky") throw nb::attribute_error(("the environment has no \"" + name + "\", but: sky, " + names).c_str());
+}
 struct PyNetwork {};
 
 ScriptValue settingValue(nb::handle v) {
@@ -630,8 +639,24 @@ NB_MODULE(oryn, m) {
         .def_prop_rw("data", [](const PyGame&) { return host().sharedData(); }, [](const PyGame&, nb::handle dict) { host().setSharedData(dict); })
         .def_prop_ro("settings", [](const PyGame&) { return PySettings{}; })
         .def_prop_ro("network", [](const PyGame&) { return PyNetwork{}; })
+        .def_prop_ro("environment", [](const PyGame&) { return PyEnvironment{}; })
         .def("quit", [](const PyGame&) { game().quit(); })
         .def("log", [](const PyGame&, const std::string& text) { game().log(text); }, "text"_a);
+
+    nb::class_<PyEnvironment>(m, "Environment")
+        .def("__getattr__", [](const PyEnvironment&, const std::string& name) {
+                checkEnvironment(name);
+                const json all = SceneJson::toJson(game().environment(), currentFolder());
+                return toPython(all.at(camel(name))); })
+        .def("__setattr__", [](const PyEnvironment&, const std::string& name, nb::handle value) {
+                checkEnvironment(name);
+                Environment env = game().environment();
+                std::string warning;
+                json        j = toJson(value);
+                if (name == "time" && j.is_number()) j = std::fmod(std::fmod(j.get<double>(), 24.0) + 24.0, 24.0);  // 25 is 1 in the morning
+                SceneJson::read({{camel(name), j}}, env, currentFolder(), warning);
+                if (!warning.empty()) throw std::runtime_error(warning);
+                game().setEnvironment(env); }, "name"_a, "value"_a);
 
     nb::class_<PySettings>(m, "Settings")
         .def("__getitem__", [](const PySettings&, const std::string& name) { settingNamed(name); return toPython(*game().setting(name), false); }, "name"_a)

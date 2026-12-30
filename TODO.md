@@ -5,7 +5,7 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** A sky by time of day, smoother edges in motion |
+| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Smoother edges in motion, particles that hit something, skin and wax, dirt and rust without textures |
 | 2 | [Editor](#2-editor) | Working faster, and visual tools |
 | 3 | [Automatic builds and tests](#3-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
@@ -22,7 +22,6 @@ What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 - [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
 - [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
 - [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. `Runtime/core/Noise.h` has it for landscapes already; scripts could use it, too.
-- [ ] **A sky without a picture**: sun, blue sky and clouds by the time of day.
 
 ## 2. Editor
 
@@ -204,10 +203,11 @@ Done: menus and displays, particles on the GPU, walkable ground with characters 
 ### Picture quality and HDR
 
 Done: light in full range with one last pass for tone mapping, contrast and colours; four levels of quality, and a resolution scale; shadow maps only as large and as many as
-needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; decals; cameras that draw into a picture, for screens and maps; views without perspective; shadows that get softer with the distance; beams of light in fog, and mist on the ground; flat mirrors; reflections of what is in the picture; and glass and water that bend what is behind them.
+needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; decals; cameras that draw into a picture, for screens and maps; views without perspective; shadows that get softer with the distance; beams of light in fog, and mist on the ground; flat mirrors; a sky by the time of day with clouds, stars and moon, which scripts can change; reflections of what is in the picture; and glass and water that bend what is behind them.
 
 - [ ] **Glass in imported models** (transmission and index of refraction of glTF); only materials of the engine can be clear.
 - [ ] **Fog only in some places**, such as in one room, and drifting wisps. In mirrors, the pictures of cameras and views without perspective, there are no beams.
+- [ ] **More weather**: rain and snow that fall around the camera, wet ground, lightning, and shadows of clouds on the ground.
 - [ ] **Reflection probes** for rooms: what is not in the picture reflects the sky, also indoors.
 - [ ] **Shadows of glass**, coloured by it, and bright patterns below water.
 - [ ] **Decals on glass and grass**, and on characters without sliding when they move.

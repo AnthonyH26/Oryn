@@ -473,6 +473,49 @@ class Settings(Script):
     CHECK(p.ok() && p.game->settings().number("volume", 0) == 1.0 && p.game->settings().text("fps_limit") == "None");
 }
 
+// Sky, fog and time of day from scripts.
+void testEnvironmentInScripts() {
+    const std::string path = write("sky.py", R"PY(import ast
+from oryn import Script, Vec3, game
+class Sky(Script):
+    source = ""
+    def start(self):
+        e = game.environment
+        listed = next(c for c in ast.parse(self.source).body if isinstance(c, ast.ClassDef) and c.name == "Environment")
+        for a in listed.body:
+            if isinstance(a, ast.AnnAssign): assert getattr(e, a.target.id) is not None, a.target.id
+        assert e.day_night is False and e.sky == "" and e.gravity > 9
+        e.day_night = True
+        e.time = 25
+        assert e.time == 1
+        e.time = 23.9
+        e.day_length = 1
+        e.fog, e.fog_color = 0.2, Vec3(1, 0.5, 0)
+        e.tone_mapping = "filmic"
+        assert abs(e.fog - 0.2) < 1e-6 and e.fog_color[1] == 0.5 and e.tone_mapping == "filmic"
+        for name, value in (("fogg", 1), ("fog", "thick"), ("tone_mapping", "loud"), ("collision", {}), ("fog", None)):
+            try: setattr(e, name, value)
+            except Exception: pass
+            else: assert False, name
+        try: e.fogg
+        except AttributeError as x: print("day_night" in str(x))
+        e.gravity = 0
+    def update(self, dt):
+        if game.environment.day_length and game.environment.time < 0.2:
+            print("midnight")
+            game.environment.day_length = 0
+)PY");
+    Play p;
+    p.add("Sky", {{path, {{"source", scripting::api()}}}});
+    RigidBody body;
+    body.type              = RigidBody::Type::Dynamic;
+    const entt::entity rock = p.scene.addEmpty({0, 5, 0});
+    p.scene.registry().emplace<RigidBody>(rock, body);
+    p.run(1.0f);
+    CHECK(p.ok() && p.logs() == std::vector<std::string>({"True", "midnight"}));
+    CHECK(p.scene.environment.dayNight && p.scene.environment.time < 0.2f && p.scene.environment.toneMapping == ToneMapping::Filmic && p.scene.transform(rock).position.y > 4.9f);
+}
+
 // Joints, path finding and collision layers from scripts.
 void testBlocksInScripts() {
     const std::string path = write("blocks.py", R"PY(from oryn import Script, Vec3, game
@@ -573,6 +616,7 @@ void testScripts() {
     testListeners();
     testMenuScript();
     testSettingsInScripts();
+    testEnvironmentInScripts();
     testInterface();
     testEvents();
     testErrors();

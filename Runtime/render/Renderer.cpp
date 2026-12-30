@@ -143,6 +143,8 @@ struct FrameUBO {
     glm::vec4  mirrorPlanes[4];
     glm::uvec4 mirrorSlots;
     glm::vec4  fogShape;
+    glm::vec4  daySun;    // clouds
+    glm::vec4  dayDrift;  // of the clouds, cosine and sine of how it is turned
     glm::uvec4 behind;  // its texture, its levels, those of mirrors
 };
 
@@ -1215,8 +1217,9 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const entt::entity sun      = scene.sun();
     const Light*       sunLight = sun != entt::null ? scene.find<Light>(sun) : nullptr;
     if (sunLight && sunLight->intensity <= 0.0f) sunLight = nullptr;
-    const glm::vec3 toSun      = sunLight ? -world_[sun].forward() : glm::vec3(0.0f, 1.0f, 0.0f);
-    const bool      sunShadows = sunLight && sunLight->shadows;
+    const std::optional<daysky::State> day = env.dayNight ? std::optional(daysky::at(env, 0.0f)) : std::nullopt;
+    const glm::vec3 toSun      = day ? day->toLight : sunLight ? -world_[sun].forward() : glm::vec3(0.0f, 1.0f, 0.0f);
+    const bool      sunShadows = sunLight && sunLight->shadows && (!day || day->light.g > 0.001f);
 
     FrameUBO ubo{};
     ubo.viewProj      = proj * toCamera;
@@ -1226,8 +1229,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     ubo.cameraUp      = glm::vec4(glm::vec3(axes[1]), 0.0f);
     ubo.cameraForward = glm::vec4(-glm::vec3(axes[2]), env.reflections);
     ubo.toSun         = glm::vec4(toSun, sunShadows ? 1.0f : 0.0f);
-    ubo.sunColor      = sunLight ? glm::vec4(toLinear(sunLight->color) * sunLight->intensity, std::tan(glm::radians(sunLight->size))) : glm::vec4(0.0f);
-    ubo.fog           = glm::vec4(lightOf(env.fogColor, env.toneMapping), env.fog);
+    ubo.sunColor      = sunLight ? glm::vec4(toLinear(sunLight->color) * sunLight->intensity * (day ? day->light : glm::vec3(1.0f)), std::tan(glm::radians(sunLight->size))) : glm::vec4(0.0f);
+    ubo.fog           = glm::vec4(lightOf(env.fogColor, env.toneMapping) * (day ? glm::min(sky_.day().brightness, glm::vec3(1.0f)) : glm::vec3(1.0f)), env.fog);
     ubo.lens          = flat ? glm::vec4(proj[0][0], proj[1][1], -proj[3][0], -proj[3][1]) : glm::vec4(proj[0][0], proj[1][1], proj[2][0], proj[2][1]);
     ubo.depthLens     = {proj[2][2], proj[3][2], 0.0f, 0.0f};
     p.lens            = ubo.lens;
@@ -1397,14 +1400,20 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     if (!picture_) {
         for (size_t i = 0; i < kMaxMirrors; ++i) if (mirrors_[i]) ubo.mirrorPlanes[i] = mirrors_[i]->plane, ubo.mirrorSlots[static_cast<int>(i)] = mirrors_[i]->slot, ubo.behind.z = mirrors_[i]->levels;
     }
-    ubo.screen = {quality_.occlusion > 0 ? env.occlusion : 0.0f, 0.0f, static_cast<float>(env.toneMapping), sky_.ready() ? 1.0f : 0.0f};
-    if (sky_.ready()) {
+    ubo.screen = {quality_.occlusion > 0 ? env.occlusion : 0.0f, 0.0f, static_cast<float>(env.toneMapping), !sky_.ready() ? 0.0f : day ? 2.0f : 1.0f};
+    if (day) {
+        const float turned = glm::radians(env.skyRotation);
+        ubo.skyMap         = {1.0f, 0.0f, 1.0f, static_cast<float>(SkyMap::kLevels - 1)};  // the sun of the model is turned already
+        ubo.daySun         = glm::vec4(day->sun, day->clouds);
+        ubo.dayDrift       = glm::vec4(daysky::at(env, seconds()).drift, std::cos(turned), std::sin(turned));
+        for (size_t i = 0; i < 9; ++i) ubo.skyShape[i] = glm::vec4(sky_.day().around[i], 0.0f);
+    } else if (sky_.ready()) {
         const float turned = glm::radians(env.skyRotation);
         ubo.skyMap         = {std::cos(turned), std::sin(turned), env.skyBrightness, static_cast<float>(SkyMap::kLevels - 1)};
         for (int i = 0; i < 9; ++i) ubo.skyShape[i] = glm::vec4(SkyLibrary::get(env.skyId).light[static_cast<size_t>(i)], 0.0f);
     }
     const float windTo = glm::radians(env.windDirection);
-    ubo.wind   = {std::sin(windTo), -std::cos(windTo), env.wind, std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start_).count(), 3600.0f)};
+    ubo.wind   = {std::sin(windTo), -std::cos(windTo), env.wind, seconds()};
 
     // ---- Decals in the picture, the first one on top; the largest ones if there are too many ----
     struct DecalJob {
@@ -2608,7 +2617,7 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     for (const Shot& s : shots) if (s.texture >= 0) gpuScene_.show(s.texture, s.picture->slot);
     std::tie(frame.stats.textureMemory, frame.stats.textureMemoryWhole) = gpuScene_.textureMemory();
     gpuTerrains_.update(cmd, frame.garbage, scene);
-    if (sky_.update(cmd, frame.garbage, env.skyId)) ++pictures_;
+    if (env.dayNight ? sky_.update(cmd, frame.garbage, daysky::at(env, seconds())) : sky_.update(cmd, frame.garbage, env.skyId)) ++pictures_;
     Prepared p         = prepare(frame, scene, camera);
     frame.commandCount = p.commandCount;
     const uint32_t   quads = prepareOverlay(frame, overlay);

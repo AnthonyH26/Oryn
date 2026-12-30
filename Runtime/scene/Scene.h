@@ -83,6 +83,12 @@ struct Environment {
     float       skyBrightness = 1.0f;
     float       skyRotation   = 0.0f;  // degrees around the vertical axis
 
+    // Instead of the picture: sun, blue sky, clouds and stars by the time of day; see render/DaySky.h. The sun of the scene says how strong the light is.
+    bool  dayNight  = false;
+    float time      = 12.0f;  // hours, 0 to 24
+    float dayLength = 0.0f;   // minutes that a whole day takes while playing; 0 = the time stands still
+    float clouds    = 0.3f;   // 0 = none, 1 = the whole sky
+
     float     wind          = 3.0f;  // m/s; moves the plants of terrains
     float     windDirection = 60.0f;  // degrees: where it blows to; 0 = along -Z, 90 = along +X
 
@@ -199,7 +205,7 @@ public:
     entt::entity sun() const;
     bool floor() const;  // whether there is an invisible one at y = 0: a terrain replaces it
     // Strength of the light from all sides: of the sky map if there is one, otherwise only while there is a sun.
-    float        skyLight() const { return environment.skyId >= 0 ? environment.ambient * environment.skyBrightness : sun() == entt::null ? 0.0f : environment.ambient; }
+    float        skyLight() const { return environment.dayNight ? environment.ambient : environment.skyId >= 0 ? environment.ambient * environment.skyBrightness : sun() == entt::null ? 0.0f : environment.ambient; }
 
     EntityData data(entt::entity e) const;
     void       setData(entt::entity e, const EntityData& data);  // keeps the id and the parent

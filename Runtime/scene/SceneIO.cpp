@@ -1292,9 +1292,15 @@ json SceneJson::toJson(const Environment& env, const std::filesystem::path& dir)
             {"background", toJson(env.background)}, {"gravity", env.gravity},
             {"groundCollision", env.groundCollision}, {"exposure", env.exposure}, {"toneMapping", toneMappingName(static_cast<int>(env.toneMapping))}, {"contrast", env.contrast}, {"saturation", env.saturation},
             {"bloom", env.bloom}, {"occlusion", env.occlusion}, {"reflections", env.reflections}, {"shadowDistance", env.shadowDistance}, {"wind", env.wind}, {"windDirection", env.windDirection},
-            {"sky", env.sky.empty() ? "" : relativePath(env.sky, dir)}, {"skyBrightness", env.skyBrightness}, {"skyRotation", env.skyRotation}, {"fog", env.fog},
+            {"sky", env.sky.empty() ? "" : relativePath(env.sky, dir)}, {"skyBrightness", env.skyBrightness}, {"skyRotation", env.skyRotation}, {"dayNight", env.dayNight}, {"time", env.time}, {"dayLength", env.dayLength}, {"clouds", env.clouds}, {"fog", env.fog},
             {"fogColor", toJson(env.fogColor)}, {"fogHeight", env.fogHeight}, {"fogBase", env.fogBase}, {"fogLight", env.fogLight}, {"audio", toJson(env.audio)}, {"collisionLayers", toJson(env.collision)},
             {"navigation", {{"radius", env.navigation.radius}, {"height", env.navigation.height}, {"climb", env.navigation.climb}, {"slope", env.navigation.slope}}}};
+}
+
+const std::vector<const char*>& SceneJson::lookOf() {
+    static const std::vector<const char*> names{"dayNight", "time", "dayLength", "clouds", "ambient", "background", "skyBrightness", "skyRotation", "fog", "fogColor", "fogHeight", "fogBase", "fogLight",
+                                                "wind", "windDirection", "exposure", "contrast", "saturation", "toneMapping", "bloom", "occlusion", "reflections", "shadowDistance", "gravity"};
+    return names;
 }
 
 void SceneJson::read(const json& j, Environment& env, const std::filesystem::path& dir, std::string& warning) {
@@ -1321,6 +1327,10 @@ void SceneJson::read(const json& j, Environment& env, const std::filesystem::pat
         env.skyId = path.empty() ? -1 : SkyLibrary::load(env.sky, error);
         if (!path.empty() && env.skyId < 0) warning = "Sky \"" + path + "\" is missing or unreadable: " + error;
     }
+    ::read(j, "dayNight", env.dayNight);
+    read(j, "time", env.time, 0.0f, 24.0f);
+    read(j, "dayLength", env.dayLength, 0.0f, 100000.0f);
+    read(j, "clouds", env.clouds, 0.0f, 1.0f);
     read(j, "fog", env.fog, 0.0f, 10.0f);
     read(j, "fogColor", env.fogColor);
     read(j, "fogHeight", env.fogHeight, 0.0f, 10000.0f);

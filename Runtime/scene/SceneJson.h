@@ -34,6 +34,7 @@ void forEachFile(json& scene, const std::function<void(FileUse use, json& path, 
 // and "player". File paths are relative to baseDir.
 json toJson(const EntityData& e, const std::filesystem::path& baseDir);
 json toJson(const Environment& env, const std::filesystem::path& baseDir);
+const std::vector<const char*>& lookOf();  // the names of what of the environment scripts can change while playing, and other players then see
 json toJson(const AudioSettings& audio);
 json toJson(const CollisionLayers& layers);  // for each one the names of those that it passes through
 
