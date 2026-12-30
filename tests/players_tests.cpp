@@ -12,6 +12,7 @@
 #include "scene/SceneIO.h"
 #include "script/Scripting.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -76,7 +77,7 @@ struct Party {
         for (int i = 0; i < static_cast<int>(seconds / kFrame); ++i) {
             for (const auto& g : games) g->runtime->update(kFrame, g->keys);
             if (done()) return true;
-            next += std::chrono::microseconds(16667);
+            next = std::max(next + std::chrono::microseconds(16667), std::chrono::steady_clock::now() - std::chrono::milliseconds(50));  // messages take real time: no catching up at once
             std::this_thread::sleep_until(next);
         }
         return false;
@@ -317,7 +318,8 @@ void testPlatform() {
     Session::pretend(40, 0.0f);
     p.run(1.0f);
     const auto on = [](const Game& g) { return g.find("Hero 2").position() - g.find("Platform").position(); };
-    CHECK(a.find("Platform").position().x > 7.0f && glm::distance(on(a), on(b)) < 0.1f);
+    int agree = 0;  // frames in a row
+    CHECK(p.play([&] { return (agree = a.find("Platform").position().x > 7.0f && glm::distance(on(a), on(b)) < 0.1f ? agree + 1 : 0) == 15; }, 2.0f));
     const uint32_t before = b.runtime->sharedWorld()->corrections();
     b.hold(InputSource::W);
     p.run(0.25f);

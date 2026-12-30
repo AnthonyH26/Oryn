@@ -387,8 +387,11 @@ class Look(Script):
     a.find("Ball").setVelocity({6, 0, 0});
     float     largest = 0.0f, last = b.find("Ball").position().x;
     const int still   = [&] {
-        int n = 0;
+        int  n    = 0;
+        auto next = std::chrono::steady_clock::now();
         play([&] {
+            next = std::max(next + std::chrono::microseconds(16667), std::chrono::steady_clock::now());  // at the pace of a game
+            std::this_thread::sleep_until(next);
             const float x = b.find("Ball").position().x;
             largest       = std::max(largest, std::abs(x - last));
             n += b.find("Ball").position().x > 3.0f && x == last && a.find("Ball").velocity().x > 2.0f;
