@@ -233,6 +233,19 @@ GraphWindow::Host Editor::graphHost() {
     h.create  = [this](const std::string& name) { return createScript(name); };
     h.user    = [this] { return playing() || scene_.selected == entt::null ? "" : scene_.name(scene_.selected); };
     h.use     = [this](const std::string& path) { if (!playing() && scene_.selected != entt::null) changeSelected([&] { addScript(scene_.selected, path); }); };
+    h.run     = [this](const std::string& path) {
+        GraphWindow::Run r;
+        scripting::follow(path);
+        r.game = !path.empty() && runtime_;
+        if (!r.game) return r;
+        // Of the selected object, if it has this script.
+        const Scripts* const own = scene_.selected == entt::null ? nullptr : scene_.find<Scripts>(scene_.selected);
+        const bool           its = own && std::ranges::any_of(own->files, [&](const ScriptFile& f) { return f.path == path; });
+        r.done                   = scripting::followed(its ? scene_.id(scene_.selected) : 0);
+        r.now                    = runtime_->game().time();
+        if (const entt::entity e = r.done.entity ? scene_.findById(r.done.entity) : entt::entity{entt::null}; e != entt::null) r.object = scene_.name(e);
+        return r;
+    };
     h.names   = [this](GraphWindow::Names what) {
         std::vector<std::string> list;
         if (what == GraphWindow::Names::Entities) for (const entt::entity e : scene_.entities()) list.push_back(scene_.name(e));

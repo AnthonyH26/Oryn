@@ -1072,6 +1072,7 @@ void benchAudio();
 void testScripts();  // script_tests.cpp
 void testGameplay(); // gameplay_tests.cpp
 void testGraphs();  // graph_tests.cpp
+void testNodes();
 void benchScripts();
 
 int main(int argc, char** argv) {
@@ -1119,6 +1120,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "gameplay") testGameplay();
         if (only == "benchScripts") benchScripts();
         if (only.empty() || only == "graphs") testGraphs();
+        if (only.empty() || only == "nodes") testNodes();
         if (only.empty() || only == "measuring") testMeasuring();
         if (only.empty() || only == "examples") testExamples();
         if (only.empty() || only == "tools") testTools();

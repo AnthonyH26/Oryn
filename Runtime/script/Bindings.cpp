@@ -630,6 +630,9 @@ NB_MODULE(oryn, m) {
     m.def("_graph", [](const std::string& path) {
         GraphSource s = ofGraph(path);
         return nb::make_tuple(s.text, s.places, s.problem); });
+    m.def("_graph_watched", [](const std::string& path) {
+        GraphSource s = ofGraph(path, true);
+        return nb::make_tuple(s.text, s.lines); });
     m.def("_component_of", [](const Component& c) { return std::pair(c.entity.id, c.key); });
 
     nb::class_<PyGame>(m, "Game")
@@ -682,7 +685,7 @@ NB_MODULE(oryn, m) {
         .def("draw_box", [](const PyGame&, const glm::vec3& at, const glm::vec3& size, const glm::vec3& rotation, const glm::vec3& color, float seconds) { game().drawProbe(probe(1.0f, size, rotation), finite(at), finite(color), finite(seconds)); },
             "center"_a, "size"_a = nb::make_tuple(1, 1, 1), "rotation"_a = nb::make_tuple(0, 0, 0), "color"_a = nb::make_tuple(1.0f, 0.9f, 0.1f), "seconds"_a = 0.0f)
         .def("draw_text", [](const PyGame&, const glm::vec3& at, nb::handle text, const glm::vec3& color, float seconds) { game().drawText(finite(at), nb::cast<std::string>(nb::str(text)), finite(color), finite(seconds)); },
-            "at"_a, "text"_a, "color"_a = nb::make_tuple(1, 1, 1), "seconds"_a = 0.0f)
+            "at"_a, "text"_a.none(), "color"_a = nb::make_tuple(1, 1, 1), "seconds"_a = 0.0f)
         .def("find_path", [](const PyGame&, const glm::vec3& from, const glm::vec3& to) { return game().findPath(finite(from), finite(to)); }, "start"_a, "end"_a)
         .def("nearest_walkable", [](const PyGame&, const glm::vec3& point) { return game().nearestWalkable(finite(point)); }, "point"_a)
         .def("random_walkable", [](const PyGame&, const glm::vec3& around, float radius) { return game().randomWalkable(finite(around), finite(radius)); }, "around"_a, "radius"_a)

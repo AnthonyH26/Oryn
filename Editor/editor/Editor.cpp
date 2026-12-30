@@ -270,6 +270,8 @@ void Editor::drawMenuBar() {
         ImGui::Separator();
         if (ImGui::MenuItem("Save", "Ctrl+S", false, !playing())) save(false);
         if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, !playing())) save(true);
+        if (ImGui::MenuItem("Rename Scene...", nullptr, false, !playing() && project_ && !project_.relative(scenePath_).empty())) askWhereTo(scenePath_);
+        ImGui::SetItemTooltip("With everything in the project that names it");
         ImGui::Separator();
         if (ImGui::MenuItem("Import Model...", nullptr, false, !playing())) importModel();
         ImGui::Separator();

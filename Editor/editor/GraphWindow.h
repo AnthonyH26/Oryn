@@ -4,6 +4,7 @@
 #include "assets/Moved.h"
 #include "editor/Canvas.h"
 #include "script/Graph.h"
+#include "script/Scripting.h"
 
 #include <functional>
 #include <map>
@@ -18,6 +19,12 @@ class GraphWindow {
 public:
     enum class Names { Graphs, Entities, Actions, Prefabs, Sounds };  // full paths of the files
 
+    struct Run {
+        bool                game = false;  // whether it is running or paused
+        scripting::Followed done;
+        std::string         object;  // whose script it is
+        float               now = 0.0f;  // game time
+    };
     struct Host {
         std::function<void(const std::string& text, bool problem)> notify;
         std::function<std::vector<std::string>(Names)>             names;    // what could be meant
@@ -25,6 +32,7 @@ public:
         std::function<std::string(const std::string& name)>        create;   // returns the path; "" if it cannot be made
         std::function<std::string()>                               user;     // the object that could use the graph; "" = none
         std::function<void(const std::string& path)>               use;
+        std::function<Run(const std::string& path)>                run;      // what it does in the game; called in each frame, with "" while nothing is shown
     };
     explicit GraphWindow(Host host) : host_(std::move(host)) {}
 
@@ -63,6 +71,9 @@ private:
     int                      renaming_ = -1;
     bool                     focused_ = false, showPython_ = false, opened_ = false;
     graph::Graph             copied_;
+    Run                      run_;
+
+    float glow(int node) const;  // from 0 to 1: how recently it was done
 
     bool look(bool first);  // reads the file, if it is not as it was
     void commit();

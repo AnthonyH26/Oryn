@@ -350,8 +350,60 @@ void testPrefabs() {
     CHECK(seconds(t0, t3) < 20.0);
 }
 
+// The picture of a prefab shows everything of it, in its colours and at its place.
+static void testPrefabPictures() {
+    PrefabTest t("prefab_pictures");
+    const auto put = [&](const char* name, const std::string& text) { std::ofstream(t.dir / name, std::ios::binary) << text; return t.file(name); };
+    put("blue.material", R"({"material": 1, "color": [0, 0, 1]})");
+    // A red box, and on top of it, by its parent, a blue ball. Beside them something hidden, and a light.
+    const std::string path = put("lamp.prefab", R"({"prefab": 1, "version": 6, "next": 6, "entities": [
+        {"id": 1, "name": "Base", "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 2, 1], "mesh": {"shape": "Cube"}, "material": {"color": [1, 0, 0]}},
+        {"id": 2, "name": "Ball", "parent": 1, "position": [0, 1, 0], "rotation": [0, 0, 0], "scale": [1, 0.5, 1], "mesh": {"shape": "Sphere"}, "material": {"file": "blue.material"}},
+        {"id": 3, "name": "Gone", "parent": 1, "position": [50, 0, 0], "scale": [1, 1, 1], "mesh": {"shape": "Cube"}, "hidden": {}},
+        {"id": 4, "name": "Light", "parent": 1, "position": [0, 9, 0], "light": {"type": "point"}},
+        {"id": 5, "name": "Lost", "parent": 1, "position": [0, 0, 0], "mesh": {"model": "none.glb"}}]})");
+    const AssetPreview p = makePreview(path);
+    CHECK(p.entities == 5 && p.visible() && p.materials == 2 && p.triangles == (primitiveMesh(PrimitiveType::Cube).indices.size() + primitiveMesh(PrimitiveType::Sphere).indices.size()) / 3);
+    CHECK(near(p.size.x, 1.0f) && near(p.size.y, 3.5f, 0.02f) && near(p.size.z, 1.0f) && p.notes.size() == 1 && p.notes[0].starts_with("none.glb"));
+    const auto at = [&](int x, int y) { return &p.thumbnail.rgba[(static_cast<size_t>(y) * kThumbnailSize + static_cast<size_t>(x)) * 4]; };
+    const uint8_t *ball = at(kThumbnailSize / 2, kThumbnailSize / 6), *box = at(kThumbnailSize / 2, kThumbnailSize * 3 / 4);
+    CHECK(ball[3] == 255 && ball[2] > 100 && ball[0] < 60 && box[3] == 255 && box[0] > 100 && box[2] < 60 && at(2, 2)[3] == 0);
+
+    // It is made again when something that it uses changes, or appears.
+    const PreviewCache cache(t.file("cache"));
+    AssetPreview       q;
+    cache.save(path, p);
+    CHECK(cache.load(path, q) && q.entities == 5 && q.thumbnail.rgba == p.thumbnail.rgba);
+    put("blue.material", R"({"material": 1, "color": [0, 1, 0], "roughness": 0.5})");
+    CHECK(!cache.load(path, q));
+    cache.save(path, makePreview(path));
+    CHECK(cache.load(path, q));
+    put("none.glb", "nonsense");
+    CHECK(!cache.load(path, q));
+
+    CHECK(!makePreview(put("light.prefab", R"({"prefab": 1, "version": 6, "entities": [{"id": 1, "light": {"type": "point"}}]})")).visible());
+    bool refused = false;
+    try { makePreview(put("bad.prefab", "{}")); } catch (const std::exception&) { refused = true; }
+    CHECK(refused);
+
+    // What the editor has saved, with blocks and turned parts: the size is that of the real thing.
+    Scene&             scene = t.scene;
+    const entt::entity house = scene.addEmpty({3, 0, 0});
+    const entt::entity wall  = scene.add(PrimitiveType::Cube, {3, 0, 0});
+    BuildingBlock      block = BuildingBlock::standard(Kind::Wall);
+    block.size               = {4, 3, 0.2f};
+    scene.find<MeshRenderer>(wall)->setBlock(block);
+    scene.setParent(wall, house);
+    scene.transform(wall) = {};
+    scene.transform(wall).rotation.y = 90.0f;
+    CHECK(prefabs::save(scene, house, t.file("house.prefab"), t.problem));
+    const AssetPreview h = makePreview(t.file("house.prefab"));
+    CHECK(h.entities == 2 && near(h.size.x, 0.2f) && near(h.size.y, 3.0f) && near(h.size.z, 4.0f) && h.notes.empty());
+}
+
 // Materials as files.
 void testMaterials() {
+    testPrefabPictures();
     PrefabTest t("materials");
     Scene&     scene = t.scene;
     const auto png   = encodePng({8, 8, std::vector<uint8_t>(8 * 8 * 4, 200)});

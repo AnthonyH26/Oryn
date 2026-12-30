@@ -5,7 +5,10 @@
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 
+#include <algorithm>
+#include <cctype>
 #include <filesystem>
+#include <string_view>
 #include <variant>
 
 namespace assets {
@@ -67,6 +70,31 @@ void resolve(std::span<EntityData> entities, std::string& warning) {
     }
 }
 
+std::optional<std::string> renamedScene(const Moved& m, const std::string& text) {
+    constexpr const char* kScene = ".scene";
+    const auto plain = [](std::string s) {
+        std::ranges::replace(s, '\\', '/');
+        std::ranges::transform(s, s.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+        return s;
+    };
+    if (text.empty() || text.size() > 500 || files::extension(m.from) != kScene) return std::nullopt;
+    const bool        written = files::extension(text) == kScene;
+    const std::string from    = plain(m.from);
+    std::string       name    = plain(text) + (written ? "" : kScene);
+    while (name.starts_with("../") || name.starts_with("./")) name.erase(0, name.find('/') + 1);
+    if (name.size() >= from.size() || !from.ends_with(name) || from[from.size() - name.size() - 1] != '/') return std::nullopt;
+    const size_t folder = text.find_last_of("/\\");
+    std::string  now    = files::fileName(m.to);
+    if (!written) now.erase(now.size() - std::string_view(kScene).size());
+    return (folder == std::string::npos ? "" : text.substr(0, folder + 1)) + now;
+}
+
+bool aboutScenes(const std::string& property, const std::string& text) {
+    std::string name = property;
+    std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name.find("scene") != std::string::npos || files::extension(text) == ".scene";
+}
+
 bool moved(EntityData& e, const Moved& m) {
     bool       any     = false;
     const auto correct = [&](std::string& path) {
@@ -100,6 +128,13 @@ bool moved(EntityData& e, const Moved& m) {
             const std::filesystem::path now = files::toPath(file.path).parent_path();
             for (auto& [name, value] : file.values) {  // paths in them are relative to the script
                 std::string* text = std::get_if<std::string>(&value);
+                if (text && m.names && aboutScenes(name, *text)) {
+                    if (auto scene = renamedScene(m, *text)) {
+                        *text = std::move(*scene);
+                        any   = true;
+                        continue;
+                    }
+                }
                 if (!text || text->size() > 500 || files::extension(*text).empty() || files::toPath(*text).is_absolute()) continue;
                 const std::string was = files::normalized(files::toUtf8(before / files::toPath(*text))), is = m.of(was);
                 std::error_code   ec;

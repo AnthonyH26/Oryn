@@ -599,6 +599,16 @@ bool terrain::known(const std::string& path) {
     return gKnown.count(files::normalized(path)) > 0;
 }
 
+void terrain::moved(const std::string& from, const std::string& to) {
+    const std::lock_guard lock(gMutex);
+    auto                  it = gKnown.extract(files::normalized(from));
+    if (it.empty()) return;
+    it.key()          = files::normalized(to);
+    it.mapped().stamp = files::stamp(it.key());
+    gKnown.erase(it.key());
+    gKnown.insert(std::move(it));
+}
+
 std::optional<std::pair<std::string, size_t>> terrain::origin(const TerrainPtr& ground) {
     const std::lock_guard lock(gMutex);
     for (const auto& [path, k] : gKnown) {

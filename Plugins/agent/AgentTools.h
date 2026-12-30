@@ -53,6 +53,7 @@ private:
     json deleteEntities(const json& args, std::string& summary);
     json setCamera(const json& args, std::string& summary);
     json stepSimulation(const json& args, std::string& summary);
+    json graphRun(const std::string& path, uint32_t wanted) const;  // what a watched graph has done
     json raycast(const json& args, std::string& summary) const;
     json duplicateEntities(const json& args, std::string& summary);
     json copyEntities(const json& args, std::string& summary);

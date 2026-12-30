@@ -1,6 +1,7 @@
 #pragma once
 
 #include "assets/Moved.h"
+#include "assets/Preview.h"
 #include "scene/Scene.h"
 
 #include <nlohmann/json_fwd.hpp>
@@ -37,6 +38,9 @@ bool save(Scene& scene, entt::entity e, const std::string& path, std::string& pr
 // Makes a copy like the file again; what was added beneath it stays.
 void revert(Scene& scene, entt::entity e);
 void unlink(Scene& scene, entt::entity e);  // makes it an ordinary branch
+
+// The picture of everything in it that can be seen, and its size. Any thread; see makePreview().
+AssetPreview preview(const std::string& path);
 
 // The top of the copy that the entity is a part of, or null.
 entt::entity root(const Scene& scene, entt::entity e);

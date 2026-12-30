@@ -1146,6 +1146,7 @@ json upgradeV1(const json& old) {
 }  // namespace
 
 json SceneJson::materialValues(const Surface& s, const std::filesystem::path& dir) { return valuesOf(s, dir); }
+void SceneJson::readBlock(const json& j, BuildingBlock& block) { ::read(j, block); }
 void SceneJson::readMaterial(const json& j, Surface& s, const std::filesystem::path& dir, std::string& warning) {
     Context ctx{dir, warning};
     ::read(j, s, ctx);

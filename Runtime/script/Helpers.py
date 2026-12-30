@@ -159,7 +159,120 @@ def _load(path):
                if isinstance(c, type) and issubclass(c, Script) and c is not Script and c.__module__ == name]
     if not classes:
         raise TypeError(f"{file} has no class that derives from oryn.Script")
+    if _watched and _watched.path == path:
+        _watched.begin(module)
     return classes[-1]
+
+
+# ---- Graphs that are watched while they run ----
+
+class _Watched:
+    """Its functions get other code, which does the same and says so. Scripts that run already go on with their values, and nothing is slower afterwards."""
+    def __init__(self, path):
+        self.path, self.module, self.codes = path, None, []
+        self.scripts, self.shown = {}, 0  # by the id of the object: [nodes, values, when it ran last]
+
+    def begin(self, module):
+        if self.module is module:
+            return
+        self.end()
+        self.module, self.scripts = module, {}
+        try:
+            source, lines = _graph_watched(self.path)
+            tree = _ast.parse(source, self.path)
+            for n in _ast.walk(tree):
+                if hasattr(n, "lineno"):  # errors are in the lines that people know
+                    n.lineno, n.end_lineno, n.col_offset, n.end_col_offset = lines[n.lineno - 1], lines[n.end_lineno - 1], -1, -1
+            made = compile(tree, self.path, "exec")
+        except Exception:
+            return  # it has a mistake, which is reported where it is loaded
+        for c in list(vars(module).values()):
+            if not isinstance(c, type) or c.__module__ != module.__name__:
+                continue
+            for body in made.co_consts:
+                if isinstance(body, _types.CodeType) and body.co_name == c.__name__:
+                    codes = {f.co_name: f for f in body.co_consts if isinstance(f, _types.CodeType)}
+                    for name, f in vars(c).items():
+                        f = getattr(f, "_elsewhere", (None, None, f))[2]
+                        if isinstance(f, _types.FunctionType) and name in codes and f.__code__.co_freevars == codes[name].co_freevars:
+                            self.codes.append((f, f.__code__))
+                            f.__code__ = codes[name]
+        module._did, module._saw = self.did, self.saw
+
+    def end(self):
+        for f, code in self.codes:
+            f.__code__ = code
+        self.module, self.codes = None, []
+
+    def _of(self, script):
+        i = script.entity.id
+        seen = self.scripts.get(i)
+        if seen is None:
+            if len(self.scripts) >= 500:  # such as shots, of which there are always new ones
+                del self.scripts[next(iter(self.scripts))]
+            seen = self.scripts[i] = [{}, {}, 0.0]
+        return seen
+
+    def did(self, script, node):
+        seen = self._of(script)
+        now = seen[2] = game.time
+        times = seen[0].get(node)
+        if times:
+            times[0] += 1
+            times[1] = now
+        else:
+            seen[0][node] = [1, now]
+
+    def saw(self, script, node, output, value):
+        self._of(script)[1][node, output] = value if type(value) in (int, float, bool, str) else _in_short(value)
+        return value
+
+
+def _in_short(value):
+    if value is None:
+        return "nothing"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        return f"{value:.4g}"
+    try:
+        if isinstance(value, Vec3):
+            return f"{value.x:.3g}, {value.y:.3g}, {value.z:.3g}"
+        if isinstance(value, Entity):
+            return value.name
+        if isinstance(value, (list, tuple)):
+            return f"{len(value)}: " + ", ".join(_in_short(v) for v in value[:5]) + (", ..." if len(value) > 5 else "") if value else "empty"
+        return str(value)[:200]
+    except Exception:  # an object that is gone, or something that somebody made
+        return f"<{type(value).__name__}>"
+
+
+_watched = None
+
+
+def _follow(path):
+    global _watched
+    if _watched:
+        _watched.end()
+    _watched = _Watched(path) if path else None
+    for module in list(_sys.modules.values()) if path else ():
+        if getattr(module, "__file__", None) == path:
+            _watched.begin(module)
+            break
+
+
+def _followed(entity):
+    if not _watched or not _watched.scripts:
+        return 0, 0, [], []
+    scripts = _watched.scripts
+    if entity not in scripts:
+        # Stays with one of them, unless it has stopped and others go on.
+        entity, latest = _watched.shown, max(s[2] for s in scripts.values())
+        if entity not in scripts or scripts[entity][2] < latest - 1.0:
+            entity = next(i for i, s in scripts.items() if s[2] == latest)
+        _watched.shown = entity
+    nodes, values, _ = scripts[entity]
+    return entity, len(scripts), [(n, t, float(last)) for n, (t, last) in nodes.items()], [(n, o, _in_short(v)[:200]) for (n, o), v in values.items()]
 
 
 def _everywhere(script):
@@ -396,6 +509,15 @@ def _attach(cls, entity):
 
 def _rebase(script, cls):
     script.__class__ = cls
+
+
+def _renewed(f):
+    """What a timer or listener calls from now on, after its script was read again. Functions that the script no longer has stay as they were."""
+    if isinstance(f, _functools.partial):
+        return _functools.partial(_renewed(f.func), *f.args, **f.keywords)
+    if isinstance(f, _types.MethodType) and isinstance(f.__self__, Script):
+        return getattr(f.__self__, f.__name__, f)
+    return f
 
 
 # ---- Saved games ----

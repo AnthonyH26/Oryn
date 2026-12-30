@@ -6,6 +6,8 @@
 
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/pair.h>
+#include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <atomic>
@@ -15,6 +17,7 @@
 #include <iostream>
 #include <set>
 #include <thread>
+#include <tuple>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -164,6 +167,36 @@ void print(const std::string& text) {
     else std::cout << text << "\n";
 }
 
+namespace {
+std::string followedGraph;
+}
+
+void follow(const std::string& requested) {
+    const std::string path = requested.empty() ? "" : files::normalized(requested);
+    std::string       error;
+    if (path == followedGraph || !start(error)) return;
+    followedGraph = path;
+    try {
+        helper("_follow")(path);
+    } catch (nb::python_error&) {  // it cannot be watched, but runs as always
+    }
+}
+
+Followed followed(EntityId entity) {
+    Followed f;
+    if (followedGraph.empty()) return f;
+    using Nodes  = std::vector<std::tuple<int, int, float>>;
+    using Values = std::vector<std::tuple<int, int, std::string>>;
+    try {
+        const auto [id, all, nodes, values] = nb::cast<std::tuple<EntityId, int, Nodes, Values>>(helper("_followed")(entity));
+        f.entity = id, f.all = all;
+        for (const auto& [node, times, last] : nodes) f.nodes.push_back({node, times, last});
+        for (const auto& [node, output, text] : values) f.values.push_back({node, output, text});
+    } catch (const std::exception&) {
+    }
+    return f;
+}
+
 void setTimeLimit(float seconds) { limitMs = static_cast<int64_t>(seconds * 1000.0f); }
 
 void setTrust(std::function<bool(const std::string&)> trusted) { trust() = std::move(trusted); }
@@ -180,11 +213,12 @@ const Property* ScriptInfo::find(const std::string& name) const {
     return it == properties.end() ? nullptr : &*it;
 }
 
-GraphSource ofGraph(const std::string& path) {
+GraphSource ofGraph(const std::string& path, bool watched) {
     const std::vector<uint8_t> data = files::read(path);
     const graph::Graph         g    = graph::read({data.begin(), data.end()});
-    graph::Python              p    = graph::translate(g, files::fileName(path));
+    graph::Python              p    = graph::translate(g, files::fileName(path), watched);
     GraphSource                source{std::move(p.text)};
+    source.lines = std::move(p.lines);
     for (const int node : p.nodes) source.places.push_back(graph::titleOf(g, node));
     if (!p.problems.empty()) {
         const graph::Problem& first = p.problems.front();

@@ -23,6 +23,8 @@
 #include "scene/SceneJson.h"
 #include "scene/WorldTransforms.h"
 #include "script/Scripting.h"
+#include "terrain/TerrainData.h"
+#include "terrain/TerrainEdit.h"
 
 #include "core/FileTypes.h"
 
@@ -725,6 +727,9 @@ void testProjectTools() {
     CHECK(call("move_asset", {{"asset", "red.material"}, {"to", "materials/"}, {"only_look", true}}) && last["wouldMoveTo"] == "assets/materials/red.material" && last["corrected"] == json{"assets/red.prefab"});
     CHECK(call("move_asset", {{"asset", "red.material"}, {"to", "materials/"}}) && last["movedTo"] == "assets/materials/red.material" && last["byHand"].empty());
     CHECK(textOf(files::toPath(host.open.path("assets/red.prefab"))).find("materials/red.material") != std::string::npos && !call("move_asset", {{"asset", "red.material"}, {"to", "x.material"}}));
+    writeFile(files::toPath(host.open.path("scenes/b.scene")), std::string("{}"));
+    CHECK(call("move_asset", {{"asset", "scenes/b.scene"}, {"to", "c"}}) && last["movedTo"] == "scenes/c.scene" && fs::exists(files::toPath(host.open.path("scenes/c.scene"))));
+    fs::remove(files::toPath(host.open.path("scenes/c.scene")));
     fs::remove(files::toPath(host.open.path("assets/red.prefab"))), fs::remove_all(files::toPath(host.open.path("assets/materials")));
     writeFile(files::toPath(host.open.path("scenes/a.scene")), std::string("{}"));
     CHECK(call("set_project", {{"startScene", "scenes/a.scene"}, {"window", {{"width", 640}}}, {"include", {"assets"}}, {"input", "scene"}}));
@@ -897,6 +902,92 @@ void testMoving() {
 #endif
 }
 
+// A scene has another name, and everything that says it follows, or it is said where it has to be done by hand.
+void testRenamingScenes() {
+    const fs::path dir = freshDir("renaming");
+    Project        p   = createProject(files::toUtf8(dir), "Rename Game");
+    const auto     put = [&](const char* file, const json& j) { writeFile(files::toPath(p.path(file)), j.dump(2) + "\n"); };
+    const auto     read = [&](const char* file) { return json::parse(textOf(files::toPath(p.path(file)))); };
+    const auto     has  = [&](const char* file) { return fs::exists(files::toPath(p.path(file))); };
+    for (const char* folder : {"assets/scripts", "scenes/more", "tests"}) fs::create_directories(files::toPath(p.path(folder)));
+
+    // A scene with a ground, which is in a file called like it.
+    Scene       scene;
+    Camera      camera;
+    std::string message;
+    TerrainPtr  ground = terrain::landscape(terrain::flat(2, 1.0f), {.seed = 5, .height = 10.0f});
+    scene.registry().emplace<Terrain>(scene.addEmpty({0, 0, 0})).ground = ground;
+    CHECK(saveScene(p.path("scenes/Cave.scene"), scene.state(), camera, message) && has("scenes/Cave.terrain"));
+
+    writeFile(files::toPath(p.path("assets/scripts/door.py")), std::string("from oryn import Script, game\n\nclass Door(Script):\n    next_scene = 'Cave'\n    word = 'Cave'\n\n    def on_click(self, e):\n        game.load_scene(\"Cave\")\n        game.load_scene(\"Caves\")\n"));
+    put("assets/scripts/go.graph", {{"variables", {{{"name", "first_scene"}, {"value", "Cave"}}, {{"name", "title"}, {"value", "Cave"}}}}, {"nodes", {{{"id", 1}, {"kind", "start"}}, {{"id", 2}, {"kind", "load_scene"}, {"values", {{"scene", "Cave"}}}}, {{"id", 3}, {"kind", "log"}, {"values", {{"text", "Cave"}}}}}}, {"links", json::array({json::array({"1.then", "2.do"})})}});
+    const json scripts = {{"files", {{{"file", "../assets/scripts/door.py"}, {"values", {{"next_scene", "Cave"}, {"word", "Cave"}, {"scene_file", "Cave.scene"}}}}}}};
+    put("scenes/Main.scene", {{"version", 6}, {"entities", {{{"id", 1}, {"name", "Cave"}, {"scripts", scripts}}}}});
+    const std::string test = "{\n  \"scene\": \"scenes/Cave.scene\",\n  \"steps\": [\n    {\"expect\": {\"scene\": \"Cave\"}}, {\"expect\": {\"scene\": \"Main\"}}\n  ]\n}\n";
+    writeFile(files::toPath(p.path("tests/Way.test")), test);
+    p.startScene = "scenes/Cave.scene";
+    p.leaveOut   = {"scenes/Cave.scene"};
+    saveProject(p);
+
+    // The ground is known by its new name, too, and the open scene has the new texts.
+    SceneState state;
+    CHECK(loadScene(p.path("scenes/Main.scene"), state, camera, message));
+    Scene open;
+    open.load(std::move(state));
+    History history;
+    history.reset(open);
+    SceneSnapshot saved = history.current();
+
+    const moves::Plan plan = moves::plan(p, "scenes/Cave.scene", "Old Mine");
+    CHECK(has("scenes/Cave.scene") && plan.moved.to == files::normalized(p.path("scenes/Old Mine.scene")) && plan.moved.names);
+    CHECK((std::set<std::string>(plan.corrected.begin(), plan.corrected.end()) == std::set<std::string>{"assets/scripts/go.graph", "scenes/Cave.scene", "scenes/Main.scene", "tests/Way.test"}));
+    CHECK(plan.notes.size() == 3);
+    for (const std::string& note : plan.notes) {
+        const bool script = note.find("door.py has to be corrected by hand, line 4, 8") != std::string::npos;
+        CHECK(script || (note.find("go.graph") != std::string::npos && note.find("node 3, variable title") != std::string::npos) || (note.find("Main.scene") != std::string::npos && note.ends_with(": word of door.py")));
+    }
+    moves::perform(plan);
+    moves::inMemory(plan.moved);
+    history.moved(open, plan.moved, &saved);
+    p = plan.project;
+    CHECK(has("scenes/Old Mine.scene") && has("scenes/Old Mine.terrain") && !has("scenes/Cave.scene") && !has("scenes/Cave.terrain"));
+    CHECK(p.startScene == "scenes/Old Mine.scene" && p.leaveOut[0] == "scenes/Old Mine.scene");
+    CHECK(read("scenes/Old Mine.scene")["entities"][0]["terrain"]["data"] == "Old Mine.terrain");
+    const json graph = read("assets/scripts/go.graph");
+    CHECK(graph["nodes"][1]["values"]["scene"] == "Old Mine" && graph["nodes"][2]["values"]["text"] == "Cave" && graph["variables"][0]["value"] == "Old Mine" && graph["variables"][1]["value"] == "Cave");
+    const json values = read("scenes/Main.scene")["entities"][0]["scripts"]["files"][0]["values"];
+    CHECK(values["next_scene"] == "Old Mine" && values["word"] == "Cave" && values["scene_file"] == "Old Mine.scene" && read("scenes/Main.scene")["entities"][0]["name"] == "Cave");
+    std::string expected = test;
+    expected.replace(expected.find("scenes/Cave"), 11, "scenes/Old Mine");
+    expected.replace(expected.find("\"Cave\""), 6, "\"Old Mine\"");
+    CHECK(textOf(files::toPath(p.path("tests/Way.test"))) == expected);
+    const auto& own = open.registry().get<Scripts>(open.entities()[0]).files[0].values;
+    CHECK(std::get<std::string>(own.at("next_scene")) == "Old Mine" && std::get<std::string>(own.at("word")) == "Cave" && saved.matches(open));
+    const auto from = terrain::origin(ground);
+    CHECK(from && from->first == files::normalized(p.path("scenes/Old Mine.terrain")) && !terrain::known(p.path("scenes/Cave.terrain")));
+    SceneState again;
+    CHECK(loadScene(p.path("scenes/Old Mine.scene"), again, camera, message) && message.empty() && again.entities[0].get<Terrain>()->ground->heights == ground->heights);
+
+    // Only the letters' size, and back with the ending.
+    for (const char* to : {"old mine", "Cave.scene"}) {
+        const moves::Plan next = moves::plan(p, p.startScene, to);
+        moves::perform(next);
+        moves::inMemory(next.moved);
+        p = next.project;
+    }
+    CHECK(p.startScene == "scenes/Cave.scene" && textOf(files::toPath(p.path("tests/Way.test"))) == test && has("scenes/Cave.terrain"));
+
+    const auto wrong = [&](const char* scene, const char* to) { return errorOf([&] { moves::plan(p, scene, to); }); };
+    CHECK(!wrong("scenes/Cave.scene", "Main").empty() && !wrong("scenes/Cave.scene", "more/Cave").empty() && !wrong("scenes/None.scene", "A").empty() && !wrong("scenes/Cave.scene", "a?b").empty());
+    CHECK(!wrong("scenes/Cave.scene", "").empty() && !wrong("scenes/Cave.scene", "Cave").empty() && !wrong("../Cave.scene", "A").empty() && !wrong("scenes/Cave.scene", ".scene").empty());
+    writeFile(files::toPath(p.path("scenes/Pit.terrain")), std::string("x"));
+    CHECK(!wrong("scenes/Cave.scene", "Pit").empty());
+    // Two scenes with one name: nobody knows which is meant.
+    put("scenes/more/Cave.scene", {{"version", 6}, {"entities", json::array()}});
+    const moves::Plan unsure = moves::plan(p, "scenes/Cave.scene", "Mine");
+    CHECK(!unsure.moved.names && std::ranges::find(unsure.corrected, "assets/scripts/go.graph") == unsure.corrected.end() && unsure.notes.size() == 4 && unsure.project.startScene == "scenes/Mine.scene");
+}
+
 void testFileType() {
 #ifdef _WIN32
     const std::string  root = "Software\\OrynTest" + std::to_string(GetCurrentProcessId()), classes = root + "\\Classes";
@@ -915,6 +1006,7 @@ void testFileType() {
 
 void testProject() {
     testMoving();
+    testRenamingScenes();
     testFileType();
     scripting::install();
     testSettings();

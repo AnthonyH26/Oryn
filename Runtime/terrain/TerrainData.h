@@ -116,5 +116,6 @@ void                    save(const std::string& path, const std::vector<TerrainP
 std::vector<TerrainPtr> load(const std::string& path);
 std::optional<std::pair<std::string, size_t>> origin(const TerrainPtr& ground);  // the file and part that has just this one, if known
 bool                    known(const std::string& path);  // that this program has read or written it
+void                    moved(const std::string& from, const std::string& to);  // the file has another name now
 
 }  // namespace terrain

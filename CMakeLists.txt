@@ -397,6 +397,7 @@ add_library(runtime STATIC
     Runtime/scene/Snapshot.cpp
     Runtime/scene/SceneIO.cpp
     Runtime/scene/Prefabs.cpp
+    Runtime/scene/PrefabPreview.cpp
     Runtime/scene/Materials.cpp
     Runtime/scene/ModelParts.cpp
     Runtime/scene/Decals.cpp
@@ -630,6 +631,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite terrain areas blocks prefabs materials decals gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts gameplay graphs measuring examples tools mcp gltf assets compression project)
+foreach(suite terrain areas blocks prefabs materials decals gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts gameplay graphs nodes measuring examples tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

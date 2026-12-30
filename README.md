@@ -31,6 +31,7 @@ Debug builds enable the validation layer automatically.
 | Hierarchy buttons / **Add** menu | Add shapes, lights, cameras, a player, sounds, menus (*UI*) and particles |
 | Drag from **Assets** | Models into the viewport; textures and scripts onto an object or an Inspector slot |
 | Right-click in **Assets** | *Rename or move*, for files and their folders: everything in the project that uses them is corrected, and scripts that name them are pointed out |
+| **File > Rename Scene** | The same for the open scene; *Rename...* in *View > Project* for each other one |
 | Drag from Windows Explorer | The same, for files anywhere on disk |
 | LMB in viewport | Select object (ray picking) |
 | Hold RMB | Fly: the mouse looks around, W A S D move, E and Q go up and down, Shift is faster, the wheel changes the speed |
@@ -396,7 +397,7 @@ and a force at which they break. A door opens when a script changes `entity.join
 
 **Prefabs** are `.prefab` files in the asset folder. *Make prefab* in the hierarchy makes one, and dragging it from the Assets panel places a copy. In the Inspector, *Apply* writes the changes of a copy
 into the file, and all others follow, also those in scenes that are opened later. What was changed about a copy itself stays; its name, place and rotation are always its own.
-Copies are complete in scene files, so a lost prefab breaks nothing. `game.place("../prefabs/Guard.prefab", (4, 0, -8))` places one in a script.
+The Assets panel shows a picture of each prefab. Copies are complete in scene files, so a lost prefab breaks nothing. `game.place("../prefabs/Guard.prefab", (4, 0, -8))` places one in a script.
 
 **Materials** can be `.material` files in the asset folder (`Runtime/scene/Materials.*`), which any number of objects use: *File > Save as a new material* in the Inspector makes one. Whoever changes one of the objects changes the
 file, and with it all others in all scenes, at once; undo goes back there, too. Scene files only have its name (`"material": {"file": "../assets/materials/brick.material"}`) and values that a script has changed, which stay with that
@@ -467,6 +468,8 @@ The [guide](https://oryn-docs.github.io/scripting/graphs/) goes through an examp
 - **Drawing**: right-click for a new node, or drag from a dot to an empty place and choose from what fits there. Everything is saved at once; the window has an undo of its own.
 - **It becomes Python** when it is loaded (`Runtime/script/Graph.*`), so it is as fast as a script and works wherever scripts do. *Show as Python* shows it, to learn from or to go on with by hand.
 - **Mistakes** are shown with the node, such as `gem.graph, node 6 (Set text): ...`.
+- **Seeing it run**: while the game plays, the window outlines what is being done, counts how often, and shows the last values. Select an object to see its own. Only the graph that
+  is looked at is followed; the others, and finished games, run the same code as always. Agents get the same with `graph` in `step_simulation`.
 - **Files** are JSON (`.graph`) with one line for each node and line. When assets are renamed or moved, graphs that use them are corrected.
 - **Agents** see all nodes with `get_graph_nodes` and write graphs with `write_script`, under the same permission as Python, because graphs can contain it.
 
@@ -566,7 +569,7 @@ a project run before anything is played. What you lock, agents cannot change.
 | Tools | |
 |---|---|
 | `add_model_parts` | Adds a glTF file as one entity for each of its parts, placed as in the file |
-| `move_asset` | Renames or moves an asset or a folder, and corrects everything that refers to it |
+| `move_asset` | Renames or moves an asset or a folder, or renames a scene, and corrects everything that refers to it |
 | `get_scene`, `screenshot`, `list_assets`, `preview_asset`, `get_performance` | Look at the scene, the assets and the speed. `get_scene` returns 500 entities at a time. These are available in *Read-only* mode, like `check_scene`. `screenshot` can look from any place without moving your view, also while the window is minimized, and draw in names, boxes, collision shapes, walkable ground and lights |
 | `check_scene` | Finds mistakes in the scene |
 | `get_script_api`, `get_graph_nodes`, `read_script`, `write_script` | Game code in Python or as graphs. Writing needs the permission *Can edit and write scripts* |
@@ -576,7 +579,7 @@ a project run before anything is played. What you lock, agents cannot change.
 | `material` | Make and change material files that many entities share, and see who uses them |
 | `game_tests` | Write and run tests of the game |
 | `set_camera`, `view_camera`, `select_entity` | Show something to the user; look through a camera of the scene or switch to it |
-| `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time |
+| `control_play`, `step_simulation` | Play in real time, or test by advancing an exact time, and see what a graph did in it |
 | `find_path`, `get_ui`, `saved_games` | Ways on the walkable ground; where menus and buttons are on the screen, which `change_game` can click; saving and loading the running game |
 | `set_quality` | How finely the editor draws, to compare the levels |
 | `multiplayer` | Host the running game, join another one, and see who is there; add players, control them and look at their copy of the game, also with a bad connection |

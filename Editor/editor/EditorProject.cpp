@@ -529,6 +529,8 @@ void Editor::drawProject() {
         const auto left   = std::find(edited.leaveOut.begin(), edited.leaveOut.end(), s);
         const bool first  = s == edited.startScene;
         bool       inside = first || left == edited.leaveOut.end();
+        const float line = ImGui::GetFrameHeight();
+        ImGui::PushID(s.c_str());
         ImGui::BeginDisabled(first);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
         if (ImGui::Checkbox(s.c_str(), &inside)) {
@@ -537,6 +539,12 @@ void Editor::drawProject() {
         }
         ImGui::PopStyleVar();
         ImGui::EndDisabled();
+        const float button = ImGui::CalcTextSize("Rename...").x + ui::px(16);
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - button, 0.0f));
+        ImGui::BeginDisabled(playing());
+        if (ImGui::Button("Rename...", ImVec2(button, line))) askWhereTo(project_.path(s));
+        ImGui::EndDisabled();
+        ImGui::PopID();
     }
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Models, textures, sounds and scripts come along if a scene uses them, or a script names them.");

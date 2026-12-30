@@ -5,6 +5,7 @@
 // A file or folder that has another place or name now. Both are absolute and normalised.
 struct Moved {
     std::string from, to;
+    bool        names = false;  // a scene, and texts that name it, as scripts do, are corrected; see assets::renamedScene()
 
     // Where a file is now: its new path if it is the one or in that folder, otherwise the same.
     std::string of(const std::string& path) const {

@@ -7,16 +7,19 @@
 #include "render/MeshLibrary.h"
 #include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
+#include "scene/AssetUse.h"
 #include "scene/Materials.h"
 #include "scene/Prefabs.h"
 #include "scene/SceneJson.h"
 #include "script/Graph.h"
+#include "terrain/TerrainData.h"
 
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <optional>
 #include <regex>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -42,16 +45,17 @@ std::string stem(const std::string& path) { return files::toUtf8(files::toPath(f
 // The references in one file.
 class Correction {
 public:
-    Correction(const Moved& moved, const std::string& file) : moved_(moved), folder_(files::toPath(file).parent_path()), now_(files::toPath(moved.of(file)).parent_path()) {}
+    Correction(const Moved& moved, const std::string& file, const std::optional<Moved>& ground = {}) : moved_(moved), ground_(ground), folder_(files::toPath(file).parent_path()), now_(files::toPath(moved.of(file)).parent_path()) {}
 
-    bool changed() const { return changed_; }
+    bool                         changed() const { return changed_; }
+    const std::set<std::string>& unsure() const { return unsure_; }  // what has the text that names the scene, but may mean something else
     bool elsewhere() const { return folder_ != now_; }
 
     // The path as it has to be written now, if it has to change.
     std::optional<std::string> of(const std::string& written, bool onlyFiles = false) const {
         if (written.empty() || files::ofCamera(written)) return std::nullopt;
         const bool        absolute = files::toPath(written).is_absolute();
-        const std::string before = files::normalized(files::toUtf8(folder_ / files::toPath(written))), after = moved_.of(before);
+        const std::string before = files::normalized(files::toUtf8(folder_ / files::toPath(written))), after = ground_ && ground_->within(before) ? ground_->of(before) : moved_.of(before);
         if (after == before && (absolute || !elsewhere())) return std::nullopt;
         if (onlyFiles && !exists(before)) return std::nullopt;
         const fs::path    r    = files::toPath(after).lexically_relative(now_);
@@ -94,8 +98,13 @@ public:
             if (!v.is_string() || v.get_ref<const std::string&>().size() > 500 || files::extension(v.get<std::string>()).empty()) return;
             if (const auto now = of(v.get<std::string>(), true)) v = *now, changed_ = true;
         };
-        for (graph::Node& n : g.nodes) for (auto& [name, v] : n.values) if (name != "code") text(v);
-        for (graph::Variable& v : g.variables) text(v.value);
+        for (graph::Node& n : g.nodes) {
+            for (auto& [name, v] : n.values) {
+                if (scene(n.kind == "load_scene" ? "scene" : "", v, "node " + std::to_string(n.id))) continue;
+                if (name != "code") text(v);
+            }
+        }
+        for (graph::Variable& v : g.variables) if (!scene(v.name, v.value, "variable " + v.name)) text(v.value);
     }
 
     void gltf(json& file) {
@@ -135,9 +144,22 @@ public:
     }
 
 private:
-    const Moved& moved_;
-    fs::path     folder_, now_;
-    bool         changed_ = false;
+    const Moved&          moved_;
+    std::optional<Moved>  ground_;
+    fs::path              folder_, now_;
+    bool                  changed_ = false;
+    std::set<std::string> unsure_;
+
+    // A text that is the name of the scene. False if it isn't.
+    bool scene(const std::string& property, json& v, const std::string& where) {
+        if (files::extension(moved_.from) != ".scene" || !v.is_string()) return false;
+        const std::string text = v.get<std::string>();
+        const auto        now  = assets::renamedScene(moved_, text);
+        if (!now) return false;
+        if (moved_.names && assets::aboutScenes(property, text)) v = *now, changed_ = true;
+        else unsure_.insert(where);
+        return true;
+    }
 
     static bool names(const std::string& line) {
         std::string word = line.substr(0, line.find_first_of(" \t"));
@@ -151,6 +173,7 @@ private:
         if (list == script.end() || !list->is_object()) return;
         const Correction own(moved_, path);
         for (auto& [name, v] : list->items()) {
+            if (scene(name, v, name + " of " + files::fileName(path))) continue;
             if (!v.is_string() || v.get_ref<const std::string&>().size() > 500 || files::extension(v.get<std::string>()).empty()) continue;
             if (const auto text = own.of(v.get<std::string>(), true)) v = *text, changed_ = true;
         }
@@ -215,13 +238,14 @@ std::string textOf(const std::string& path) {
 }
 
 // The text of a file with its references corrected; the same if there is nothing to do.
-std::string corrected(const Moved& moved, const std::string& path, const std::string& text) {
-    Correction        c(moved, path);
+std::string corrected(const Moved& moved, const std::optional<Moved>& ground, const std::string& path, const std::string& text, std::set<std::string>& unsure) {
+    Correction        c(moved, path, ground);
     const std::string kind = files::extension(path);
     if (kind == ".obj" || kind == ".mtl") return c.lines(text);
     if (kind == ".graph") {
         graph::Graph g = graph::read(text);
         c.graph(g);
+        unsure = c.unsure();
         return c.changed() ? graph::write(g) : text;
     }
     if (!SceneJson::harmless(text)) throw std::runtime_error("it is damaged");
@@ -236,10 +260,29 @@ std::string corrected(const Moved& moved, const std::string& path, const std::st
     } else {
         c.entities(file);
     }
+    unsure = c.unsure();
     if (!c.changed()) return text;
     std::string now = file.dump(2, ' ', false, json::error_handler_t::replace);
     if (text.ends_with('\n')) now += '\n';
     return now;
+}
+
+// A game test says in which scene it takes place, and can expect another one. Everything else stays as it was written.
+std::string test(const Moved& moved, const Project& project, const std::string& text) {
+    static const std::regex kScene(R"re("scene"\s*:\s*("(?:[^"\\\n]|\\.){1,500}"))re");
+    std::string             out;
+    size_t                  at = 0;
+    for (std::sregex_iterator it(text.begin(), text.end(), kScene), last; it != last; ++it) {
+        const std::string          name = json::parse((*it)[1].str()).get<std::string>();
+        std::optional<std::string> now;
+        if (const std::string path = files::normalized(project.path(name)); path.size() == moved.from.size() && moved.within(path)) now = project.relative(moved.to);
+        else if (moved.names && name.find_first_of("/\\") == std::string::npos) now = assets::renamedScene(moved, name);
+        if (!now) continue;
+        const auto place = static_cast<size_t>(it->position(1));
+        out += text.substr(at, place - at) + json(*now).dump(-1, ' ', false, json::error_handler_t::replace);
+        at = place + static_cast<size_t>(it->length(1));
+    }
+    return out + text.substr(at);
 }
 
 // Lines of a script that name a file by a path that is no longer right, or import the one that has another name.
@@ -247,7 +290,8 @@ std::string mentions(const Moved& moved, const std::string& path, const std::str
     static const std::regex kNames(R"re("([^"\n\\]{1,500}\.[A-Za-z0-9]{2,8})"|'([^'\n\\]{1,500}\.[A-Za-z0-9]{2,8})')re");
     static const std::regex kImport(R"re(^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_.]*))re");
     const Correction        c(moved, path);
-    const bool              module = files::extension(moved.from) == ".py";
+    static const std::regex kText(R"re("([^"\n\\]{1,300})"|'([^'\n\\]{1,300})')re");
+    const bool              module = files::extension(moved.from) == ".py", scene = files::extension(moved.from) == ".scene";
     std::string             lines;
     int                     number = 0, found = 0;
     for (size_t at = 0; at < text.size();) {
@@ -258,6 +302,8 @@ std::string mentions(const Moved& moved, const std::string& path, const std::str
         if (line.size() > 5000) continue;
         bool wrong = false;
         for (std::sregex_iterator it(line.begin(), line.end(), kNames), last; it != last && !wrong; ++it) wrong = c.of((*it)[1].matched ? (*it)[1].str() : (*it)[2].str(), true).has_value();
+        // The name of a scene is any word, so the line has to be about scenes.
+        if (scene && !wrong && assets::aboutScenes(line, "")) for (std::sregex_iterator it(line.begin(), line.end(), kText), last; it != last && !wrong; ++it) wrong = assets::renamedScene(moved, (*it)[1].matched ? (*it)[1].str() : (*it)[2].str()).has_value();
         std::smatch m;
         if (module && !wrong && path != moved.from && std::regex_search(line, m, kImport)) {
             const std::string name = m[1].str();
@@ -285,25 +331,48 @@ Plan plan(const Project& project, const std::string& requested, const std::strin
         while (s.size() > 3 && (s.back() == '\\' || s.back() == '/')) s.pop_back();
         return s;
     };
+    const bool scene  = files::extension(requested) == ".scene";
     const auto inside = [&](const std::string& p) { return p.size() > assets.size() + 1 && Moved{assets, assets}.within(p); };
 
     Plan plan;
-    plan.moved.from = full(requested);
-    plan.moved.to   = full(target);
+    plan.moved.from = scene ? files::normalized(project.path(requested)) : full(requested);
+    plan.moved.to   = scene ? "" : full(target);
     Moved&          m = plan.moved;
     std::error_code ec;
-    if (!inside(m.from)) throw std::runtime_error("only files in the asset folder of the project can be moved");
+    if (scene) {
+        if (project.relative(m.from).empty()) throw std::runtime_error("the scene is not in the project");
+        std::string name = target;
+        if (files::extension(name) != ".scene") name += ".scene";
+        const fs::path folder = files::toPath(m.from).parent_path();
+        m.to                  = files::normalized(files::toUtf8(name.find_first_of("/\\") == std::string::npos ? folder / files::toPath(name) : files::toPath(project.path(name))));
+        if (files::toPath(m.to).parent_path() != folder) throw std::runtime_error("a scene stays in its folder, as scripts name others from there; only its name can change");
+        if (stem(m.to).empty() || stem(m.to).starts_with(".")) throw std::runtime_error("a name is missing");
+    }
+    if (!scene && !inside(m.from)) throw std::runtime_error("only files in the asset folder of the project can be moved");
     if (!exists(m.from)) throw std::runtime_error("there is no file " + project.relative(m.from));
-    const bool folder = fs::is_directory(files::toPath(m.from), ec);
+    const bool folder = !scene && fs::is_directory(files::toPath(m.from), ec);
     const bool same   = exists(m.to) && fs::equivalent(files::toPath(m.from), files::toPath(m.to), ec);  // only A instead of a
-    if (!same && (target.back() == '/' || target.back() == '\\' || fs::is_directory(files::toPath(m.to), ec))) m.to = files::normalized(files::toUtf8(files::toPath(m.to) / files::toPath(m.from).filename()));
-    if (!inside(m.to)) throw std::runtime_error("the new place has to be in the asset folder of the project, too");
+    if (!scene && !same && (target.back() == '/' || target.back() == '\\' || fs::is_directory(files::toPath(m.to), ec))) m.to = files::normalized(files::toUtf8(files::toPath(m.to) / files::toPath(m.from).filename()));
+    if (!scene && !inside(m.to)) throw std::runtime_error("the new place has to be in the asset folder of the project, too");
     if (m.from == m.to) throw std::runtime_error("that is where it is already");
-    for (fs::path p = files::toPath(m.to); p != files::toPath(assets) && p.has_relative_path(); p = p.parent_path()) checkName(p);
+    if (scene) checkName(files::toPath(m.to));
+    else for (fs::path p = files::toPath(m.to); p != files::toPath(assets) && p.has_relative_path(); p = p.parent_path()) checkName(p);
     if (!folder && files::extension(m.from) != files::extension(m.to)) throw std::runtime_error("the name has to end with " + files::extension(m.from) + ", because this says what is in the file");
-    if (!folder && (files::extension(m.from) == ".scene" || files::extension(m.from) == Project::kExtension)) throw std::runtime_error("scenes and projects cannot be moved like this");
+    if (!folder && files::extension(m.from) == Project::kExtension) throw std::runtime_error("projects cannot be moved like this");
     if (folder && !same && m.within(m.to)) throw std::runtime_error("a folder cannot be moved into itself");
     if (!same && exists(m.to)) throw std::runtime_error("there is a file " + project.relative(m.to) + " already");
+
+    if (scene) {
+        const auto ground = [](const std::string& s) { return files::normalized(files::toUtf8(files::toPath(s).parent_path() / files::toPath(SceneJson::terrainFile(s)))); };
+        if (exists(ground(m.from))) {
+            plan.ground = Moved{ground(m.from), ground(m.to)};
+            if (!same && exists(plan.ground->to)) throw std::runtime_error("there is a file " + project.relative(plan.ground->to) + " already");
+        }
+        const std::vector<std::string> scenes = project.scenes();
+        const std::string              own    = project.relative(m.from);
+        m.names = std::ranges::none_of(scenes, [&](const std::string& s) { return s != own && assets::renamedScene(m, stem(s)); });
+        if (!m.names) plan.notes.push_back("there is another scene called " + stem(m.from) + " in a different folder, so scripts and graphs may mean either");
+    }
 
     // All files that may refer to it. Finished games are copies of their own.
     std::vector<std::string> paths;
@@ -314,15 +383,16 @@ Plan plan(const Project& project, const std::string& requested, const std::strin
             continue;
         }
         const std::string kind = files::extension(name);
-        if (kind == ".scene" || kind == ".prefab" || kind == ".material" || kind == ".gltf" || kind == ".obj" || kind == ".mtl" || kind == ".py" || kind == ".graph") paths.push_back(files::normalized(files::toUtf8(it->path())));
+        if (kind == ".scene" || kind == ".prefab" || kind == ".material" || kind == ".gltf" || kind == ".obj" || kind == ".mtl" || kind == ".py" || kind == ".graph" || (scene && kind == ".test")) paths.push_back(files::normalized(files::toUtf8(it->path())));
     }
     if (ec) throw std::runtime_error("the project folder cannot be read: " + ec.message());
 
     struct Found {
-        std::string before, now, note;
+        std::string           before, now, note;
+        std::set<std::string> unsure;
     };
     std::vector<Found> found(paths.size());
-    const std::string  name = files::fileName(m.from);
+    const std::string  name = scene ? stem(m.from) : files::fileName(m.from);
     jobs::parallelFor(paths.size(), 1, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             Found&            f     = found[i];
@@ -336,11 +406,15 @@ Plan plan(const Project& project, const std::string& requested, const std::strin
                     f.before.clear();
                     continue;
                 }
+                if (kind == ".test") {
+                    f.now = test(m, project, f.before);
+                    continue;
+                }
                 const auto letters = [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); };
                 const bool named   = std::search(f.before.begin(), f.before.end(), name.begin(), name.end(), letters) != f.before.end();
                 // Written differently, such as with %20 or \u00e4.
                 const bool other = kind != ".mtl" && kind != ".obj" && (f.before.find('%') != std::string::npos || f.before.find("\\u") != std::string::npos);
-                if (moves || named || other) f.now = corrected(m, paths[i], f.before);
+                if (moves || named || other) f.now = corrected(m, plan.ground, paths[i], f.before, f.unsure);
                 else f.now = f.before;
             } catch (const std::exception& e) {
                 f.note = shown + " could not be looked at: " + e.what();
@@ -351,6 +425,12 @@ Plan plan(const Project& project, const std::string& requested, const std::strin
     for (size_t i = 0; i < paths.size(); ++i) {
         Found& f = found[i];
         if (!f.note.empty()) plan.notes.push_back(std::move(f.note));
+        if (!f.unsure.empty()) {
+            std::string where;
+            size_t      count = 0;
+            for (const std::string& u : f.unsure) if (++count <= 5) where += (where.empty() ? "" : ", ") + u;
+            plan.notes.push_back(project.relative(m.of(paths[i])) + " has the text \"" + stem(m.from) + "\", which was left as it is; correct it if it means the scene: " + where + (count > 5 ? "..." : ""));
+        }
         if (f.now == f.before) continue;
         plan.corrected.push_back(project.relative(paths[i]));
         plan.files.push_back({m.of(paths[i]), std::move(f.before), std::move(f.now)});
@@ -378,6 +458,14 @@ void perform(const Plan& plan) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     if (ec) throw std::runtime_error(files::fileName(plan.moved.from) + " could not be moved: " + ec.message());
+    if (plan.ground) {
+        fs::rename(files::toPath(plan.ground->from), files::toPath(plan.ground->to), ec);
+        if (ec) {
+            const std::string why = ec.message();
+            fs::rename(to, from, ec);
+            throw std::runtime_error(files::fileName(plan.ground->from) + " could not be moved: " + why);
+        }
+    }
     size_t done = 0;
     try {
         for (; done < plan.files.size(); ++done) files::write(plan.files[done].path, plan.files[done].now);
@@ -391,6 +479,7 @@ void perform(const Plan& plan) {
             }
         }
         fs::rename(to, from, ec);
+        if (!ec && plan.ground) fs::rename(files::toPath(plan.ground->to), files::toPath(plan.ground->from), ec);
         if (ec) problem += "; and it could not be moved back";
         throw std::runtime_error(problem);
     }
@@ -403,6 +492,10 @@ void inMemory(const Moved& moved) {
     SoundLibrary::moved(moved);
     materials::moved(moved);
     prefabs::moved(moved);
+    if (files::extension(moved.from) == ".scene") {
+        const auto ground = [](const std::string& s) { return files::toUtf8(files::toPath(s).parent_path() / files::toPath(SceneJson::terrainFile(s))); };
+        terrain::moved(ground(moved.from), ground(moved.to));
+    }
 }
 
 }  // namespace moves

@@ -60,9 +60,11 @@ std::string details(const AssetInfo& a) {
         return !info.error.empty() ? info.error : info.description.empty() ? "Script" : info.description;
     }
     if (a.type == AssetType::Prefab) {
-        std::string problem;
-        const auto  content = prefabs::load(a.path, problem);
-        return content ? "Prefab of " + std::to_string(content->parts.size()) + (content->parts.size() == 1 ? " entity" : " entities") : problem;
+        std::string about = "Prefab of " + std::to_string(a.preview.entities) + (a.preview.entities == 1 ? " entity" : " entities");
+        if (!a.preview.visible()) return about;
+        const glm::vec3& s = a.preview.size;
+        std::snprintf(buffer, sizeof(buffer), ", %u triangles\n%.3g x %.3g x %.3g m", a.preview.triangles, double(s.x), double(s.y), double(s.z));
+        return about + buffer;
     }
     if (a.type == AssetType::Material) return a.preview.textures == 0 ? "Material without textures" : "Material with " + std::to_string(a.preview.textures) + (a.preview.textures == 1 ? " texture" : " textures");
     if (a.type == AssetType::Texture) {
@@ -128,9 +130,11 @@ bool Editor::setAssetFolder(const std::string& path, std::string& message) {
 bool Editor::moveAsset(const std::string& from, const std::string& to, bool onlyLook, moves::Plan& plan, std::string& message) {
     if (playing()) return message = "stop the game first", false;
     commitEdit();
+    if (!onlyLook) saveTest();
     try {
         plan = moves::plan(project_, from, to);
-        if (!scenePath_.empty() && plan.moved.within(files::normalized(scenePath_))) throw std::runtime_error("the open scene is in this folder");
+        const bool scene = files::extension(plan.moved.from) == ".scene";
+        if (!scene && !scenePath_.empty() && plan.moved.within(files::normalized(scenePath_))) throw std::runtime_error("the open scene is in this folder");
         if (onlyLook) return true;
         moves::perform(plan);
     } catch (const std::exception& e) {
@@ -142,12 +146,24 @@ bool Editor::moveAsset(const std::string& from, const std::string& to, bool only
     history_.moved(scene_, plan.moved, &savedState_);
     listenPath_ = plan.moved.of(listenPath_);
     graph_.moved(plan.moved);
+    if (!openTest_.empty()) savedTest_ = test_, openTest(std::string(openTest_));
+    if (files::extension(plan.moved.from) == ".scene") {
+        if (!scenePath_.empty()) scenePath_ = plan.moved.of(files::normalized(scenePath_));
+        for (RecentProject& r : recents_) for (std::string& s : r.scenes) s = plan.moved.of(s);
+        saveRecents();
+    }
     std::string problem;
     if (!(plan.project == project_) && !changeProject(plan.project, problem)) plan.notes.push_back("the project file could not be saved: " + problem);
     return true;
 }
 
 void Editor::askWhereTo(const std::string& path) {
+    if (files::extension(path) == ".scene") {
+        moving_   = project_.relative(path);
+        movingTo_ = files::toUtf8(files::toPath(path).stem());
+        movingProblem_.clear();
+        return;
+    }
     moving_ = files::toUtf8(files::toPath(path).lexically_relative(files::toPath(assets_->folder())));
     std::ranges::replace(moving_, '\\', '/');
     movingTo_ = moving_;
@@ -156,13 +172,15 @@ void Editor::askWhereTo(const std::string& path) {
 
 void Editor::drawMoving() {
     if (moving_.empty()) return;
-    constexpr const char* kTitle = "Rename or Move";
+    const bool        scene  = files::extension(moving_) == ".scene";
+    const char* const kTitle = scene ? "Rename Scene" : "Rename or Move";
     if (!ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(ui::px(460), 0));
     bool open = true;
     if (ImGui::BeginPopupModal(kTitle, &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::TextWrapped("Everything in the project that uses %s will use it under its new name. Put a folder and / in front of the name to move it there.", moving_.c_str());
+        if (scene) ImGui::TextWrapped("The project, game tests, graphs and properties of scripts that name %s will use the new name. Lines of Python that name it are listed afterwards.", moving_.c_str());
+        else ImGui::TextWrapped("Everything in the project that uses %s will use it under its new name. Put a folder and / in front of the name to move it there.", moving_.c_str());
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(-1);
         bool go = ImGui::InputText("##to", &movingTo_, ImGuiInputTextFlags_EnterReturnsTrue);
@@ -172,7 +190,7 @@ void Editor::drawMoving() {
             ImGui::PopStyleColor();
         }
         const float width = (ImGui::GetContentRegionAvail().x - ui::px(8)) * 0.5f;
-        go |= ImGui::Button("Move", ImVec2(width, ui::px(30)));
+        go |= ImGui::Button(scene ? "Rename" : "Move", ImVec2(width, ui::px(30)));
         ImGui::SameLine(0.0f, ui::px(8));
         if (ImGui::Button("Cancel", ImVec2(width, ui::px(30))) || ImGui::IsKeyPressed(ImGuiKey_Escape)) open = false;
         if (go && open) {
@@ -181,7 +199,7 @@ void Editor::drawMoving() {
             if (moveAsset(moving_, movingTo_, false, plan, movingProblem_)) {
                 open = false;
                 const size_t n = plan.corrected.size();
-                std::string  said = "Moved " + files::fileName(plan.moved.to) + (n ? "; " + std::to_string(n) + (n == 1 ? " file that uses it was corrected" : " files that use it were corrected") : "");
+                std::string  said = (scene ? "Renamed to " : "Moved ") + files::fileName(plan.moved.to) + (n ? "; " + std::to_string(n) + (n == 1 ? " file that uses it was corrected" : " files that use it were corrected") : "");
                 if (!plan.notes.empty()) said += ". " + plan.notes[0];
                 if (plan.notes.size() > 1) {
                     said += ". " + std::to_string(plan.notes.size() - 1) + " more in View > Error Log";
@@ -724,8 +742,8 @@ void Editor::drawAssetThumbnail(const AssetInfo& a, ImVec2 p, float size) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (a.type == AssetType::Script) {
         ui::drawIcon(dl, ui::Icon::Script, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, scripting::describe(a.path).error.empty() ? ui::color::kTextDim : ui::color::kDanger);
-    } else if (a.type == AssetType::Prefab) {
-        ui::drawIcon(dl, ui::Icon::Duplicate, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, ui::color::kAccent);
+    } else if (a.type == AssetType::Prefab && !a.preview.visible()) {  // such as a light
+        ui::drawIcon(dl, ui::Icon::Duplicate, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, a.state == AssetInfo::State::Failed ? ui::color::kDanger : ui::color::kAccent);
     } else if (a.preview.onlyClips()) {
         ui::drawIcon(dl, ui::Icon::Play, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.4f, ui::color::kTextDim);
     } else if (const ThumbnailAtlas::Ref t = thumbnails_->get(a); t.texture) {

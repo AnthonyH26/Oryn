@@ -146,7 +146,7 @@ std::vector<std::string> AssetDatabase::update() {
             const auto rel = files::toPath(s.path).lexically_relative(root).generic_u8string();
             a.name     = std::string(rel.begin(), rel.end());
             a.type     = isModelFile(s.path) ? AssetType::Model : isSoundFile(s.path) ? AssetType::Sound : isScriptFile(s.path) ? AssetType::Script : files::extension(s.path) == ".prefab" ? AssetType::Prefab : files::extension(s.path) == ".material" ? AssetType::Material : AssetType::Texture;
-            if (a.type == AssetType::Script || a.type == AssetType::Prefab) a.state = AssetInfo::State::Ready;  // have no preview
+            if (a.type == AssetType::Script) a.state = AssetInfo::State::Ready;  // have no preview
             a.fileSize = s.size;
             assets_.push_back(std::move(a));
         }
@@ -232,7 +232,7 @@ void AssetDatabase::work(Shared& shared) {
                 if (same && !renamed.contains(path)) continue;
                 different = true;
                 if (!first && !same) changed.push_back(path);
-                if (!isCompanion(path) && !isScriptFile(path) && files::extension(path) != ".prefab") todo.insert(path);
+                if (!isCompanion(path) && !isScriptFile(path)) todo.insert(path);
                 if (const auto u = users.find(path); u != users.end()) todo.insert(u->second.begin(), u->second.end());
             }
             for (const auto& [path, stamp] : known) {

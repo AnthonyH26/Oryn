@@ -43,6 +43,25 @@ void              forget(const std::string& path);    // after the file has chan
 void setTrust(std::function<bool(const std::string& path)> trusted);
 bool trusted(const std::string& path);
 
+// Which nodes of a graph are done while the game runs, and what their outputs are worth. Only one graph at a time, for the editor and agents; it is
+// watched from now on, also in games that begin later. "" = none, and then it costs nothing.
+void follow(const std::string& path);
+struct Followed {
+    struct Node {
+        int   node = 0, times = 0;
+        float last = 0.0f;  // game time
+    };
+    struct Value {
+        int         node = 0, output = 0;  // which one, as in graph::outputs()
+        std::string text;                  // for people
+    };
+    EntityId           entity = 0;  // whose script it is; 0 = it hasn't run yet
+    int                all    = 0;  // so many objects have run it
+    std::vector<Node>  nodes;
+    std::vector<Value> values;
+};
+Followed followed(EntityId entity = 0);  // 0 = one that ran lately
+
 // How long a script can keep the game waiting before it is stopped with an error.
 void setTimeLimit(float seconds);
 

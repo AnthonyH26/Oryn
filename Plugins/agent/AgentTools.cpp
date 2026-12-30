@@ -541,7 +541,7 @@ json makeDefinitions() {
              "Adds a .glb or .gltf file as several entities, one for each of its objects, beneath a new one and placed as in the file, so that parts such as the door of a house can be moved, changed and removed one by one. "
              "Their bodies are static, with the shape of the mesh. For one entity with the whole model, use create_entities. A single part can also be used like a file: mesh.model = \"house.glb#Door\".",
              {{"model", text("Name or path from list_assets")}, {"position", vector3("Of the middle of its bottom. Default: a free spot")}, {"name", text("Of the top. Default: that of the file")}}, {"model"}),
-        tool("preview_asset", "Preview asset", "Returns the thumbnail of an asset; for a sound, its loudness from start to end.", {{"asset", text("Name or path from list_assets")}}, {"asset"}, true),
+        tool("preview_asset", "Preview asset", "Returns the thumbnail of an asset; for a material, a ball made of it; for a sound, its loudness from start to end.", {{"asset", text("Name or path from list_assets")}}, {"asset"}, true),
         tool("get_script_api", "Get script API", "Returns everything that scripts in Python can use, as a stub file with explanations and an example. Read this before writing scripts.", {}, none, true),
         tool("get_graph_nodes", "Get graph nodes",
              "Explains .graph files, scripts that are drawn with nodes and lines, and lists all kinds of nodes with their inputs and outputs. For people who do not write code: they can see and change such a graph in the editor. "
@@ -555,9 +555,10 @@ json makeDefinitions() {
         tool("set_asset_folder", "Set asset folder", "Changes the folder that list_assets and the editor's asset browser show. Remembered for the next start.",
              {{"path", text("Existing folder; in a project, one inside of it")}}, {"path"}),
         tool("move_asset", "Move asset",
-             "Renames or moves a file or folder in the asset folder of the project. Everything that refers to it is corrected: all scenes, prefabs, materials, models, the project file and the open scene, also what undo brings back. "
+             "Renames or moves a file or folder in the asset folder of the project, or renames a scene. Everything that refers to it is corrected: all scenes, prefabs, materials, models, the project file and the open scene, also what undo brings back. "
+             "Of a scene, those are the project file, game tests, load_scene nodes and properties of scripts with \"scene\" in their name; the open scene can be renamed as well, and keeps its unsaved changes. "
              "Scripts are not changed: `byHand` says which lines name it. Not covered by undo; moving it back is possible. Never move assets in any other way, as references to them would break.",
-             {{"asset", text("Name or path from list_assets, or a folder such as \"textures/old\"")}, {"to", text("The new name in the asset folder with its folder, such as \"textures/wall.png\", or a folder with / at the end")},
+             {{"asset", text("Name or path from list_assets, a folder such as \"textures/old\", or a scene as get_project lists it, such as \"scenes/Main.scene\"")}, {"to", text("The new name in the asset folder with its folder, such as \"textures/wall.png\", or a folder with / at the end; of a scene only the new name, such as \"Level 1\"")},
               {"only_look", flag("Only says what would change")}},
              {"asset", "to"}),
         tool("get_project", "Get project", "Returns the settings of the open project, its scenes, and the finished game that was made last or is being made.", {}, none, true),
@@ -700,7 +701,9 @@ json makeDefinitions() {
               {"move", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2},
                         {"description", "World direction [x, z] in which players walk; length 1 is full speed"}}},
               {"jump", flag("Players jump at the start")},
-              {"actions", {{"type", "object"}, {"description", "Actions of the input mapping to hold down for the whole time, by name: {\"Fire\": true, \"Sprint\": true, \"Throttle\": 0.5, \"Move\": [0, 1]}. Move is relative to the camera"}}}}, {"seconds"}),
+              {"actions", {{"type", "object"}, {"description", "Actions of the input mapping to hold down for the whole time, by name: {\"Fire\": true, \"Sprint\": true, \"Throttle\": 0.5, \"Move\": [0, 1]}. Move is relative to the camera"}}},
+              {"graph", text("A .graph script to watch meanwhile, relative to the asset folder. The answer then says which of its nodes were done, how often and when last, those that were not, and what their outputs were worth last")},
+              {"graph_entity", {{"type", {"integer", "string"}}, {"description", "Whose script to look at, if several have it. Otherwise one that ran lately"}}}}, {"seconds"}),
         tool("change_game", "Change running game",
              "Acts on the game while it is playing or paused, for example to try out what game code would do. Nothing of this is kept when it stops. "
              "Works through the lists in this order and stops at the first mistake; what came before it stays.",
@@ -1998,8 +2001,16 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     std::map<std::string, glm::vec2> actions = heldActions(args);
     const std::optional<glm::vec2>   worldMove = heldMove(args);
     if (args.value("jump", false)) actions["Jump"] = {1.0f, 0.0f};
-    const bool started = !host_.isPlaying();
+    const bool        started = !host_.isPlaying();
+    const std::string graph   = args.contains("graph") ? scriptPath(args["graph"].get<std::string>()) : "";
+    if (!graph.empty()) {
+        std::error_code ec;
+        if (files::extension(graph) != ".graph" || !std::filesystem::exists(files::toPath(graph), ec)) throw std::runtime_error("there is no graph " + args["graph"].get<std::string>());
+        scripting::follow("");  // anew, so that only what happens now counts
+        scripting::follow(graph);
+    }
     host_.play();  // so that the handles below stay valid
+    const EntityId watched      = !graph.empty() && args.contains("graph_entity") ? host_.scene().id(findEntity(args["graph_entity"])) : 0;  // it can be gone afterwards
     const uint64_t eventsBefore = started ? 0 : host_.runtime()->eventCount();  // with what scripts said in start()
     const int      scenesBefore = host_.runtime()->sceneChanges();
     const Scene&                                     scene = host_.scene();
@@ -2043,6 +2054,7 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
     json result = {{"play", "paused"}, {"viewedCamera", viewed == entt::null ? json() : json(scene.name(viewed))}, {"moved", moved}, {"players", players}, {"events", gameEvents(eventsBefore, 50)}};
     if (otherScene) result["scene"] = {{"file", host_.runtime()->sceneFile()}, {"note", "the game has loaded another scene, so ids are new and `moved` is empty; see get_scene"}};
     if (host_.runtime()->quitRequested()) result["quit"] = true;
+    if (!graph.empty()) result["graph"] = graphRun(graph, watched);
     if (ScriptRunner* scripts = host_.runtime()->scripts()) {
         json stopped = json::array();
         for (const ScriptRunner::Status& s : scripts->status()) {
@@ -2057,6 +2069,31 @@ json AgentTools::stepSimulation(const json& args, std::string& summary) {
         result["sounds"] = {{"playing", heard["playing"]}, {"count", heard["count"]}, {"loudness", heard["loudness"]}};
     }
     return result;
+}
+
+json AgentTools::graphRun(const std::string& path, EntityId wanted) const {
+    const scripting::Followed  seen = scripting::followed(wanted);
+    const std::vector<uint8_t> data = files::read(path);
+    const graph::Graph         g    = graph::read({data.begin(), data.end()});
+    scripting::follow("");
+    if (!seen.entity) return {{"note", "nothing of it was done: no object with this script did anything meanwhile"}};
+    if (wanted && seen.entity != wanted) return {{"note", "nothing of it was done for this object, but for " + std::to_string(seen.all) + " others"}};
+    const entt::entity e = host_.scene().findById(seen.entity);
+    json               j = {{"entity", seen.entity}, {"name", e == entt::null ? json() : json(host_.scene().name(e))}, {"done", json::array()}, {"notDone", json::array()}, {"values", json::array()}};
+    if (seen.all > 1) j["objects"] = seen.all;
+    for (const auto& n : seen.nodes) j["done"].push_back({{"node", n.node}, {"kind", g.find(n.node) ? g.find(n.node)->kind : ""}, {"times", n.times}, {"last", std::round(static_cast<double>(n.last) * 1000.0) / 1000.0}});
+    for (const graph::Node& n : g.nodes) {
+        const graph::Kind* k = graph::findKind(n.kind);
+        if (!k || k->sort == graph::Kind::Sort::Value || std::ranges::any_of(seen.nodes, [&](const auto& x) { return x.node == n.id; })) continue;
+        j["notDone"].push_back({{"node", n.id}, {"kind", n.kind}});
+    }
+    for (const auto& v : seen.values) {
+        const graph::Node* n = g.find(v.node);
+        if (!n) continue;
+        const auto outs = graph::outputs(g, *n);
+        if (v.output >= 0 && v.output < static_cast<int>(outs.size())) j["values"].push_back({{"output", std::to_string(v.node) + "." + outs[static_cast<size_t>(v.output)].name}, {"kind", n->kind}, {"value", v.text}});
+    }
+    return j;
 }
 
 // Collisions can be so many that they would hide the rest, so they come last if there is not enough room.
@@ -2704,7 +2741,11 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
             if (!info.error.empty()) j["error"] = info.error;
             else j["class"] = info.className;
             if (!info.description.empty()) j["description"] = info.description;
-        } else if (a.type == AssetType::Prefab || a.type == AssetType::Material) {
+        } else if (a.type == AssetType::Material) {
+        } else if (a.type == AssetType::Prefab) {
+            j["entities"] = a.preview.entities;
+            if (a.preview.visible()) j["size"] = SceneJson::toJson(a.preview.size), j["triangles"] = a.preview.triangles;
+            if (!a.preview.notes.empty()) j["notes"] = a.preview.notes;
         } else if (a.type == AssetType::Texture) j["pixels"] = {a.preview.width, a.preview.height};
         else {
             j["size"]      = SceneJson::toJson(a.preview.size);
@@ -3061,7 +3102,7 @@ void AgentTools::previewAsset(const json& args, const Respond& respond) {
     if (a->state == AssetInfo::State::Failed) throw std::runtime_error("the asset cannot be used: " + a->error);
     if (a->state == AssetInfo::State::Pending) throw std::runtime_error("the preview is not ready yet; try again in a moment");
     if (a->type == AssetType::Script) throw std::runtime_error("scripts have no picture; use read_script");
-    if (a->type == AssetType::Prefab) throw std::runtime_error("prefabs have no picture; place a copy and take a screenshot with focus");
+    if (a->type == AssetType::Prefab && !a->preview.visible()) throw std::runtime_error("nothing of this prefab can be seen in a picture; place a copy and look at it with get_scene");
     if (a->preview.onlyClips()) throw std::runtime_error("the file has no mesh to look at, only animations for `clipFiles`");
     const std::vector<uint8_t> png = encodePng(host_.assets().thumbnail(*a));
     respond({{"content", json::array({{{"type", "image"}, {"data", base64(png)}, {"mimeType", "image/png"}}})}}, "looked at " + a->name);

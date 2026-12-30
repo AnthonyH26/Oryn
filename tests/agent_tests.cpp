@@ -976,6 +976,22 @@ void testScriptTools() {
     call("delete_entities", {{"entities", {"Guard"}}});
     CHECK(!call.failed && scene.entities().size() == 2);
 
+    // What a graph does, node by node.
+    r = call("write_script", {{"file", "scripts/count.graph"}, {"source", R"({"variables": [{"name": "count", "value": 0}], "nodes": [{"id": 1, "kind": "update"}, {"id": 2, "kind": "add_to", "values": {"variable": "count", "by": 2}},
+        {"id": 3, "kind": "get", "values": {"variable": "count"}}, {"id": 4, "kind": "compare", "values": {"b": 0}}, {"id": 5, "kind": "if"}, {"id": 6, "kind": "log"}],
+        "links": [["1.then", "2.do"], ["2.then", "5.do"], ["3.value", "4.a"], ["4.yes", "5.condition"], ["5.no", "6.do"]]})"}});
+    CHECK(!call.failed && !r.contains("problems"));
+    call("create_entities", {{"entities", {{{"name", "Counter"}, {"scripts", {{"files", {{{"file", files::normalized((dir / "scripts" / "count.graph").string())}}}}}}}}}});
+    r = call("step_simulation", {{"seconds", 0.2}, {"graph", "scripts/count.graph"}, {"graph_entity", "Counter"}});
+    CHECK(!call.failed && r["graph"]["name"] == "Counter" && r["graph"]["done"].size() == 3 && r["graph"]["done"][0]["times"].get<int>() > 5 && r["graph"]["notDone"] == json::array({{{"node", 6}, {"kind", "log"}}}));
+    CHECK(r["graph"]["values"].size() >= 2 && r["graph"]["values"].dump().find(R"("output":"4.yes","kind":"compare","value":"yes")") != std::string::npos);
+    CHECK(!call("step_simulation", {{"seconds", 0.02}}).contains("graph"));
+    call("step_simulation", {{"seconds", 0.1}, {"graph", "scripts/none.graph"}});
+    CHECK(call.failed);
+    host.stop();
+    call("delete_entities", {{"entities", {"Counter"}}});
+    CHECK(!call.failed && scene.entities().size() == 2);
+
     // Changes and errors in the running game.
     call("step_simulation", {{"seconds", 0.5}});
     CHECK(!call.failed && std::abs(scene.world(lift()).position.y - 1.0f) < 0.05f && call.text.find("stoppedScripts") == std::string::npos);

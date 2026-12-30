@@ -38,6 +38,8 @@ ImU32 colourOf(const Kind* k) {
     return k->category == "Flow" ? IM_COL32(112, 76, 32, 255) : IM_COL32(44, 80, 122, 255);
 }
 
+constexpr ImU32 kRunning = IM_COL32(134, 204, 96, 255);  // what is being done in the game, and its values
+
 std::string wordOf(const Node& n, const char* name) {
     const auto it = n.values.find(name);
     return it != n.values.end() && it->second.is_string() ? it->second.get<std::string>() : "";
@@ -277,8 +279,14 @@ void GraphWindow::keys() {
 
 // ---- The window ----
 
+float GraphWindow::glow(int node) const {
+    for (const auto& n : run_.done.nodes) if (n.node == node) return std::clamp(1.0f - (run_.now - n.last) / 0.5f, 0.0f, 1.0f);
+    return 0.0f;
+}
+
 void GraphWindow::draw() {
     focused_ = false;
+    run_     = host_.run(shown ? path_ : "");
     if (!shown) return commit();
     const ImGuiViewport* const screen = ImGui::GetMainViewport();
     const ImVec2               size(std::min(ui::px(1240), screen->WorkSize.x * 0.94f), std::min(ui::px(680), screen->WorkSize.y * 0.8f));
@@ -380,7 +388,11 @@ void GraphWindow::drawHead() {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    if (python_.problems.empty()) ImGui::TextDisabled("Changes are saved at once");
+    if (python_.problems.empty() && run_.game) {
+        if (!run_.done.entity) ImGui::TextDisabled("Nothing of it has been done in the game yet");
+        else ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kRunning), "%s", ("Running for " + (run_.object.empty() ? "an object that is gone" : run_.object)).c_str());
+        if (run_.done.all > 1) ImGui::SetItemTooltip("%d objects have run it. Select one of them to see what it does there", run_.done.all);
+    } else if (python_.problems.empty()) ImGui::TextDisabled("Changes are saved at once");
     else {
         const Problem&    p    = python_.problems.front();
         const std::string more = python_.problems.size() > 1 ? std::format("  (and {} more)", python_.problems.size() - 1) : "";
@@ -625,7 +637,16 @@ void GraphWindow::drawNode(Node& n) {
     dl->AddRectFilled(c.toScreen(p), c.toScreen(p + size), ui::color::kPanel, round);
     dl->AddRectFilled(c.toScreen(p), c.toScreen(p + glm::vec2(size.x, kTitle)), colourOf(k), round, ImDrawFlags_RoundCornersTop);
     dl->AddRect(c.toScreen(p), c.toScreen(p + size), chosen ? ui::color::kAccent : bad ? ui::color::kDanger : ui::color::kBorder, round, 0, std::max(c.scale(chosen || bad ? 2.0f : 1.0f), 1.0f));
-    c.text(p + glm::vec2(10.0f, 6.0f), titleOf(n), ui::color::kText, 14.0f, size.x - 20.0f);
+    const auto  ran   = std::find_if(run_.done.nodes.begin(), run_.done.nodes.end(), [&](const auto& x) { return x.node == n.id; });
+    float       title = size.x - 20.0f;
+    if (ran != run_.done.nodes.end()) {
+        const std::string times = ran->times > 9999 ? "9999+" : std::to_string(ran->times);
+        const float       width = c.textWidth(times, 12.0f);
+        c.text(p + glm::vec2(size.x - 10.0f - width, 7.0f), times, ui::color::kText, 12.0f);
+        title -= width + 6.0f;
+        if (const float light = glow(n.id); light > 0.0f) dl->AddRect(c.toScreen(p - 2.0f), c.toScreen(p + size + 2.0f), (kRunning & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, static_cast<int>(light * 255.0f)), round, 0, std::max(c.scale(3.0f), 1.5f));
+    }
+    c.text(p + glm::vec2(10.0f, 6.0f), titleOf(n), ui::color::kText, 14.0f, title);
     if (!n.note.empty()) c.text(p + glm::vec2(2.0f, -18.0f), n.note, ui::color::kTextDim, 12.0f, size.x);
 
     const auto dot = [&](glm::vec2 at, const Pin& pin, bool linked) {
@@ -644,6 +665,15 @@ void GraphWindow::drawNode(Node& n) {
         if (outs[i].type == Type::Flow && outs[i].name == "then") continue;
         const std::string label = outs[i].label();
         c.text(at + glm::vec2(-12.0f - c.textWidth(label, kLetters), -8.0f), label, ui::color::kText, kLetters);
+    }
+    // What they are worth in the game, beside the node.
+    for (const auto& v : run_.done.values) {
+        if (v.node != n.id || v.output < 0 || v.output >= static_cast<int>(outs.size())) continue;
+        const std::string text  = v.text.substr(0, v.text.find('\n'));
+        const glm::vec2   at    = placeOf(n, static_cast<size_t>(v.output), true) + glm::vec2(9.0f, -19.0f);
+        const float       width = std::min(c.textWidth(text, 12.0f), 150.0f);
+        dl->AddRectFilled(c.toScreen(at - glm::vec2(3.0f, 1.0f)), c.toScreen(at + glm::vec2(width + 4.0f, 15.0f)), ui::color::kPanel, c.scale(3));
+        c.text(at, text, kRunning, 12.0f, width + 0.5f);
     }
     for (size_t i = 0; i < ins.size(); ++i) {
         if (ins[i].type == Type::Flow) {
@@ -711,7 +741,9 @@ void GraphWindow::drawCanvas(ImVec2 size) {
         if (over) line = static_cast<int>(i);
         const bool chosen = selected_.contains(l.from) || selected_.contains(l.to);
         const ImU32 colour = colourOf(type);
+        const float light  = type == Type::Flow ? std::min(glow(l.from), glow(l.to)) : 0.0f;
         curve(c, *a, *b, over || chosen ? colour : (colour & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 150), over ? 3.5f : type == Type::Flow ? 2.5f : 1.8f);
+        if (light > 0.0f) curve(c, *a, *b, (kRunning & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, static_cast<int>(light * 255.0f)), 4.0f);
     }
     for (Node& n : graph_.nodes) drawNode(n);
 

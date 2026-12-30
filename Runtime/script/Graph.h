@@ -107,9 +107,11 @@ struct Problem {
 struct Python {
     std::string          text;
     std::vector<int>     nodes;  // for each line, the node that it comes from; 0 = none
+    std::vector<int>     lines;  // for each line, which one it is without those that are only there to be watched, from 1
     std::vector<Problem> problems;
 };
-Python      translate(const Graph& graph, const std::string& fileName);
+// Watched, it does the same, and also calls _did(self, node) whenever a node is done, and _saw(self, node, output, value) for each value.
+Python      translate(const Graph& graph, const std::string& fileName, bool watched = false);
 std::string titleOf(const Graph& graph, int node);     // for messages
 std::string className(const std::string& fileName);    // my_door.py -> MyDoor
 std::string starter();                                 // contents of a new file

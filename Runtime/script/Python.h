@@ -36,8 +36,9 @@ struct GraphSource {
     std::string              text;    // in Python
     std::vector<std::string> places;  // for each line, the node that it comes from, such as "node 3 (Push)"; "" = none
     std::string              problem;
+    std::vector<int>         lines;  // see graph::Python
 };
-GraphSource ofGraph(const std::string& path);  // throws std::exception if it cannot be read
+GraphSource ofGraph(const std::string& path, bool watched = false);  // throws std::exception if it cannot be read
 
 struct Problem {
     std::string summary;  // one line: file, line, function and message

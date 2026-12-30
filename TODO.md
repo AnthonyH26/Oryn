@@ -121,9 +121,9 @@ and line, a time limit, functions that wait and fade with `yield`, lists and cho
 ### Scripts as graphs
 
 Done: scripts drawn with nodes and lines, which become Python: 154 nodes, an editor with search, undo and a view of the Python, errors that name the node, values in the Inspector,
-changes while the game runs, saved games, finished games, and tools for agents.
+changes while the game runs, saved games, finished games, tools for agents, and seeing a graph run: which nodes are done, how often, and with which values.
 
-- [ ] **Seeing it run**: which nodes are being done and what the values are, while the game plays.
+- [ ] **Stopping at a node**, and going on from there step by step.
 - [ ] **Graphs in graphs**: nodes that are used together as one node of your own. *Function* and *Call function* do some of it.
 - [ ] **Try it with several players**: the nodes for playing together are tested only as the Python that they become.
 
@@ -148,9 +148,10 @@ used, prepared for fast loading; going from scene to scene.
 ### Working with many things
 
 Done: several entities selected, moved and changed together, copy and paste between scenes, groups, search in the hierarchy, hiding, lining up, and a list of the undo steps
-that says what was done and whether an agent did it. Files that are renamed or moved in the Assets panel, with everything in the project that uses them.
+that says what was done and whether an agent did it. Files that are renamed or moved in the Assets panel, and scenes that are renamed, with everything in the project that uses them.
 
-- [ ] **Scripts in Python that name a moved file** are only pointed out. Scenes cannot be renamed like this yet.
+- [ ] **Scripts in Python that name a moved file or scene** are only pointed out.
+- [ ] **Scenes in other folders**: they can be renamed, but not moved.
 
 ### Editor camera, recovery
 
@@ -197,9 +198,8 @@ needed; HDR screens; glow; pictures of the sky that light the scene; ambient occ
 ### Agents that see and check their work
 
 Done: checking a scene for mistakes; pictures from any place, with names, boxes, collision shapes, walkable ground and lights drawn in; finding and placing things; stairs, ramps, arches,
-walls with openings and outlines; prefabs; copies in rows and grids; tests of games; building and testing without a window; locking; outlines and undo for what agents have changed.
+walls with openings and outlines; prefabs, with pictures of them; copies in rows and grids; tests of games; building and testing without a window; locking; outlines and undo for what agents have changed.
 
 - [ ] **Prefabs within prefabs**: a copy inside of another prefab becomes ordinary parts there, and no longer follows its own file.
-- [ ] **Pictures of prefabs** in the Assets panel: they only have a symbol.
 - [ ] **Tests with several players**: a test plays one game, without connections.
 - [ ] **Agents without the editor's window** still need a graphics card. Only `--build` and `--test` do without one.

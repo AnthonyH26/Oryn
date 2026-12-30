@@ -556,6 +556,8 @@ void bringUpToDate(std::vector<EntityData>& all, const std::filesystem::path& di
     });
 }
 
+[[maybe_unused]] static const bool kPreviews = (prefabPreview = &preview, true);
+
 void moved(const Moved& m) {
     std::vector<std::string> paths;
     {

@@ -3,6 +3,7 @@
 #include "assets/Moved.h"
 #include "scene/Components.h"
 
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -32,5 +33,10 @@ void resolve(std::span<EntityData> entities, std::string& warning);
 
 // Corrects its paths, and the names of clips, which are called like their file. False if there was nothing to do.
 bool moved(EntityData& e, const Moved& m);
+
+// Scripts name scenes without .scene, and often without their folder. If the text can mean the scene that was renamed: what it has to be now.
+std::optional<std::string> renamedScene(const Moved& m, const std::string& text);
+// Whether a property called like this is about scenes, so that its text is one, and not only happens to be the same word.
+bool                       aboutScenes(const std::string& property, const std::string& text);
 
 }  // namespace assets

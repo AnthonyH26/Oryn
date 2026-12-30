@@ -1,5 +1,6 @@
 #include "assets/Preview.h"
 
+#include "assets/Look.h"
 #include "assets/ModelImporter.h"
 #include "assets/TextureCache.h"
 #include "assets/Prepared.h"
@@ -16,7 +17,7 @@
 
 namespace {
 
-constexpr int kCacheVersion = 7;  // increase when thumbnails should look different
+constexpr int kCacheVersion = 8;  // increase when thumbnails should look different
 
 // The image centred in a transparent square.
 Image squareThumbnail(const Image& source) {
@@ -134,45 +135,35 @@ Image renderThumbnail(const ImportedModel& model, bool shiny) {
     return shrinkImage(big, kThumbnailSize);
 }
 
-// A ball that is made of it. `json` as in Runtime/scene/Materials.cpp.
-static AssetPreview materialPreview(const std::string& path) {
-    AssetPreview               p;
+namespace {
+
+// A ball that is made of it.
+AssetPreview materialPreview(const std::string& path) {
+    AssetPreview p;
     const std::vector<uint8_t> data = files::read(path);
     const nlohmann::json       j    = nlohmann::json::parse(data.begin(), data.end());
     if (!j.is_object() || !j.contains("material")) throw std::runtime_error("it is not a material");
     p.sources = {files::stamp(path)};
+    previews::Look look;
+    look.read(j, path);
+    p.textures = static_cast<int>(look.maps.size());
     ImportedModel ball;
-    ball.data = primitiveMesh(PrimitiveType::Sphere);
-    Material m;
-    if (const auto c = j.find("color"); c != j.end() && c->is_array() && c->size() == 3) for (int i = 0; i < 3; ++i) m.baseColor[i] = std::pow(std::clamp((*c)[static_cast<size_t>(i)].get<float>(), 0.0f, 1.0f), 2.2f);
-    m.emissive           = glm::vec3(m.baseColor) * j.value("emissive", 0.0f);
-    const float tiling   = j.value("tiling", 1.0f);
-    const auto  file     = [&](const char* key) {
-        const std::string name = j.value(key, "");
-        return name.empty() ? name : files::normalized(files::toUtf8(files::toPath(path).parent_path() / files::toPath(name)));
-    };
-    for (const char* key : {"colorMap", "normalMap", "metallicRoughnessMap", "occlusionMap", "emissiveMap"}) p.textures += !file(key).empty();
-    if (const std::string map = file("colorMap"); !map.empty()) {
+    ball.data      = primitiveMesh(PrimitiveType::Sphere);
+    ball.materials = {look.material()};
+    look.apply(ball.data);
+    if (const auto map = look.maps.find("colorMap"); map != look.maps.end()) {
         ball.textures.push_back({});
-        ball.textures.back().image = loadImage(map);
-        m.baseColorMap             = 0;
-        p.sources.push_back(files::stamp(map));
+        ball.textures.back().image     = loadImage(map->second);
+        ball.materials[0].baseColorMap = 0;
+        p.sources.push_back(files::stamp(map->second));
     }
-    if (!file("emissiveMap").empty()) m.emissiveMap = 0;
-    for (Vertex& v : ball.data.vertices) v.uv *= tiling;
-    if (j.value("gradient", false)) {
-        m.baseColor = glm::vec4(1.0f);
-        for (Vertex& v : ball.data.vertices) {
-            const float     hue = std::atan2(v.position.z, v.position.x) / 6.2831853f + 0.5f + v.position.y * 0.35f;
-            const glm::vec3 k   = glm::abs(glm::fract(glm::vec3(hue) + glm::vec3(1.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f);
-            v.setColor(glm::vec4(glm::pow(glm::mix(glm::vec3(1.0f), glm::clamp(k - 1.0f, 0.0f, 1.0f), 0.8f), glm::vec3(2.2f)), 1.0f));
-        }
-    }
-    m.roughness = j.value("roughness", 0.45f), m.metallic = j.value("metallic", 0.0f);
-    ball.materials = {m};
-    p.thumbnail    = renderThumbnail(ball, true);
+    p.thumbnail = renderThumbnail(ball, true);
     return p;
 }
+
+}  // namespace
+
+AssetPreview (*prefabPreview)(const std::string& path) = nullptr;
 
 // The loudness over time, from left to right.
 static Image waveform(const std::vector<float>& peaks) {
@@ -206,6 +197,10 @@ AssetPreview makePreview(const std::string& path) {
         return p;
     }
     if (files::extension(path) == ".material") return materialPreview(path);
+    if (files::extension(path) == ".prefab") {
+        if (!prefabPreview) throw std::runtime_error("prefabs cannot be read here");
+        return prefabPreview(path);
+    }
     if (isTextureFile(path)) {
         p.sources         = {files::stamp(path)};
         const Image image = loadImage(path);
@@ -274,6 +269,7 @@ bool PreviewCache::load(const std::string& path, AssetPreview& preview) const {
         p.triangles = j.at("triangles");
         p.materials = j.at("materials");
         p.textures  = j.at("textures");
+        p.entities  = j.at("entities");
         for (int i = 0; i < 3; ++i) p.size[i] = j.at("size").at(size_t(i));
         p.notes     = j.at("notes").get<std::vector<std::string>>();
         p.clips     = j.at("clips").get<std::vector<std::string>>();
@@ -308,6 +304,7 @@ void PreviewCache::save(const std::string& path, const AssetPreview& p) const {
         j["averageDb"]  = p.averageDb;
         j["channels"]   = p.channels;
         j["sampleRate"] = p.sampleRate;
+        j["entities"]   = p.entities;
         j["size"]    = {p.size.x, p.size.y, p.size.z};
         j["sources"] = nlohmann::json::array();
         for (const files::Stamp& s : p.sources) j["sources"].push_back({s.path, s.size, s.modified});

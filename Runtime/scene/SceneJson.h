@@ -65,6 +65,7 @@ json toJson(const ScriptValue& value);  // a bool, number, text or list of 3 num
 void read(const json& j, ScriptValue& value);
 
 void read(const json& j, Environment& env, const std::filesystem::path& baseDir, std::string& warning);  // without the input
+void readBlock(const json& j, BuildingBlock& block);  // changes what is given; throws if it cannot be made then
 void read(const json& j, AudioSettings& audio);  // adds or changes the given groups; null removes one
 void read(const json& j, CollisionLayers& layers);  // likewise
 

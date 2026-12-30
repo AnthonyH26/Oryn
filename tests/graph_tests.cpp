@@ -17,8 +17,10 @@ using oryn::Event;
 
 namespace {
 
+std::string subfolder = "graphs";  // of its own for each suite, as they run at the same time
+
 std::filesystem::path folder() {
-    const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "graphs";
+    const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / subfolder;
     std::filesystem::create_directories(dir);
     return dir;
 }
@@ -188,6 +190,102 @@ void testErrors() {
     CHECK(std::chrono::steady_clock::now() - begun < std::chrono::seconds(5));
 }
 
+// To be watched, a graph becomes the same Python with more in it.
+void checkWatched(const graph::Graph& g) {
+    const graph::Python plain = graph::translate(g, "a.graph"), watched = graph::translate(g, "a.graph", true);
+    const auto          list  = [](const std::string& text) {
+        std::vector<std::string> lines;
+        for (size_t at = 0; at < text.size(); at = text.find('\n', at) + 1) lines.push_back(text.substr(at, text.find('\n', at) - at));
+        return lines;
+    };
+    const auto a = list(plain.text), b = list(watched.text);
+    CHECK(b.size() == watched.lines.size() && b.size() == watched.nodes.size() && a.size() == plain.lines.size());
+    size_t same = 0;
+    for (size_t i = 0; i < b.size(); ++i) {
+        const auto line = static_cast<size_t>(watched.lines[i]);
+        if (b[i].find("_did(self, ") != std::string::npos && b[i].find_first_not_of(' ') == b[i].find("_did(")) continue;
+        CHECK(line == ++same && line <= a.size() && watched.nodes[i] == plain.nodes[line - 1]);
+        // The same words come at the start, up to the first value.
+        const size_t until = b[i].find("_saw(");
+        if (until == std::string::npos) CHECK(line <= a.size() && b[i] == a[line - 1]);
+    }
+    CHECK(same == a.size());
+}
+
+// Which nodes are done and what comes out of them, without changing what happens.
+void testFollowing() {
+    const std::string nodes = R"({"id": 1, "kind": "every", "values": {"seconds": 0.1}}, {"id": 2, "kind": "add_to", "values": {"variable": "count", "by": 1}}, {"id": 3, "kind": "get", "values": {"variable": "count"}},
+        {"id": 4, "kind": "compare", "values": {"test": ">", "b": 3}}, {"id": 5, "kind": "if"}, {"id": 6, "kind": "log", "values": {"text": "many"}}, {"id": 7, "kind": "wait", "values": {"seconds": 0.05}}, {"id": 8, "kind": "log"})";
+    const std::string links = R"(["1.then", "2.do"], ["2.then", "5.do"], ["3.value", "4.a"], ["4.yes", "5.condition"], ["5.yes", "6.do"], ["5.no", "7.do"], ["7.then", "8.do"], ["3.value", "8.text"])";
+    const graph::Graph g = graph::read(drawn(nodes, links, R"({"name": "count", "value": 0})"));
+    for (const graph::Problem& p : graph::translate(g, "a.graph").problems) std::cerr << "    " << p.node << ": " << p.text << "\n";
+    checkWatched(g);
+    const std::string path = write("counts.graph", drawn(nodes, links, R"({"name": "count", "value": 0})"));
+    const auto        find = [](const scripting::Followed& f, int node) {
+        const auto it = std::ranges::find(f.nodes, node, &scripting::Followed::Node::node);
+        return it == f.nodes.end() ? 0 : it->times;
+    };
+    const auto value = [](const scripting::Followed& f, int node) {
+        const auto it = std::ranges::find(f.values, node, &scripting::Followed::Value::node);
+        return it == f.values.end() ? std::string("-") : it->text;
+    };
+    std::string logs;
+    for (const bool watched : {false, true}) {
+        scripting::follow(watched ? path : "");
+        Play               p;
+        const entt::entity a = p.add("A", {{path, {}}}), b = p.add("B", {{path, {{"count", 10.0f}}}});
+        CHECK(scripting::followed().entity == 0);
+        for (int i = 0; i < 40; ++i) p.run(1.0f / 60.0f);
+        CHECK_TEXT(p.errors(), "");
+        if (!watched) {
+            logs = p.logs();
+            CHECK(logs.find("many") != std::string::npos && scripting::followed().entity == 0);
+            continue;
+        }
+        CHECK_TEXT(p.logs(), logs);
+        scripting::Followed f = scripting::followed(p.scene.id(a));
+        CHECK(f.entity == p.scene.id(a) && f.all == 2);
+        CHECK(find(f, 1) == 6 && find(f, 2) == 6 && find(f, 5) == 6 && find(f, 6) == 3 && find(f, 7) == 3 && find(f, 8) == 3 && find(f, 3) == 0);
+        CHECK_TEXT(value(f, 3), "6");
+        CHECK_TEXT(value(f, 4), "yes");
+        f = scripting::followed(p.scene.id(b));
+        CHECK(find(f, 6) == 6 && find(f, 7) == 0 && value(f, 3) == "16");
+        const EntityId one = scripting::followed().entity;
+        CHECK(one && scripting::followed().entity == one);  // doesn't jump between them
+        // In the middle of a game, and no longer.
+        scripting::follow("");
+        CHECK(scripting::followed().entity == 0);
+        for (int i = 0; i < 12; ++i) p.run(1.0f / 60.0f);
+        scripting::follow(path);
+        CHECK(scripting::followed().entity == 0);
+        for (int i = 0; i < 12; ++i) p.run(1.0f / 60.0f);
+        f = scripting::followed(p.scene.id(a));
+        CHECK(find(f, 1) == 2 && value(f, 3) == "10");
+        // Changed while it runs: timers do the new thing, and are still watched.
+        write("counts.graph", drawn(nodes + R"(, {"id": 9, "kind": "log", "values": {"text": "new"}})", links + R"(, ["6.then", "9.do"], ["8.then", "9.do"])", R"({"name": "count", "value": 0})"));
+        p.game->scripts()->reload();
+        CHECK(scripting::followed().entity == 0);
+        for (int i = 0; i < 12; ++i) p.run(1.0f / 60.0f);
+        f = scripting::followed(p.scene.id(a));
+        CHECK(find(f, 1) == 2 && find(f, 9) == 2 && value(f, 3) == "12" && p.logs().ends_with("new"));
+        CHECK_TEXT(p.errors(), "");
+        scripting::follow("");
+    }
+    // Errors are where they are without it.
+    const std::string wrong = write("wrong.graph", drawn(R"({"id": 1, "kind": "start"}, {"id": 2, "kind": "log"}, {"id": 3, "kind": "expression", "values": {"code": "1 / 0"}})", R"(["1.then", "2.do"], ["3.value", "2.text"])"));
+    std::string       said;
+    for (const bool watched : {false, true}) {
+        scripting::follow(watched ? wrong : "");
+        Play p;
+        p.add("A", {{wrong, {}}});
+        p.run(0.1f);
+        if (!watched) said = p.errors();
+        CHECK(!said.empty());
+        CHECK_TEXT(p.errors(), said);
+    }
+    scripting::follow("");
+}
+
 // Every node, so that none of them uses something that scripts do not have.
 void testKinds() {
     std::set<std::string> ids;
@@ -208,10 +306,11 @@ void testKinds() {
         graph::Node n{2, k.id};
         if (k.input("variable")) n.values["variable"] = k.id == "script_value" || k.id == "set_script_value" ? "health" : "number";
         if (k.id == "count" || k.id == "for_each") n.values["list"] = "abc";
+        if (k.id == "expression" || k.id == "compare") n.values["a"] = 1, n.values["b"] = 2;
         g.nodes = {{1, "start"}, n, {3, "log"}, {4, "find", {}, {{"name", "Target"}}}};
         if (k.sort == graph::Kind::Sort::Event) g.nodes[0].kind = "loaded";
         if (k.sort == graph::Kind::Sort::Action) g.links.push_back({1, "then", 2, "do"});
-        if (k.id == "script_value" || k.id == "set_script_value" || k.id == "call" || k.id == "follow") g.links.push_back({4, "entity", 2, k.id == "follow" ? "target" : "entity"});
+        if (k.id == "script_value" || k.id == "set_script_value" || k.id == "call" || k.id == "follow" || k.id == "clone") g.links.push_back({4, "entity", 2, k.id == "follow" ? "target" : "entity"});
         for (const graph::Pin& o : k.out) {
             g.links.push_back(o.type == graph::Type::Flow ? graph::Link{2, o.name, 3, "do"} : graph::Link{2, o.name, 3 + static_cast<int>(g.nodes.size()), "text"});
             if (o.type != graph::Type::Flow) {
@@ -223,10 +322,13 @@ void testKinds() {
         const std::string            path = write("kind_" + k.id + ".graph", graph::write(g));
         const scripting::ScriptInfo& info = scripting::describe(path);
         CHECK(info.error.empty());
+        checkWatched(g);
         if (!info.error.empty()) std::cerr << "    " << k.id << ": " << info.error << "\n" << graph::translate(g, "a.graph").text;
         if (elsewhere.contains(k.id)) continue;
         const entt::entity e = p.add(k.id, {{path, {}}}, {x += 3.0f, 0, 0});
         p.scene.registry().emplace<MeshRenderer>(e);
+        p.scene.registry().emplace<Surface>(e);
+        p.scene.registry().emplace<NetworkObject>(e);
         p.scene.registry().emplace<Light>(e);
         p.scene.registry().emplace<UiElement>(e);
         p.scene.registry().emplace<Navigator>(e);
@@ -236,6 +338,7 @@ void testKinds() {
     for (int i = 0; i < 5; ++i) p.run(0.1f);
     for (const Event& e : p.game->events()) if (e.type == Event::Type::Error) std::cerr << "    " << e.text << "\n";
     CHECK_TEXT(p.errors(), "");
+    CHECK(p.logs().find("nothing") != std::string::npos && p.scene.entities().size() < 2 * graph::kinds().size());  // and nothing has filled the list of events
 }
 
 }  // namespace
@@ -246,5 +349,12 @@ void testGraphs() {
     testLinks();
     testRunning();
     testErrors();
+    testFollowing();
+}
+
+// Every node takes a while, so they are a suite of their own.
+void testNodes() {
+    subfolder = "nodes";
+    scripting::install();
     testKinds();
 }

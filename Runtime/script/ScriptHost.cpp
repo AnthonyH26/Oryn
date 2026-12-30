@@ -838,6 +838,17 @@ void ScriptHost::reload() {
             fail(i, takeProblem());
         }
     }
+    // Timers and listeners that are there already call the new functions as well.
+    for (const Registered& r : registered_) {
+        const auto f = r.f.lock();
+        if (!f) continue;
+        try {
+            const nb::object now = helper("_renewed")(nb::handle(f->f));
+            Py_INCREF(now.ptr());
+            Py_DECREF(std::exchange(f->f, now.ptr()));
+        } catch (const nb::python_error&) {  // it stays as it was
+        }
+    }
 }
 
 nb::object ScriptHost::find(EntityId entity, const std::string& className) {

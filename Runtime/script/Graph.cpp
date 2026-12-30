@@ -345,9 +345,30 @@ bool atomic(const std::string& s) {
 
 // ---- Translation ----
 
+// While a graph is translated to be watched: what only does that. Lines begin with the first of them, values are within the other two.
+constexpr char kExtra = '\x04', kSees = '\x01', kSeen = '\x02';
+
+std::string withoutWatching(const std::string& code) {
+    std::string out;
+    for (size_t i = 0; i < code.size(); ++i) {
+        if (code[i] == kSees) i = code.find(' ', i);
+        else if (code[i] != kSeen) out += code[i];
+    }
+    return out;
+}
+std::string withWatching(const std::string& code) {
+    std::string out;
+    for (const char c : code) {
+        if (c == kSees) out += "_saw(self, ";
+        else if (c == kSeen) out += ')';
+        else if (c != kExtra) out += c;
+    }
+    return out;
+}
+
 class Translator {
 public:
-    Translator(const Graph& graph, const std::string& file) : g_(graph), name_(className(file)) {}
+    Translator(const Graph& graph, const std::string& file, bool watched) : g_(graph), name_(className(file)), watched_(watched) {}
 
     Python run() {
         check();
@@ -358,6 +379,7 @@ public:
             const auto kept  = std::exchange(keptNow_, {});
             kept_            = kept;
             out_             = {};
+            real_            = 0;
             todo_.clear();
             planned_.clear();
             module();
@@ -373,7 +395,10 @@ private:
     };
     struct Lines {
         std::vector<std::pair<std::string, int>> list;
+
+        size_t real() const { return static_cast<size_t>(std::count_if(list.begin(), list.end(), [](const auto& l) { return !extra(l.first); })); }
     };
+    static bool extra(const std::string& line) { return line.find(kExtra) != std::string::npos; }
     using Key = std::pair<int, std::string>;
 
     void problem(int node, const std::string& text) {
@@ -420,9 +445,14 @@ private:
 
     void line(const std::string& text, int node = 0) { body_->list.emplace_back(std::string(depth_ * 4, ' ') + text, node); }
 
+    void did(const Node& n) {
+        if (watched_) line(kExtra + ("_did(self, " + std::to_string(n.id) + ")"), n.id);
+    }
+
     void put(const std::string& text, int node = 0) {
-        out_.text += text + "\n";
+        out_.text += (watched_ ? withWatching(text) : text) + "\n";
         out_.nodes.push_back(node);
+        out_.lines.push_back(extra(text) ? real_ + 1 : ++real_);
     }
 
     // ---- Values ----
@@ -463,7 +493,7 @@ private:
     static std::string converted(const std::string& code, Type from, Type to) {
         const std::string safe = atomic(code) ? code : "(" + code + ")";
         if (from == Type::Entity && to == Type::Vector) return safe + ".position";
-        if (from == Type::Entity && to == Type::Text) return safe + ".name";
+        if (from == Type::Entity && to == Type::Text) return "_name(" + code + ")";
         if (to == Type::Text && from != Type::Text) return (from == Type::Number || from == Type::Any ? "_text(" : "str(") + code + ")";
         if (from == Type::Number && to == Type::Vector) return "Vec3(1, 1, 1) * " + safe;
         if (to == Type::Bool && from != Type::Bool) return "bool(" + code + ")";
@@ -493,6 +523,13 @@ private:
 
     // What an output is worth, for the node that is being written.
     std::string output(const Node& n, const Pin& o) {
+        const std::string code = outputOf(n, o);
+        if (!watched_) return code;
+        const auto   pins = outputs(g_, n);
+        const size_t pin  = static_cast<size_t>(std::find_if(pins.begin(), pins.end(), [&](const Pin& p) { return p.name == o.name; }) - pins.begin());
+        return kSees + std::to_string(n.id) + "," + std::to_string(pin) + ", " + code + kSeen;
+    }
+    std::string outputOf(const Node& n, const Pin& o) {
         const Kind* k = findKind(n.kind);
         if (!k) return "None";
         if (k->sort != Kind::Sort::Value) {
@@ -516,7 +553,8 @@ private:
         std::string code = expression(n, *k);
         open_.erase(n.id);
         const bool random  = code.find("random.") != std::string::npos || n.kind == "expression";
-        const bool simple  = atomic(code) && code.find('(') == std::string::npos;
+        const auto plain   = watched_ ? withoutWatching(code) : code;  // it has to do the same either way
+        const bool simple  = atomic(plain) && plain.find('(') == std::string::npos;
         const bool several = uses_[n.id] > 1 || std::count(o.code.begin(), o.code.end(), '$') > 1;
         if (several && (!simple || random)) {
             const std::string name = local(n, "value");
@@ -630,9 +668,9 @@ private:
     // Everything that follows an output, or `pass`.
     void follow(const Node& n, const std::string& output, bool needed = true) {
         const auto   next  = flow_.find({n.id, output});
-        const size_t lines = body_->list.size();
+        const size_t lines = body_->real();
         if (next != flow_.end()) act(*next->second);
-        if (needed && body_->list.size() == lines) line("pass", n.id);
+        if (needed && body_->real() == lines) line("pass", n.id);
     }
     void branch(const Node& n, const std::string& output) {
         const auto known = known_;
@@ -675,6 +713,7 @@ private:
             return nullptr;
         }
         writing_ = 0;
+        did(n);
         begin(n);
         const auto pins = inputs(g_, n);
         const auto in   = [&](const char* name) { for (const Pin& p : pins) if (p.name == name) return input(n, p); return std::string("None"); };
@@ -788,8 +827,8 @@ private:
         put("");
         if (!above.empty()) put("    " + above, node);
         put("    def " + head + ":", node);
-        if (lines.list.empty()) put("        pass", node);
         for (const auto& [text, from] : lines.list) put(text.empty() ? text : "        " + text, from);
+        if (lines.real() == 0) put("        pass", node);
     }
 
     void module() {
@@ -821,6 +860,7 @@ private:
                 line("game.every(" + literal(*k->input("seconds"), valueOf(n, "seconds"), n.id) + ", self." + name + ")", n.id);
                 own.push_back({name + "(self)", "", {}, n.id});
                 body_ = &own.back().lines;
+                did(n);
                 follow(n, "then", false);
                 continue;
             }
@@ -830,6 +870,7 @@ private:
                     std::any_of(g_.variables.begin(), g_.variables.end(), [&](const Variable& v) { return v.name == name; })) problem(n.id, "the function needs another name");
                 own.push_back({name + "(self, value=None)", runs == "\"on the server\"" ? "@on_server" : runs == "\"on the server, anybody\"" ? "@on_server(anybody=True)" : runs == "\"for everybody\"" ? "@on_everybody" : runs == "\"for its owner\"" ? "@on_owner" : "", {}, n.id});
                 body_ = &own.back().lines;
+                did(n);
                 keep(n, outputs(g_, n));
                 follow(n, "then", false);
                 continue;
@@ -848,6 +889,7 @@ private:
                     guarded = true;
                 }
             }
+            did(n);
             keep(n, outputs(g_, n));
             follow(n, "then", guarded);
         }
@@ -879,6 +921,12 @@ private:
         if (uses("_text(")) {  // 3 instead of 3.0
             put("def _text(value):");
             put("    return f\"{round(value, 3):.15g}\" if isinstance(value, float) else str(value)");
+            put("");
+            put("");
+        }
+        if (uses("_name(")) {
+            put("def _name(entity):");
+            put("    return entity.name if entity is not None else \"nothing\"");
             put("");
             put("");
         }
@@ -917,6 +965,8 @@ private:
 
     const Graph&                     g_;
     std::string                      name_;
+    bool                             watched_ = false;
+    int                              real_    = 0;  // lines that are there without being watched, too
     Python                           out_;
     std::vector<Problem>             fixed_;
     std::map<Key, Source>            data_;   // what leads to an input
@@ -1236,7 +1286,7 @@ void arrange(Graph& g) {
     for (const int id : ids) if (!seen.contains(id)) group(id);
 }
 
-Python translate(const Graph& g, const std::string& fileName) { return Translator(g, fileName).run(); }
+Python translate(const Graph& g, const std::string& fileName, bool watched) { return Translator(g, fileName, watched).run(); }
 
 std::string titleOf(const Graph& g, int node) {
     const Node* n = g.find(node);
