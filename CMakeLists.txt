@@ -534,6 +534,8 @@ add_executable(VulkanEngine
     ${GAME_SOURCES}
     Editor/main.cpp
     Editor/CommandLine.cpp
+    Editor/measure/Measure.cpp
+    Editor/measure/MeasureResults.cpp
     Editor/core/Process.cpp
     Editor/core/FileDialog.cpp
     Editor/core/FileTypes.cpp
@@ -604,10 +606,12 @@ add_executable(engine_tests
     tests/audio_tests.cpp
     tests/script_tests.cpp
     tests/graph_tests.cpp
+    tests/measure_tests.cpp
     tests/project_tests.cpp
     tests/terrain_tests.cpp tests/area_tests.cpp tests/block_tests.cpp tests/ui_tests.cpp tests/network_tests.cpp tests/players_tests.cpp tests/settings_tests.cpp tests/save_tests.cpp
     tests/recovery_tests.cpp tests/picture_tests.cpp
     Editor/editor/Recovery.cpp
+    Editor/measure/MeasureResults.cpp
     Editor/core/FileTypes.cpp)
 target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # bc7decomp
 target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
@@ -621,6 +625,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite terrain areas blocks prefabs materials decals gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts graphs tools mcp gltf assets compression project)
+foreach(suite terrain areas blocks prefabs materials decals gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts graphs measuring tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

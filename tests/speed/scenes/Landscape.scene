@@ -1,0 +1,266 @@
+{
+  "version": 6,
+  "camera": {
+    "target": [
+      0.0,
+      0.5,
+      0.0
+    ],
+    "yaw": 0.6108652353286743,
+    "pitch": 0.4363323152065277,
+    "distance": 7.0
+  },
+  "environment": {
+    "ambient": 1.0,
+    "background": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "gravity": 9.8100004196167,
+    "groundCollision": true,
+    "exposure": 1.0,
+    "toneMapping": "neutral",
+    "contrast": 1.0,
+    "saturation": 1.0,
+    "bloom": 0.0,
+    "occlusion": 0.0,
+    "reflections": 0.0,
+    "shadowDistance": 150.0,
+    "wind": 3.0,
+    "windDirection": 60.0,
+    "sky": "",
+    "skyBrightness": 1.0,
+    "skyRotation": 0.0,
+    "dayNight": true,
+    "time": 9.0,
+    "dayLength": 0.0,
+    "clouds": 0.4000000059604645,
+    "fog": 0.0,
+    "fogColor": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "fogHeight": 0.0,
+    "fogBase": 0.0,
+    "fogLight": 0.0,
+    "audio": {
+      "volume": 1.0,
+      "groups": {
+        "Music": 1.0,
+        "Effects": 1.0,
+        "Speech": 1.0
+      }
+    },
+    "collisionLayers": {
+      "Default": []
+    },
+    "navigation": {
+      "radius": 0.4000000059604645,
+      "height": 1.7999999523162842,
+      "climb": 0.3499999940395355,
+      "slope": 45.0
+    }
+  },
+  "entities": [
+    {
+      "id": 8012,
+      "name": "Middle",
+      "position": [
+        0.0,
+        45.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/turn.py",
+            "values": {
+              "speed": 24
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 8013,
+      "name": "View",
+      "parent": 8012,
+      "position": [
+        0.0,
+        0.0,
+        70.0
+      ],
+      "rotation": [
+        -18.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "camera": {
+        "mode": "fixed",
+        "fov": 60.0,
+        "near": 0.10000000149011612,
+        "far": 1000.0,
+        "orthographic": 0.0,
+        "picture": "",
+        "automatic": true,
+        "startTime": 0.0,
+        "duration": 0.0,
+        "blend": 0.0
+      }
+    },
+    {
+      "id": 8014,
+      "name": "Sun",
+      "position": [
+        0.0,
+        10.0,
+        0.0
+      ],
+      "rotation": [
+        -45.0,
+        40.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "light": {
+        "type": "directional",
+        "color": [
+          1.0,
+          0.8600000143051147,
+          0.6800000071525574
+        ],
+        "intensity": 1.0,
+        "shadows": true,
+        "size": 0.0
+      }
+    },
+    {
+      "id": 8015,
+      "name": "Ground",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "rigidBody": {
+        "type": "static",
+        "mass": 1.0,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "terrain": {
+        "tiles": 8,
+        "spacing": 1.0,
+        "layers": [
+          {
+            "name": "Grass",
+            "color": [
+              0.33000001311302185,
+              0.44999998807907104,
+              0.1899999976158142
+            ],
+            "size": 4.0,
+            "roughness": 0.949999988079071,
+            "metallic": 0.0,
+            "variation": 0.3499999940395355
+          },
+          {
+            "name": "Rock",
+            "color": [
+              0.4699999988079071,
+              0.44999998807907104,
+              0.41999998688697815
+            ],
+            "size": 4.0,
+            "roughness": 0.8500000238418579,
+            "metallic": 0.0,
+            "variation": 0.6000000238418579
+          }
+        ],
+        "plants": [
+          {
+            "name": "Meadow",
+            "kind": "grass",
+            "layer": "Grass",
+            "amount": 1600.0,
+            "height": 0.3499999940395355,
+            "variation": 0.3499999940395355,
+            "color": [
+              0.33000001311302185,
+              0.46000000834465027,
+              0.18000000715255737
+            ],
+            "tipColor": [
+              0.5199999809265137,
+              0.6299999952316284,
+              0.2800000011920929
+            ],
+            "maxSlope": 35.0,
+            "patches": 1.0,
+            "wind": 1.0,
+            "distance": 70.0,
+            "trunk": 0.0,
+            "seed": 1
+          },
+          {
+            "name": "Firs",
+            "kind": "conifer",
+            "layer": "Grass",
+            "amount": 0.6000000238418579,
+            "height": 12.0,
+            "variation": 0.3499999940395355,
+            "color": [
+              0.2199999988079071,
+              0.3799999952316284,
+              0.2199999988079071
+            ],
+            "tipColor": [
+              0.5199999809265137,
+              0.6299999952316284,
+              0.2800000011920929
+            ],
+            "maxSlope": 38.0,
+            "patches": 0.6000000238418579,
+            "wind": 1.0,
+            "distance": 700.0,
+            "trunk": 0.25,
+            "seed": 1
+          }
+        ],
+        "data": "Landscape.terrain",
+        "part": 0
+      }
+    }
+  ]
+}

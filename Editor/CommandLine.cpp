@@ -4,6 +4,7 @@
 #include "build/GameBuilder.h"
 #include "check/GameTest.h"
 #include "editor/ScriptTrust.h"
+#include "measure/Measure.h"
 #include "project/Project.h"
 #include "script/Scripting.h"
 
@@ -23,7 +24,8 @@ namespace {
 constexpr const char* kUsage = "Usage:\n"
                                "  VulkanEngine [\"My Game.oryn\" or \"My.scene\"] [--mcp [port]] [--hidden]\n"
                                "  VulkanEngine --build \"My Game.oryn\" [--server] [--output folder]\n"
-                               "  VulkanEngine --test \"My Game.oryn\" [tests/One.test ...] [--only-trusted]\n";
+                               "  VulkanEngine --test \"My Game.oryn\" [tests/One.test ...] [--only-trusted]\n"
+                               "  VulkanEngine --measure \"My Game.oryn\" [scenes/One.scene ...] [--output now.json] [--compare before.json] [--quality High] [--only-trusted]\n";
 
 Project open(const std::string& path) {
     std::error_code   ec;
@@ -68,18 +70,27 @@ int build(const std::string& path, const std::string& output, bool server) {
     return 0;
 }
 
-int test(const std::string& path, const std::vector<std::string>& wanted, const std::string& reportFile, bool onlyTrusted) {
-    const Project project = open(path);
+void allowScripts(bool onlyTrusted) {
     if (onlyTrusted) scripting::setTrust([folders = scriptTrust::read()](const std::string& p) { return scriptTrust::allows(folders, p); });
     scripting::install();
-    project.use();
+}
+
+// Relative to the project; from a terminal, one may also have the whole path.
+std::vector<std::string> within(const Project& project, const std::vector<std::string>& wanted) {
     std::vector<std::string> list;
     for (const std::string& w : wanted) {
-        // Relative to the project; from a terminal, one may also have the whole path.
         const std::string own = project.relative(files::toPath(w).is_absolute() ? files::normalized(w) : project.path(w));
         if (own.empty()) throw std::runtime_error(w + " is not in the folder of the project");
         list.push_back(own);
     }
+    return list;
+}
+
+int test(const std::string& path, const std::vector<std::string>& wanted, const std::string& reportFile, bool onlyTrusted) {
+    const Project project = open(path);
+    allowScripts(onlyTrusted);
+    project.use();
+    std::vector<std::string> list = within(project, wanted);
     if (list.empty()) list = gametest::find(project);
     if (list.empty()) throw std::runtime_error("The project has no tests; they are .test files in the folder tests/");
 
@@ -116,19 +127,20 @@ std::string playerFolder() {
 }
 
 std::optional<int> run(const std::vector<std::string>& arguments) {
-    std::string              path, output, report;
+    std::string              path, output, report, compare, quality;
     std::vector<std::string> rest;
-    bool                     builds = false, tests = false, server = false, trusted = false, help = false;
+    bool                     builds = false, tests = false, measures = false, server = false, trusted = false, help = false;
     for (const std::string& a : arguments) {
         builds |= a == "--build";
         tests |= a == "--test";
+        measures |= a == "--measure";
         help |= a == "--help";
     }
     if (help) {
         std::cout << kUsage;
         return 0;
     }
-    if (!builds && !tests) {  // the editor, which reads the rest itself
+    if (!builds && !tests && !measures) {  // the editor, which reads the rest itself
         for (const std::string& a : arguments) {
             if (!a.starts_with("--") || a == "--mcp" || a == "--hidden" || a == "--recover") continue;
             std::cerr << "There is no " << a << "\n" << kUsage;
@@ -137,21 +149,28 @@ std::optional<int> run(const std::vector<std::string>& arguments) {
         return std::nullopt;
     }
     try {
-        if (builds && tests) throw std::invalid_argument("--build and --test are separate");
+        if (builds + tests + measures > 1) throw std::invalid_argument("--build, --test and --measure are separate");
         for (size_t i = 0; i < arguments.size(); ++i) {
             const std::string& a    = arguments[i];
             const auto         next = [&] { return i + 1 < arguments.size() ? arguments[++i] : throw std::invalid_argument(a + " needs something behind it"); };
-            if (a == "--build" || a == "--test") continue;
+            if (a == "--build" || a == "--test" || a == "--measure") continue;
             if (builds && a == "--server") server = true;
-            else if (builds && a == "--output") output = next();
+            else if ((builds || measures) && a == "--output") output = next();
             else if (tests && a == kReport) report = next();
-            else if (tests && a == kTrusted) trusted = true;
+            else if (measures && a == "--compare") compare = next();
+            else if (measures && a == "--quality") quality = next();
+            else if (!builds && a == kTrusted) trusted = true;
             else if (a.starts_with("--")) throw std::invalid_argument("There is no " + a);
             else if (path.empty()) path = a;
-            else if (tests) rest.push_back(a);
+            else if (!builds) rest.push_back(a);
             else throw std::invalid_argument("What is " + a + "?");
         }
         if (path.empty()) throw std::invalid_argument("Which project?");
+        if (measures) {
+            const Project project = open(path);
+            allowScripts(trusted);
+            return measure::run({project, within(project, rest), quality, output, compare}) ? 0 : 1;
+        }
         return builds ? build(path, output, server) : test(path, rest, report, trusted);
     } catch (const std::invalid_argument& e) {
         std::cerr << e.what() << "\n" << kUsage;

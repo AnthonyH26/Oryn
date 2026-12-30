@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "name": "Speed",
+  "startScene": "scenes/Objects.scene",
+  "assets": "assets"
+}

@@ -51,6 +51,7 @@ void testAssets();
 void testCompression();
 void testProject();
 void benchLoading();
+void testMeasuring();  // measure_tests.cpp
 
 std::filesystem::path tempDir(const char* name) {
     const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / name;
@@ -1115,6 +1116,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "scripts") testScripts();
         if (only == "benchScripts") benchScripts();
         if (only.empty() || only == "graphs") testGraphs();
+        if (only.empty() || only == "measuring") testMeasuring();
         if (only.empty() || only == "tools") testTools();
     if (only.empty() || only == "terrain") testTerrain();
     if (only.empty() || only == "areas") testAreas();

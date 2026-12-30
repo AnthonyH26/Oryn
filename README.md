@@ -407,10 +407,11 @@ They need no window, sound or graphics card, take exact steps of 1/60 s, and are
 ```powershell
 VulkanEngine.exe --test "My Game.oryn"               # all tests, or name some: tests/Door.test
 VulkanEngine.exe --build "My Game.oryn"              # also: --server, --output folder
+VulkanEngine.exe --measure "My Game.oryn" --output before.json   # how fast its scenes are; later: --compare before.json
 VulkanEngine.exe "My Game.oryn" --mcp 8766 --hidden  # for agents alone, without a window; needs a graphics card
 ```
 
-The exit code is 0 if everything went well, 1 if a test or the build failed, and 2 if something is wrong with the call. `--test` runs the scripts of the project without asking, unless `--only-trusted` is there.
+The exit code is 0 if everything went well, 1 if a test or the build failed or something is slower than before, and 2 if something is wrong with the call. `--test` runs the scripts of the project without asking, unless `--only-trusted` is there.
 
 ## Scripts
 
@@ -592,6 +593,17 @@ cmake --build build --config Debug --target engine_tests
 ctest --test-dir build -C Debug -j4
 ```
 
+**Speed**: five fixed scenes in `tests/speed` show whether a change has made something slower: many objects, falling bodies, lights with mirror, glass and fog, a crowd with fires, and a landscape. Measure before and
+after, in a Release build and with nothing else running; it takes about a minute:
+
+```powershell
+build\Release\VulkanEngine.exe --measure tests/speed/Speed.oryn --output before.json
+build\Release\VulkanEngine.exe --measure tests/speed/Speed.oryn --compare before.json
+```
+
+Each scene is played several times in exact steps at 1920 x 1080 without being seen, and the best run counts, as other programs only ever make it slower. What is more than 15 to 20 % slower is measured again before it
+is reported. Results are only compared with those of the same computer, driver and quality. `tools/make_speed_scenes.mjs` makes the scenes.
+
 ## Layout
 
 `Runtime/` is what a finished game consists of, `Editor/` what is needed to make one, and `Plugins/` the optional parts of the editor.
@@ -603,7 +615,7 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/render/Blocks.*`, `Runtime/scene/Prefabs.*`, `Runtime/scene/Materials.*` | Stairs, walls and other building blocks; prefabs; materials as files |
 | `Runtime/scene/Decals.*` | Where decals are put and what they cover. They are drawn by `cover()` in `shaders/mesh.frag`, with the lists that `lights.comp` makes for each part of the view |
 | `Runtime/physics/Placement.*` | Where things are in the world, and putting them on or beside each other |
-| `Editor/CommandLine.*` | Building and testing from a terminal |
+| `Editor/CommandLine.*`, `Editor/measure/` | Building, testing and measuring the speed from a terminal |
 | `Editor/editor/Explain.*`, `EditorTests.cpp` | What is drawn into pictures to explain them; the window for tests |
 | `Runtime/project/Moves.*` | Moving files with everything that refers to them |
 | `Runtime/project/Project.*` | Project folders and their settings |

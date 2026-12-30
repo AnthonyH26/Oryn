@@ -18,7 +18,6 @@ Soon:
 - [ ] **Licence**: without one, others may not use the code. Finished games include those of the libraries.
 
 Later:
-- [ ] **Performance tests** with fixed scenes, so that a change that makes the engine slower is noticed.
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
 
