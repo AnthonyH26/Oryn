@@ -413,6 +413,40 @@ void testPlants() {
     std::cout << "a cell of 4096 tufts takes " << took([&] { for (int i = 0; i < 20; ++i) count(grass, {0, 0}, {21, 21}); }) / 20.0f << " ms\n";
 }
 
+// While playing, only the changed part of the collision shape is made again. It has to stay the ground that is seen.
+void testDigging() {
+    Scene              scene;
+    const entt::entity land = scene.addTerrain({});
+    scene.transform(land).scale    = {1.5f, 2.0f, 1.0f};
+    scene.transform(land).position = {3.0f, 1.0f, -2.0f};
+    Terrain& t = *scene.registry().try_get<Terrain>(land);
+    PhysicsWorld physics(scene);
+    uint32_t     random = 11;
+    const auto   any    = [&](float low, float high) { return low + (high - low) * static_cast<float>((random = random * 1664525u + 1013904223u) >> 8) / 16777216.0f; };
+    const float  half   = t.ground->size() * 0.5f;
+    float        worst  = 0.0f, anew = 0.0f;  // the largest difference; and with a shape that is made anew. In steep places, Jolt is less exact
+    for (int i = 0; i < 300; ++i) {
+        // Also at the edges, and in the end deeper than there was room for.
+        const glm::vec3 at(any(-half, half), 0.0f, any(-half, half));
+        t.ground = terrain::apply(t.ground, {.op = i % 5 == 4 ? terrain::Op::Smooth : terrain::Op::Raise, .radius = any(1.0f, 12.0f), .strength = i % 5 == 4 ? 0.5f : any(-0.8f, 0.7f) * (i > 200 ? 12.0f : 1.0f), .line = {at}});
+        physics.refresh(scene, land);
+        const WorldTransform where = scene.world(land);
+        const PhysicsWorld   fresh(scene);
+        for (int k = 0; k < 40; ++k) {
+            const glm::vec3 local = k < 30 ? at + glm::vec3(any(-14.0f, 14.0f), 0.0f, any(-14.0f, 14.0f)) : glm::vec3(any(-half, half), 0.0f, any(-half, half));
+            if (std::max(std::abs(local.x), std::abs(local.z)) > half - 0.01f) continue;
+            const glm::vec3 from = where.position + where.scale * (local + glm::vec3(0.0f, 200.0f, 0.0f));
+            const auto      hit  = physics.raycast(scene, from, {0, -1, 0}, 1000.0f, entt::null);
+            const auto      seen = t.heightAt(where, from);
+            CHECK(hit && seen);
+            if (hit && seen) worst = std::max(worst, std::abs(hit->point.y - *seen));
+            if (const auto other = fresh.raycast(scene, from, {0, -1, 0}, 1000.0f, entt::null); other && seen) anew = std::max(anew, std::abs(other->point.y - *seen));
+        }
+    }
+    std::cout << "after digging, physics is up to " << worst * 1000.0f << " mm beside the ground that is seen; made anew, " << anew * 1000.0f << " mm\n";
+    CHECK(worst < 0.05f && worst < anew + 0.002f && t.ground->high() - t.ground->low() > 8.0f);
+}
+
 void testSpeed() {
     TerrainPtr g = terrain::flat(32, 1.0f);
     std::cout << "2048 x 2048: landscape " << took([&] { g = terrain::landscape(g, {.erosion = 0.3f}); });
@@ -442,6 +476,7 @@ void testTerrain() {
     testBodies();
     testSaves();
     testWalking();
+    testDigging();
     testPlants();
     testSpeed();
 }

@@ -1,5 +1,6 @@
 #include "navigation/Navigators.h"
 
+#include "core/Jobs.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
 
@@ -12,7 +13,8 @@
 namespace {
 
 constexpr float kRebuild  = 0.25f;  // seconds between two changes of the ground, at least
-constexpr float kFreshPath = 1.0f;  // seconds after which a path is looked for again
+constexpr float kFreshPath = 1.0f;  // seconds after which one looks whether the path is still right
+constexpr float kNoPath    = 1e6f;  // instead of its age: another one is needed
 constexpr float kSight    = 4.0f;   // metres in which others are avoided
 constexpr int   kOthers   = 8;
 
@@ -24,7 +26,7 @@ float flat(const glm::vec3& a, const glm::vec3& b) { return glm::distance(glm::v
 
 }  // namespace
 
-Navigators::Navigators() : avoidance_(dtAllocObstacleAvoidanceQuery(), dtFreeObstacleAvoidanceQuery) { avoidance_->init(kOthers, 0); }
+Navigators::Navigators()  = default;
 Navigators::~Navigators() = default;
 
 const NavMesh& Navigators::ground(const Scene& scene) {
@@ -96,7 +98,7 @@ std::vector<glm::vec3> Navigators::way(EntityId id) const {
     return {s.path.begin() + static_cast<std::ptrdiff_t>(std::min(s.next, s.path.size())), s.path.end()};
 }
 
-glm::vec3 Navigators::avoid(const Scene& scene, const std::vector<Walker>& walkers, const Cells& cells, const Walker& w, const glm::vec3& wished, entt::entity except) {
+glm::vec3 Navigators::avoid(const Scene& scene, const std::vector<Walker>& walkers, const Cells& cells, const Walker& w, const glm::vec3& wished, entt::entity except) const {
     const float                             radius = scene.environment.navigation.radius;
     const bool                              stands = wished == glm::vec3(0.0f);
     std::vector<std::pair<float, uint32_t>> others;
@@ -130,18 +132,23 @@ glm::vec3 Navigators::avoid(const Scene& scene, const std::vector<Walker>& walke
         for (const glm::vec3& way : {first, glm::normalize(first + ahead), -first, ahead}) if (mesh_.clear(w.feet, w.feet + way * (radius * 2.0f))) return way * std::min(w.navigator->speed, 2.5f);
         return ahead * std::min(w.navigator->speed, 2.5f);
     }
-    avoidance_->reset();
+    thread_local const auto query = [] {
+        std::unique_ptr<dtObstacleAvoidanceQuery, void (*)(dtObstacleAvoidanceQuery*)> q(dtAllocObstacleAvoidanceQuery(), dtFreeObstacleAvoidanceQuery);
+        q->init(kOthers, 0);
+        return q;
+    }();
+    query->reset();
     for (size_t i = 0; i < count; ++i) {
         const Walker&   o     = walkers[others[i].second];
         const auto      state = states_.find(scene.id(o.entity));
         const glm::vec3 v(o.velocity.x, 0.0f, o.velocity.z), wish = state != states_.end() ? state->second.wished : v;
-        avoidance_->addCircle(&o.feet.x, radius, &v.x, &wish.x);
+        query->addCircle(&o.feet.x, radius, &v.x, &wish.x);
     }
     // The values that Detour's own crowds use.
     const dtObstacleAvoidanceParams params{0.4f, 2.0f, 0.75f, 0.75f, 2.5f, 2.5f, 33, 7, 2, 3};
     const glm::vec3                 v(w.velocity.x, 0.0f, w.velocity.z);
     glm::vec3                       better(0.0f);
-    avoidance_->sampleVelocityAdaptive(&w.feet.x, radius, w.navigator->speed, &v.x, &wished.x, &better.x, &params);
+    query->sampleVelocityAdaptive(&w.feet.x, radius, w.navigator->speed, &v.x, &wished.x, &better.x, &params);
     if (glm::length(better) <= 0.05f) return glm::vec3(0.0f);
     return mesh_.clear(w.feet, w.feet + better * 0.3f) ? better : wished;  // not against a wall
 }
@@ -156,7 +163,7 @@ void Navigators::update(const Scene& scene, const PhysicsWorld& physics, float d
     if (changed_ && sinceUpdate_ >= kRebuild) {
         changed_     = false;
         sinceUpdate_ = 0.0f;
-        if (mesh_.update(scene)) for (auto& [id, s] : states_) s.age = kFreshPath;
+        if (mesh_.update(scene)) for (auto& [id, s] : states_) s.age = kNoPath;
     }
     std::erase_if(states_, [&](const auto& s) {
         const entt::entity e = scene.findById(s.first);
@@ -171,8 +178,17 @@ void Navigators::update(const Scene& scene, const PhysicsWorld& physics, float d
     Cells cells;
     for (uint32_t i = 0; i < walkers.size(); ++i) cells[cellOf(walkers[i].feet)].push_back(i);
 
-    const float radius = scene.environment.navigation.radius;
-    int         searches = 0;
+    // First where everybody wants to go. Then how they get past each other, on all cores: nobody sees what the others decide in this step.
+    struct Decision {
+        const Walker*  walker;
+        glm::vec3      wished;
+        entt::entity   except;
+        CharacterMove* move;
+        State*         state;  // null for those who stand
+    };
+    std::vector<Decision> decisions;
+    const float           radius   = scene.environment.navigation.radius;
+    int                   searches = 0;
     for (const Walker& w : walkers) {
         if (!w.navigator || scene.has<RemoteEntity>(w.entity)) continue;
         const Navigator& n  = *w.navigator;
@@ -197,17 +213,22 @@ void Navigators::update(const Scene& scene, const PhysicsWorld& physics, float d
             const bool begin = s.waits ? s.reached && distance > n.stopDistance * 1.3f + 0.2f : !s.moving;
             if (begin) s.moving = true, s.waits = false, s.path.clear(), s.age = 1e9f, s.tries = 0;
             if (s.waits && !s.reached) continue;
-            if (s.moving && flat(s.goal, at) > std::clamp(distance * 0.1f, 0.2f, 2.0f) && s.age > 0.15f) s.age = kFreshPath;
+            if (s.moving && flat(s.goal, at) > std::clamp(distance * 0.1f, 0.2f, 2.0f) && s.age > 0.15f) s.age = kNoPath;
             s.goal = at;
         }
         const auto it = states_.find(id);
         if (it == states_.end() || !it->second.moving) {
             // Those who stand make way.
-            if (n.avoid) move.move = n.speed > 1e-3f ? avoid(scene, walkers, cells, w, glm::vec3(0.0f), target) / n.speed : glm::vec3(0.0f);
+            if (n.avoid && n.speed > 1e-3f) decisions.push_back({&w, glm::vec3(0.0f), target, &move, nullptr});
             continue;
         }
         State& s = it->second;
         s.age += dt;
+        // Nothing has changed, and it was not pushed to where the next corner is out of sight. Ways that lead only near the goal may go on at their end.
+        if (s.age >= kFreshPath && s.age < kNoPath && s.next + (s.complete ? 0 : 1) < s.path.size() && mesh_.clear(w.feet, s.path[s.next])) {
+            s.age = 0.0f;
+            while (s.next + 1 < s.path.size() && mesh_.clear(w.feet, s.path[s.next + 1])) ++s.next;  // somebody may stand at a corner that is not needed any more
+        }
         // Not all at once.
         if (s.age >= kFreshPath && searches < 32) {
             ++searches;
@@ -252,19 +273,22 @@ void Navigators::update(const Scene& scene, const PhysicsWorld& physics, float d
             const glm::vec3 v = physics.velocity(scene, target);
             speed             = std::min(n.speed, speed + glm::length(glm::vec2(v.x, v.z)));
         }
-        glm::vec3 wished = direction * speed;
-
-        s.intent = wished;
-        if (n.avoid) wished = avoid(scene, walkers, cells, w, wished, target);
-        s.wished  = wished;
-        move.move = n.speed > 1e-3f ? wished / n.speed : glm::vec3(0.0f);
+        s.intent = direction * speed;
+        decisions.push_back({&w, s.intent, target, &move, &s});
 
         // Held up by something that is not on the map.
         s.stuck = glm::length(glm::vec2(w.velocity.x, w.velocity.z)) < 0.15f * n.speed ? s.stuck + dt : 0.0f;
         if (s.stuck > 1.0f) {
             s.stuck = 0.0f;
-            s.age   = kFreshPath;
+            s.age   = kNoPath;
             if (++s.tries >= 4 && target == entt::null) finish(false);
         }
+    }
+    jobs::parallelFor(decisions.size(), 8, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) if (Decision& d = decisions[i]; d.walker->navigator->avoid) d.wished = avoid(scene, walkers, cells, *d.walker, d.wished, d.except);
+    });
+    for (const Decision& d : decisions) {
+        if (d.state) d.state->wished = d.wished;
+        d.move->move = d.walker->navigator->speed > 1e-3f ? d.wished / d.walker->navigator->speed : glm::vec3(0.0f);
     }
 }

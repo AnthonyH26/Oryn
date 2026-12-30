@@ -483,6 +483,76 @@ void testAreasTogether() {
 
 void testMultiplayerTools(const std::string& scene);  // agent_tests.cpp
 
+// How long a server takes for many shared things, and what shaping the ground costs while playing.
+void benchPlayers() {
+    scripting::install();
+    writeGame("bench");
+    std::ofstream(folder / "thing.py", std::ios::binary) << "from oryn import Script\nclass Thing(Script):\n    shared = ('health', 'name')\n    health = 100\n    name = 'x'\n";
+    const auto spent = [](const Game& g, int frames, const std::function<void(int)>& before) {
+        double sum = 0.0, worst = 0.0;
+        for (int i = 0; i < frames; ++i) {
+            before(i);
+            const auto start = std::chrono::steady_clock::now();
+            g.runtime->update(kFrame, g.keys);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            sum += ms, worst = std::max(worst, ms);
+        }
+        std::cout << sum / frames << " ms per frame, at worst " << worst << " ms";
+    };
+    Camera      camera;
+    std::string message;
+    for (const bool scripts : {false, true}) {
+        Scene scene;
+        for (int i = 0; i < 1000; ++i) {
+            const entt::entity e = scene.add(PrimitiveType::Cube, {static_cast<float>(i % 40) * 3.0f, 0.5f, static_cast<float>(i / 40) * 3.0f});
+            scene.name(e) = "Thing " + std::to_string(i);
+            scene.registry().emplace<NetworkObject>(e);
+            if (scripts) scene.registry().emplace<Scripts>(e).files = {{path("thing.py"), {}}};
+        }
+        CHECK(saveScene(path("many.scene"), scene.state(), camera, message));
+        const Party p(path("many.scene"), 2);
+        p.run(1.0f);
+        std::vector<oryn::Entity> things;
+        for (int i = 0; i < 1000; ++i) things.push_back(p.a().find("Thing " + std::to_string(i)));
+        const auto measure = [&](const char* what, const std::function<void(int)>& before) {
+            std::cout << "1000 shared things" << (scripts ? " with scripts, " : ", ") << what << ": the server takes ";
+            spent(p.a(), 120, [&](int i) { p.b().runtime->update(kFrame, p.b().keys); before(i); });
+            std::cout << "\n";
+        };
+        measure("nothing happens", [](int) {});
+        measure("all move", [&](int i) { for (size_t k = 0; k < things.size(); ++k) things[k].setPosition({static_cast<float>(k % 40) * 3.0f, 0.5f + 0.01f * static_cast<float>(i), static_cast<float>(k / 40) * 3.0f}); });
+        measure("a tenth change colour", [&](int i) { for (size_t k = static_cast<size_t>(i % 10); k < things.size(); k += 10) things[k].set(Surface{.roughness = 0.001f * static_cast<float>(i)}); });
+    }
+    for (const bool walks : {false, true}) {
+        Scene              scene;
+        const entt::entity land = scene.addTerrain({});
+        scene.name(land)        = "Land";
+        Terrain& t              = *scene.registry().try_get<Terrain>(land);
+        t.ground                = terrain::flat(12, 1.0f);
+        TerrainPlant tree;
+        tree.setKind(TerrainPlant::Kind::Conifer);
+        t.plants = {tree};
+        if (walks) {
+            const entt::entity e = scene.addPlayer({0, 1, 0});
+            scene.registry().emplace<Navigator>(e);
+        }
+        CHECK(saveScene(path("land.scene"), scene.state(), camera, message));
+        const Game g(path("land.scene"));
+        for (int i = 0; i < 30; ++i) g.runtime->update(kFrame, g.keys);
+        double shaping = 0.0;
+        std::cout << "768 m of ground with trees" << (walks ? " and somebody who finds the way" : "") << ", shaped in every tenth frame: ";
+        spent(g, 100, [&](int i) {
+            if (i % 10) return;
+            const auto start = std::chrono::steady_clock::now();
+            g.find("Land").shapeGround(R"({"op": "raise", "at": [10, 10], "radius": 4, "strength": 0.2})", "", false);
+            shaping = std::max(shaping, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        });
+        std::cout << "; the change itself at worst " << shaping << " ms\n";
+    }
+    Runtime::keepSaves("", "");
+    Runtime::keepMultiplayer({}, "");
+}
+
 void testPlayers(const char* suite) {
     scripting::install();
     writeGame(suite);

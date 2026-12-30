@@ -6,6 +6,7 @@
 #include "terrain/Plants.h"
 
 #include <Jolt/Core/Factory.h>
+#include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
@@ -77,15 +78,53 @@ JPH::Ref<JPH::Shape> triangleMesh(const std::vector<uint32_t>& indices, At&& pos
 }
 
 // The same triangles that are drawn: Jolt splits each square from (0, 0) to (1, 1), too.
-JPH::Ref<JPH::Shape> heightField(const TerrainData& ground, const glm::vec3& scale) {
+constexpr int kBlock = 4;  // samples along the side of the smallest squares that Jolt keeps
+
+// The shape from before with other heights where they have changed, or nothing if it has to be made anew.
+JPH::Ref<JPH::Shape> changedField(const TerrainData& ground, const glm::vec3& s, const shapes::Ground& before) {
+    constexpr int kTile = TerrainData::kTile;
+    if (!before.field || before.tiles.size() != ground.heights.size() || before.spacing != ground.spacing || before.scale != s) return nullptr;
+    const auto& old = static_cast<const JPH::HeightFieldShape&>(*before.field);
+    glm::ivec2  from(ground.side()), to(0);
+    for (size_t i = 0; i < ground.heights.size(); ++i) {
+        const TerrainData::Heights &a = *before.tiles[i], &b = *ground.heights[i];
+        if (&a == &b) continue;
+        const glm::ivec2 first(static_cast<int>(i) % ground.tiles * kTile, static_cast<int>(i) / ground.tiles * kTile);
+        for (int k = 0; k < kTile * kTile; ++k) {
+            const float h = b.at[static_cast<size_t>(k)];
+            if (a.at[static_cast<size_t>(k)] == h) continue;
+            if (h * s.y <= old.GetMinHeightValue() || h * s.y >= old.GetMaxHeightValue()) return nullptr;
+            const glm::ivec2 at = first + glm::ivec2(k % kTile, k / kTile);
+            from = glm::min(from, at), to = glm::max(to, at + 1);
+        }
+    }
+    if (from.x >= to.x) return before.field;
+    // Jolt rounds the squares next to these again. With one more around them, those have not changed, and stay the same however often this happens.
+    from = glm::max(from / kBlock * kBlock - kBlock, glm::ivec2(0));
+    to   = glm::min((to + kBlock - 1) / kBlock * kBlock + kBlock, glm::ivec2(ground.side()));
+    const glm::ivec2 size = to - from;
+    if (size.x * size.y > ground.side() * ground.side() / 4) return nullptr;
+    std::vector<float> heights(static_cast<size_t>(size.x) * static_cast<size_t>(size.y));
+    for (int z = 0; z < size.y; ++z) for (int x = 0; x < size.x; ++x) heights[static_cast<size_t>(z * size.x + x)] = ground.height(from.x + x, from.y + z) * s.y;
+    const JPH::Ref<JPH::HeightFieldShape> field = old.Clone();  // others may still look at the one before
+    JPH::TempAllocatorMalloc              memory;
+    field->SetHeights(static_cast<JPH::uint>(from.x), static_cast<JPH::uint>(from.y), static_cast<JPH::uint>(size.x), static_cast<JPH::uint>(size.y), heights.data(), size.x, memory);
+    return field.GetPtr();
+}
+
+JPH::Ref<JPH::Shape> heightField(const TerrainData& ground, const glm::vec3& scale, shapes::Ground* before) {
     const glm::vec3 s    = glm::max(scale, glm::vec3(0.01f));
     const auto      side = static_cast<uint32_t>(ground.side());
+    if (before) if (auto field = changedField(ground, s, *before)) {
+        before->tiles = ground.heights;
+        return before->field = field;
+    }
     JPH::HeightFieldShapeSettings settings;
     settings.mSampleCount = side;
     settings.mScale       = JPH::Vec3(ground.spacing * s.x, s.y, ground.spacing * s.z);
     const float half      = static_cast<float>(side - 1) * 0.5f * ground.spacing;
     settings.mOffset      = JPH::Vec3(-half * s.x, 0.0f, -half * s.z);
-    settings.mBlockSize   = 4;
+    settings.mBlockSize   = kBlock;
     settings.mHeightSamples.resize(size_t(side) * side);
     jobs::parallelFor(side, 64, [&](size_t begin, size_t end) {
         constexpr size_t kTile = TerrainData::kTile;
@@ -93,9 +132,16 @@ JPH::Ref<JPH::Shape> heightField(const TerrainData& ground, const glm::vec3& sca
             std::copy_n(&ground.heights[z / kTile * static_cast<size_t>(ground.tiles) + t]->at[z % kTile * kTile], kTile, &settings.mHeightSamples[z * side + t * kTile]);
         }
     });
-    settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.005f);
+    if (before) {  // what comes later has to fit, too
+        constexpr float kRoom    = 8.0f;  // metres
+        settings.mMinHeightValue = ground.low() - kRoom / s.y;
+        settings.mMaxHeightValue = ground.high() + kRoom / s.y;
+        settings.mBitsPerSample  = 8;
+    } else settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.005f);
     auto result = settings.Create();
-    return result.IsValid() ? result.Get() : nullptr;
+    if (!result.IsValid()) return nullptr;
+    if (before) *before = {ground.heights, ground.spacing, s, result.Get()};
+    return result.Get();
 }
 
 // `half`: of the mesh, with the scale.
@@ -346,9 +392,9 @@ shapes::Key shapes::keyOf(const MeshRenderer* mesh, const RigidBody* body, const
     return {model, primitive, Use::Solid, scale.x, scale.y, scale.z, static_cast<int>(body->shape), body->shapeAxis, size.x, size.y, size.z, at.x, at.y, at.z, 0};
 }
 
-JPH::Ref<JPH::Shape> shapes::make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land) {
+JPH::Ref<JPH::Shape> shapes::make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land, Ground* before) {
     if (body && body->shape != RigidBody::Shape::Mesh) return chosenShape(mesh, *body, scale);
-    if (land && use == Use::Surface) if (auto shape = heightField(*land->ground, scale)) {
+    if (land && use == Use::Surface) if (auto shape = heightField(*land->ground, scale, before)) {
         const std::vector<plants::Trunk> trunks = plants::trunks(*land);
         if (trunks.empty()) return shape;
         // They belong to the ground, so that tens of thousands need no bodies of their own.

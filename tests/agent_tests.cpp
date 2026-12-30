@@ -1035,7 +1035,7 @@ void testBlockTools() {
     r = call("step_simulation", {{"seconds", 0.1}});
     r = call("change_game", {{"change", {{{"entity", "Guard"}, {"goTo", {0, 0, 3}}}}}});
     CHECK(r.is_object() && !r.contains("unreachable"));
-    r = call("step_simulation", {{"seconds", 5}});
+    r = call("step_simulation", {{"seconds", 10}});  // they meet at the corner of the wall, and the dog may have to turn back
     bool arrived = false;
     for (const json& e : r["events"]["list"]) arrived |= e["type"] == "arrive" && e["entity"]["name"] == "Guard";
     CHECK(arrived && r["players"].size() == 2);

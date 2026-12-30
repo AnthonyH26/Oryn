@@ -634,6 +634,24 @@ void benchNavigation() {
     Walk w;
     uint32_t seed = 7;
     const auto random = [&](float a, float b) { seed = seed * 1664525u + 1013904223u; return a + (b - a) * float(seed >> 8) / 16777216.0f; };
+    // How well they get past each other at the end of a wall: one who goes to the other side, and one who comes from there, to the first one or elsewhere.
+    for (const bool follows : {false, true}) {
+        float sum = 0.0f, worst = 0.0f;
+        for (int i = 0; i < 200; ++i) {
+            Walk m;
+            m.box({0, 1, 0}, {10, 2, 0.5f}, RigidBody::Type::Static);
+            const entt::entity a = m.walker({random(-1, 1), 0, random(-4, -2)}), b = m.walker({random(1, 4), 0, random(3, 7)});
+            const EntityId     ia = m.scene.id(a), ib = m.scene.id(b);
+            if (follows) m.scene.find<Navigator>(b)->target = ia;
+            Runtime r(m.scene, m.camera);
+            r.game().entity(ia).goTo({random(-1, 1), 0, random(2, 4)});
+            if (!follows) r.game().entity(ib).goTo({random(-1, 1), 0, random(-4, -2)});
+            float time = 0.0f;
+            while (time < 30.0f && (r.game().entity(ia).navigating() || (!follows && r.game().entity(ib).navigating()))) r.step(0.1f), time += 0.1f;
+            sum += time, worst = std::max(worst, time);
+        }
+        std::cout << "two who meet at a corner" << (follows ? ", one follows the other: " : ": ") << sum / 200.0f << " s until they are there, at worst " << worst << " s\n";
+    }
     for (int i = 0; i < 3000; ++i) w.box({random(-150, 150), 1, random(-150, 150)}, {random(0.5f, 6), 2, random(0.5f, 6)}, RigidBody::Type::Static);
     NavMesh    mesh;
     auto       start = Clock::now();

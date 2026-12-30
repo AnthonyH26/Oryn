@@ -270,6 +270,7 @@ struct PhysicsWorld::Impl {
     std::unordered_map<entt::entity, Entry> bodies;
     std::vector<entt::entity>               triggers;  // that are beneath a moving body
     std::map<shapes::Key, JPH::Ref<JPH::Shape>> made;
+    std::unordered_map<entt::entity, shapes::Ground> grounds;  // of terrains
     bool                                    gaps = false;  // in `moving`
     std::vector<size_t>                     carried;       // in `moving`, parents first
     bool                                    carriedChanged = true;
@@ -488,10 +489,12 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         glm::vec3             scale;
         shapes::Use           use;
         JPH::Ref<JPH::Shape>* out;
+        shapes::Ground*       ground;
     };
     // No longer used. Those of terrains are large, and there is a new one after each change.
     std::erase_if(made, [](const auto& s) { return std::get<uint64_t>(s.first) && s.second->GetRefCount() == 1; });
     if (made.size() > 8192) std::erase_if(made, [](const auto& s) { return s.second->GetRefCount() == 1; });  // no longer used
+    std::erase_if(grounds, [&](const auto& g) { return !scene.registry().valid(g.first) || !scene.has<Terrain>(g.first); });
     std::vector<Item>                                     items;
     std::unordered_map<entt::entity, std::vector<size_t>> parts;  // items that belong to the body of another entity
     std::vector<ShapeJob>                                 missing;
@@ -504,7 +507,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
         const WorldTransform world   = scene.world(e);
         const shapes::Use    use     = shapes::useOf(scene, e, world.scale);
         const auto [it, isNew]       = made.try_emplace(shapes::keyOf(mesh, body, world.scale, use, scene.find<Terrain>(e)));
-        if (isNew) missing.push_back({mesh, body, scene.find<Terrain>(e), world.scale, use, &it->second});
+        if (isNew) missing.push_back({mesh, body, scene.find<Terrain>(e), world.scale, use, &it->second, scene.has<Terrain>(e) ? &grounds[e] : nullptr});
         if (mover != entt::null && mover != e) parts[mover].push_back(items.size());
         items.push_back({e, mover, trigger, world, &it->second});
     }
@@ -512,7 +515,7 @@ void PhysicsWorld::Impl::build(const Scene& scene, std::span<const entt::entity>
     ::jobs::parallelFor(missing.size(), 1, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             const ShapeJob& job = missing[i];
-            *job.out            = shapes::make(job.mesh, job.body, job.scale, job.use, job.land);
+            *job.out            = shapes::make(job.mesh, job.body, job.scale, job.use, job.land, job.ground);
         }
     });
 

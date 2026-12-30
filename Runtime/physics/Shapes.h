@@ -8,6 +8,7 @@
 
 #include <Jolt/Physics/Collision/Shape/Shape.h>
 
+#include <memory>
 #include <tuple>
 #include <vector>
 
@@ -26,7 +27,15 @@ Use  useOf(const Scene& scene, entt::entity e, const glm::vec3& scale);
 // Two entities with the same key have the same shape.
 using Key = std::tuple<int, int, Use, float, float, float, int, int, float, float, float, float, float, float, uint64_t>;
 Key                  keyOf(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land = nullptr);
-JPH::Ref<JPH::Shape> make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land = nullptr);
+// The shape of a ground and what it was made of. When something is dug in a game, only that part of it is made again.
+struct Ground {
+    std::vector<std::shared_ptr<const TerrainData::Heights>> tiles;
+    float                                                    spacing = 0.0f;
+    glm::vec3                                                scale{0.0f};
+    JPH::Ref<JPH::Shape>                                     field;
+};
+// `before`: of the same entity, kept from one call to the next.
+JPH::Ref<JPH::Shape> make(const MeshRenderer* mesh, const RigidBody* body, const glm::vec3& scale, Use use, const Terrain* land = nullptr, Ground* before = nullptr);
 
 // What is needed of a model to make its shape on another thread, while models come and go on the main thread.
 struct Geometry {

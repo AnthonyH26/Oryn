@@ -177,6 +177,9 @@ used, but a build points them out, because they get lost when the folder is move
 - **Shadows** are softened with four lookups per pixel that give the same as nine would. Where the sun shines on simple things, the main pass takes half as long.
 - **Saved games**: 5,000 moving bodies are saved in about 55 ms and loaded in 165 ms (`engine_tests benchSaves`).
 - **Making things while playing** doesn't hold up the game: physics has room for 1,024 more bodies than the scene starts with. When that is used up, it makes room for twice as many, which takes a moment.
+- **Digging while playing**: only the changed part of the ground's collision shape is made again. On 768 x 768 m with trees that takes under 2 ms, instead of 20 (`engine_tests benchPlayers`, which also shows what 1,000 shared
+  things cost a server: 0.6 ms per frame if all of them move).
+- **Walkers** get past each other on all cores, and look for a way again only if something has changed: 300 of them take 1.8 ms per step with their physics (`engine_tests benchNavigation`).
 - **Big projects in the editor**: in a scene with 20,000 objects, finding out whether there is something new to undo takes 1 ms, and only happens while somebody works. Copying 10,000 objects takes 25 ms.
   Windows tells the editor when something in the assets folder changes, instead of the editor looking at all files again and again (`engine_tests benchEditing`).
 - **Dedicated servers** leave out menus, particles and what only a player would see, and keep an exact pace of 60 steps per second.

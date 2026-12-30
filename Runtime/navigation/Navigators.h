@@ -58,11 +58,11 @@ private:
     };
     using Cells = std::unordered_map<int64_t, std::vector<uint32_t>>;  // of walkers, to find those who are near
     bool      find(State& s, const glm::vec3& feet);
-    glm::vec3 avoid(const Scene& scene, const std::vector<Walker>& walkers, const Cells& cells, const Walker& w, const glm::vec3& wished, entt::entity except);
+    // Changes nothing, so that many can ask at once.
+    glm::vec3 avoid(const Scene& scene, const std::vector<Walker>& walkers, const Cells& cells, const Walker& w, const glm::vec3& wished, entt::entity except) const;
 
     NavMesh                                   mesh_;
     bool                                      changed_ = true;
     float                                     sinceUpdate_ = 1e9f;
     std::map<EntityId, State>                 states_;
-    std::unique_ptr<dtObstacleAvoidanceQuery, void (*)(dtObstacleAvoidanceQuery*)> avoidance_;
 };
