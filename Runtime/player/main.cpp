@@ -144,6 +144,7 @@ void serve(const std::string& path, int port, bool local, bool console, ErrorLog
     Runtime::startServer(port, local);
     Runtime runtime(scene, camera, nullptr, path);
     runtime.freeUnused = true;
+    runtime.showsDrawings = false;
     std::cout << "The server runs on port " << runtime.session().port() << (local ? ", for this computer only" : "") << ". Ctrl+C ends it." << std::endl;
     using Clock              = std::chrono::steady_clock;
     constexpr auto kStep     = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / 60.0));
@@ -230,6 +231,7 @@ int main(int argc, char** argv) {
         AudioOutput  output;
         Runtime      runtime(scene, camera, &output, path);
         Display      display(window, renderer, project.window.width, project.window.height);
+        runtime.showsDrawings      = false;
         runtime.freeUnused         = true;
         runtime.keepsNothing       = arguments.temporary;
         if (std::string problem; !arguments.join.empty() && !runtime.join(arguments.join, arguments.name, problem)) throw std::runtime_error(problem);
@@ -243,6 +245,7 @@ int main(int argc, char** argv) {
             display.apply(runtime.settings());
             if (window.isMinimized()) {
                 devices.captureMouse(false);
+                devices.vibrate(glm::vec2(0.0f));
                 runtime.audio().setRunning(false);
                 if (runtime.session().state() != network::Session::State::Off) {  // the others go on
                     const auto now = std::chrono::steady_clock::now();
@@ -274,6 +277,7 @@ int main(int argc, char** argv) {
             runtime.setScreen({size.width, size.height});
             runtime.type(window.takeTyped());
             runtime.update(dt, devices.read(), devices.mouseCaptured() ? std::nullopt : std::optional(devices.pointer()));
+            devices.vibrate(runtime.vibration());
             if (runtime.sceneChanges() != changes) last = std::chrono::steady_clock::now();  // loading is not a part of the game's time
 
             tell(runtime, told, log);

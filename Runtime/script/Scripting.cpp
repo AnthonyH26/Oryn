@@ -193,6 +193,13 @@ GraphSource ofGraph(const std::string& path) {
     return source;
 }
 
+bool Property::fits(const ScriptValue& v) const {
+    if (v.index() != value.index()) return false;
+    if (const auto* text = std::get_if<std::string>(&v); text && !options.empty()) return std::find(options.begin(), options.end(), *text) != options.end();
+    const auto* list = std::get_if<ScriptList>(&v);
+    return !list || std::all_of(list->items.begin(), list->items.end(), [&](const ScriptItem& i) { return i.index() == item.index(); });
+}
+
 void forget(const std::string& path) { infos().erase(files::normalized(path)); }
 
 const ScriptInfo& describe(const std::string& requested) {
@@ -230,11 +237,22 @@ const ScriptInfo& describe(const std::string& requested) {
             const json&       v    = p.at("value");
             out.hint               = p.at("hint");
             out.integer            = kind == "int";
-            if (kind == "bool") out.value = v.get<bool>();
-            else if (kind == "int" || kind == "float") out.value = v.get<double>();
-            else if (kind == "text") out.value = v.get<std::string>();
-            else if (kind == "vector") out.value = glm::vec3(v[0], v[1], v[2]);
-            else out.value = EntityRef{};
+            const auto        read = [](const std::string& of, const json& x) -> ScriptItem {
+                if (of == "bool") return x.is_null() ? false : x.get<bool>();
+                if (of == "int" || of == "float") return x.is_null() ? 0.0 : x.get<double>();
+                if (of == "text") return x.is_null() ? std::string() : x.get<std::string>();
+                if (of == "vector") return x.is_null() ? glm::vec3(0.0f) : glm::vec3(x[0], x[1], x[2]);
+                return EntityRef{};
+            };
+            if (kind == "list") {
+                const std::string of = p.at("item");
+                ScriptList        list;
+                for (const json& x : v) list.items.push_back(read(of, x));
+                out.item    = read(of, nullptr);
+                out.integer = of == "int";
+                out.value   = std::move(list);
+            } else out.value = toValue(read(kind, v));
+            if (const auto options = p.find("options"); options != p.end()) out.options = options->get<std::vector<std::string>>();
             info.properties.push_back(std::move(out));
         }
     } catch (nb::python_error& e) {

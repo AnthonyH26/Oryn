@@ -62,6 +62,21 @@ void reach(std::vector<DebugLine>& lines, const Scene& scene, entt::entity e, co
 
 }  // namespace
 
+void texts(std::vector<UiQuad>& quads, const oryn::Drawings& drawings, const glm::mat4& toClip, const glm::vec2& from, const glm::vec2& size, float high) {
+    if (drawings.texts.empty()) return;
+    for (const oryn::Drawings::Text& t : drawings.texts) {
+        const glm::vec4 c = toClip * glm::vec4(t.at, 1.0f);
+        if (c.w <= 0.05f || std::abs(c.x) > c.w * 1.2f || std::abs(c.y) > c.w * 1.2f) continue;
+        std::vector<UiQuad> none;
+        const float         wide = GameUi::write(none, t.text, {}, high, glm::vec4(0.0f));
+        const glm::vec2     at   = glm::round(from + glm::vec2((c.x / c.w * 0.5f + 0.5f) * size.x - wide * 0.5f, (0.5f - c.y / c.w * 0.5f) * size.y - high * 0.6f));
+        const glm::vec4     color(glm::vec3(t.color & 255u, t.color >> 8 & 255u, t.color >> 16 & 255u) / 255.0f, 1.0f);
+        quads.push_back({glm::vec4(at.x - high * 0.3f, at.y - high * 0.1f, wide + high * 0.6f, high * 1.4f), {0, 0, 1, 1}, glm::vec4(0.04f, 0.05f, 0.07f, 0.6f), {high * 0.25f, UiQuad::Box, 0.0f, 0.0f}});
+        GameUi::write(quads, t.text, at, high, color);
+    }
+    GameUi::finish(quads);
+}
+
 void draw(Renderer& renderer, const Scene& scene, Runtime* game, Particles& particles, NavMesh& ground, const PictureRequest& picture, const Camera& usual, CaptureCallback done) {
     const VkExtent2D   window = renderer.windowExtent();
     const glm::vec2    size(std::max(window.width, 1u), std::max(window.height, 1u));
@@ -122,6 +137,12 @@ void draw(Renderer& renderer, const Scene& scene, Runtime* game, Particles& part
         game->setScreen(size);
         quads = game->layoutUi().draw(scene, {0.0f, 0.0f});
     }
+    if (game && !game->drawings().lines.empty()) {
+        const size_t first = lines.size();
+        lines.insert(lines.end(), game->drawings().lines.begin(), game->drawings().lines.end());
+        for (size_t i = first; i < lines.size(); ++i) lines[i].width = kWidth;
+    }
+    if (game) texts(quads, game->drawings(), toClip, {0.0f, 0.0f}, size, std::clamp(size.y * 0.017f, 14.0f, 40.0f));
     if (picture.names) {
         // The nearest first; others go a little higher where there is no room, or are left out.
         std::ranges::sort(names, {}, &Name::distance);

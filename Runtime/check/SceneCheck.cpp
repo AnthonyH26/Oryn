@@ -151,6 +151,7 @@ public:
                 for (const auto& [key, value] : file.values) {
                     const auto p = std::ranges::find(info.properties, key, &scripting::Property::name);
                     if (p == info.properties.end()) add(Level::Warning, "script", e, name(e) + " sets \"" + key + "\" of " + which + ", which the script no longer has");
+                    else if (p->value.index() == value.index() && !p->fits(value)) add(Level::Error, "script", e, name(e) + " sets \"" + key + "\" of " + which + " to something that the script no longer allows");
                     else if (p->value.index() != value.index()) add(Level::Error, "script", e, name(e) + " sets \"" + key + "\" of " + which + " to another kind of value than the script expects");
                 }
                 for (const auto& p : info.properties) {

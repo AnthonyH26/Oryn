@@ -6,6 +6,7 @@
 #include "core/FileDialog.h"
 #include "core/Window.h"
 #include "editor/EditorLog.h"
+#include "editor/Explain.h"
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
 #include "plugins/PluginManager.h"
@@ -382,6 +383,8 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Shows where characters with a Navigator can walk. The settings are in Environment");
         ImGui::MenuItem("Collision Shapes", nullptr, &showCollision_);
         ImGui::SetItemTooltip("Draws what objects really collide as, also while playing.\nGreen: static. Orange: dynamic. Yellow: triggers. Blue: players");
+        ImGui::MenuItem("Drawings of Scripts", nullptr, &showDrawings_);
+        ImGui::SetItemTooltip("Lines and texts that scripts draw into the world to find errors, such as with game.draw_line().\nFinished games never show them");
         if (ImGui::BeginMenu("Picture Quality")) {
             const std::string suits = std::string("Automatic (") + Quality::name(renderer_.suggestedQuality()) + ")";
             for (const std::string& name : {"Automatic", "Low", "Medium", "High", "Very high"}) {
@@ -754,6 +757,7 @@ void Editor::inspect() {
         return;
     }
     if (!scene_.has<UiElement>(e) || scene_.has<MeshRenderer>(e)) drawTransform(e);
+    if (componentSection<Tags>(e, "Tags")) drawTags(e);
     if (componentSection<UiElement>(e, "User Interface")) drawUi(e);
 
     if (componentSection<Area>(e, "Area")) drawArea(e);
@@ -872,6 +876,7 @@ void Editor::drawAddComponent(entt::entity e) {
     item.operator()<GameCamera>("Camera", "Shows the game in play mode: fixed, following, or in first or third person");
     item.operator()<AudioSource>("Sound", "Plays a sound file");
     item.operator()<Scripts>("Scripts", "Game code in Python");
+    item.operator()<Tags>("Tags", "What the object is, such as enemy, for scripts to find all of a kind");
     item.operator()<UiElement>("User Interface", "A part of the game's menus and displays, drawn over the picture");
     item.operator()<AudioListener>("Listener", "Where the game is heard from; otherwise that is the camera");
     if (project_.multiplayer.kind != Project::Multiplayer::Kind::Off) item.operator()<NetworkObject>("Network", "The same for everybody in a multiplayer game: the server decides, the others see it");
@@ -1243,6 +1248,12 @@ void Editor::drawCollisionShapes() {
     }
     drawAgentChanges(lines);
     drawBrush(lines);
+    if (playing() && showDrawings_) {
+        const oryn::Drawings& d = runtime_->drawings();
+        lines.insert(lines.end(), d.lines.begin(), d.lines.end());
+        const float dots = std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1e-3f);
+        explain::texts(uiQuads_, d, viewProj, glm::vec2(0.0f), glm::vec2(size.x, size.y) * dots, std::round(ui::px(14) * dots));
+    }
     for (DebugLine& l : lines) l.width = ui::px(1.5f);
 }
 

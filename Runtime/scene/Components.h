@@ -14,6 +14,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -586,7 +587,14 @@ struct EntityRef {
 
     bool operator==(const EntityRef&) const = default;
 };
-using ScriptValue = std::variant<bool, double, std::string, glm::vec3, EntityRef>;
+using ScriptItem = std::variant<bool, double, std::string, glm::vec3, EntityRef>;
+struct ScriptList {
+    std::vector<ScriptItem> items;  // all of one type
+
+    bool operator==(const ScriptList&) const = default;
+};
+using ScriptValue = std::variant<bool, double, std::string, glm::vec3, EntityRef, ScriptList>;
+inline ScriptValue toValue(const ScriptItem& item) { return std::visit([](const auto& v) { return ScriptValue(v); }, item); }
 
 struct ScriptFile {
     std::string                        path;    // absolute, UTF-8
@@ -644,6 +652,16 @@ struct Decal {
     bool operator==(const Decal&) const = default;
 };
 
+// What the entity is, for games to find all of a kind: "enemy", "pickup".
+struct Tags {
+    std::vector<std::string> names;  // each once
+
+    bool has(const std::string& name) const { return std::find(names.begin(), names.end(), name) != names.end(); }
+    void add(const std::string& name) { if (!name.empty() && !has(name)) names.push_back(name); }
+
+    bool operator==(const Tags&) const = default;
+};
+
 // In the editor, neither the entity nor what is beneath it can be selected in the viewport, changed or deleted, by agents either, until the user
 // unlocks it. Games don't care.
 struct Locked {
@@ -670,7 +688,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Area, Decal, Locked, Hidden>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Area, Decal, Tags, Locked, Hidden>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {
@@ -691,7 +709,10 @@ template <typename F>
 void forEachReference(EntityData& e, F&& f) {
     if (auto& camera = e.get<GameCamera>(); camera && camera->target) f(camera->target);
     if (auto& scripts = e.get<Scripts>()) {
-        for (ScriptFile& file : scripts->files) for (auto& [name, value] : file.values) if (auto* ref = std::get_if<EntityRef>(&value); ref && ref->id) f(ref->id);
+        for (ScriptFile& file : scripts->files) for (auto& [name, value] : file.values) {
+            if (auto* ref = std::get_if<EntityRef>(&value); ref && ref->id) f(ref->id);
+            if (auto* list = std::get_if<ScriptList>(&value)) for (ScriptItem& item : list->items) if (auto* ref = std::get_if<EntityRef>(&item); ref && ref->id) f(ref->id);
+        }
     }
     if (auto& joint = e.get<Joint>(); joint && joint->target) f(joint->target);
     if (auto& navigator = e.get<Navigator>(); navigator && navigator->target) f(navigator->target);

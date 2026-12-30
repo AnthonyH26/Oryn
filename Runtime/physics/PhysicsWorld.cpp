@@ -314,6 +314,18 @@ struct PhysicsWorld::Impl {
         return i < std::min<size_t>(collision.names.size(), kLayers) ? static_cast<JPH::ObjectLayer>(i) : JPH::ObjectLayer{0};
     }
 
+    uint32_t maskOf(std::span<const std::string> layers) const {  // for LayerMask; none = all
+        uint32_t mask = layers.empty() ? ~0u : 0u;
+        for (const std::string& name : layers) if (name == collision.names[layerOf(name)]) mask |= 1u << layerOf(name);
+        return mask;
+    }
+    JPH::BodyID ignoredBody(const Scene& scene, entt::entity ignored) const {
+        if (ignored == entt::null) return {};
+        const JPH::BodyID moving_ = bodyOf(scene, ignored);
+        const auto        it      = bodies.find(ignored);
+        return moving_.IsInvalid() && it != bodies.end() ? it->second.id : moving_;
+    }
+
     JPH::BodyInterface&       interface() { return system->physics.GetBodyInterface(); }
     const JPH::BodyInterface& interface() const { return system->physics.GetBodyInterface(); }
 
@@ -1267,22 +1279,67 @@ std::optional<RayHit> PhysicsWorld::raycast(const Scene& scene, const glm::vec3&
     const Impl& w      = *impl_;
     const float length = glm::length(direction);
     if (!(length > 1e-6f) || !(distance > 0.0f)) return std::nullopt;
-    JPH::BodyID skip;
-    if (ignored != entt::null) {
-        skip = w.bodyOf(scene, ignored);
-        if (const auto it = w.bodies.find(ignored); skip.IsInvalid() && it != w.bodies.end()) skip = it->second.id;
-    }
+    const JPH::BodyID   skip  = w.ignoredBody(scene, ignored);
     const glm::vec3     along = direction / length * distance;
     const JPH::RRayCast ray(toJoltPosition(origin), toJolt(along));
     JPH::RayCastResult  hit;
-    uint32_t mask = layers.empty() ? ~0u : 0u;
-    for (const std::string& name : layers) if (name == w.collision.names[w.layerOf(name)]) mask |= 1u << w.layerOf(name);
-    if (!w.system->physics.GetNarrowPhaseQuery().CastRay(ray, hit, {}, LayerMask(mask), SolidFilter(skip))) return std::nullopt;
+    if (!w.system->physics.GetNarrowPhaseQuery().CastRay(ray, hit, {}, LayerMask(w.maskOf(layers)), SolidFilter(skip))) return std::nullopt;
     RayHit result{entt::null, origin + along * hit.mFraction, {}, distance * hit.mFraction};
     if (const auto it = w.owners.find(hit.mBodyID.GetIndexAndSequenceNumber()); it != w.owners.end() && it->second) result.entity = scene.findById(it->second);
     JPH::BodyLockRead lock(w.system->physics.GetBodyLockInterface(), hit.mBodyID);
     if (lock.Succeeded()) result.normal = fromJolt(lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, ray.GetPointOnRay(hit.mFraction)));
     return result;
+}
+
+namespace {
+JPH::Ref<JPH::Shape> shapeOf(const Probe& p) {
+    if (!p.isBox()) return new JPH::SphereShape(std::max(p.radius, 1e-3f));
+    const glm::vec3 half = glm::max(glm::abs(p.box) * 0.5f, glm::vec3(1e-3f));
+    return new JPH::BoxShape(toJolt(half), std::min({half.x, half.y, half.z, 0.05f}) * 0.5f);
+}
+}  // namespace
+
+std::optional<RayHit> PhysicsWorld::sweep(const Scene& scene, const Probe& probe, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored,
+                                          std::span<const std::string> layers) const {
+    const Impl& w      = *impl_;
+    const float length = glm::length(direction);
+    if (!(length > 1e-6f) || !(distance > 0.0f)) return std::nullopt;
+    const JPH::Ref<JPH::Shape> shape = shapeOf(probe);
+    const glm::vec3            along = direction / length * distance;
+    const JPH::RVec3           start = toJoltPosition(origin);
+    const JPH::RShapeCast      cast(shape, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sRotationTranslation(toJolt(glm::normalize(probe.rotation)), start), toJolt(along));
+    JPH::ShapeCastSettings     settings;
+    settings.mReturnDeepestPoint = true;
+    settings.mBackFaceModeConvex = JPH::EBackFaceMode::CollideWithBackFaces;  // or it would not find what it starts in
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> hit;
+    w.system->physics.GetNarrowPhaseQuery().CastShape(cast, settings, start, hit, {}, LayerMask(w.maskOf(layers)), SolidFilter(w.ignoredBody(scene, ignored)));
+    if (!hit.HadHit()) return std::nullopt;
+    const float     part = std::clamp(hit.mHit.mFraction, 0.0f, 1.0f);
+    const glm::vec3 axis = fromJolt(hit.mHit.mPenetrationAxis);
+    RayHit          result{entt::null, origin + fromJolt(hit.mHit.mContactPointOn2), glm::length(axis) > 1e-9f ? -glm::normalize(axis) : -direction / length, distance * part};
+    if (const auto it = w.owners.find(hit.mHit.mBodyID2.GetIndexAndSequenceNumber()); it != w.owners.end() && it->second) result.entity = scene.findById(it->second);
+    return result;
+}
+
+std::vector<entt::entity> PhysicsWorld::overlap(const Scene& scene, const Probe& probe, const glm::vec3& at, entt::entity ignored, std::span<const std::string> layers) const {
+    class Bodies final : public JPH::CollideShapeCollector {
+    public:
+        void AddHit(const JPH::CollideShapeResult& r) override { if (ids.empty() || ids.back() != r.mBodyID2) ids.push_back(r.mBodyID2); }
+        std::vector<JPH::BodyID> ids;
+    };
+    const Impl&                w     = *impl_;
+    const JPH::Ref<JPH::Shape> shape = shapeOf(probe);
+    const JPH::RVec3           place = toJoltPosition(at);
+    Bodies                     hits;
+    w.system->physics.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sRotationTranslation(toJolt(glm::normalize(probe.rotation)), place), {}, place, hits, {},
+                                                         LayerMask(w.maskOf(layers)), SolidFilter(w.ignoredBody(scene, ignored)));
+    std::vector<EntityId> found;
+    for (const JPH::BodyID& id : hits.ids) if (const auto it = w.owners.find(id.GetIndexAndSequenceNumber()); it != w.owners.end() && it->second) found.push_back(it->second);
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    std::vector<entt::entity> list;
+    for (const EntityId id : found) if (const entt::entity e = scene.findById(id); e != entt::null) list.push_back(e);
+    return list;
 }
 
 float PhysicsWorld::clearance(const glm::vec3& from, const glm::vec3& to, float radius) const {
@@ -1382,7 +1439,8 @@ std::vector<CharacterPlace> PhysicsWorld::correct(const Scene& scene, entt::enti
     return places;
 }
 
-void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves, const CharacterDrivers* drivers) {
+void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves, const CharacterDrivers* drivers,
+                          const std::function<void(float)>& beforeStep) {
     Impl&                    w = *impl_;
     std::vector<PlayerInput> own;
     if (w.gravity != scene.environment.gravity) {  // a script has changed it
@@ -1398,6 +1456,46 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
     w.jumpQueued |= input.jump;  // remembered until a step runs
     w.accumulator = std::min(w.accumulator + deltaSeconds, kStep * kMaxSteps);
 
+    // Writes where the bodies are to the scene: at this part of the way from the step before to the last one.
+    const auto write = [&](Impl::Body& b, float t, float seconds) {
+        b.moved = b.previous.position != b.current.position || b.previous.rotation != b.current.rotation || b.glide != glm::vec3(0.0f);
+        Transform&      transform = scene.transform(b.entity);
+        const glm::vec3 scale     = transform.scale;
+        glm::vec3       position  = glm::mix(b.previous.position, b.current.position, t);
+        glm::quat       rotation  = glm::slerp(b.previous.rotation, b.current.rotation, t);
+        if (b.glide != glm::vec3(0.0f)) {
+            b.glide *= std::exp(-12.0f * seconds);
+            if (glm::length(b.glide) < 1e-3f) b.glide = glm::vec3(0.0f);
+            position += b.glide;
+        }
+        b.written = position;
+        if (b.child) {
+            const WorldTransform parent = b.carried ? scene.frame(b.entity) : b.parent;
+            const WorldTransform local  = parent.toLocal({position, rotation, glm::vec3(1.0f)});
+            position = local.position;
+            rotation = local.rotation;
+        }
+        const glm::mat4 m = glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale);
+        transform.setFromMatrix(m);
+        transform.scale = scale;  // avoid drift from the decomposition
+    };
+    const auto writeAll = [&](float t, float seconds) {
+        jobs::parallelFor(w.moving.size(), 256, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) {
+                Impl::Body& b = w.moving[i];
+                if (b.moved && !b.carried && !b.remote) write(b, t, seconds);  // else asleep
+            }
+        });
+        // Those beneath other moving bodies come after them, and change even when they stand still.
+        if (w.carriedChanged) {
+            w.carriedChanged = false;
+            w.carried.clear();
+            for (size_t i = 0; i < w.moving.size(); ++i) if (w.moving[i].carried) w.carried.push_back(i);
+            std::stable_sort(w.carried.begin(), w.carried.end(), [&](size_t x, size_t y) { return scene.depth(w.moving[x].entity) < scene.depth(w.moving[y].entity); });
+        }
+        for (const size_t i : w.carried) if (!w.moving[i].remote) write(w.moving[i], t, seconds);
+    };
+
     // If the simulation cannot keep up, catching up would make it even slower. Then it runs in slow motion instead.
     // Not when it is advanced step by step, which has to be exact.
     const bool late  = deltaSeconds > kStep * 1.5f;
@@ -1409,6 +1507,11 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
         }
         w.accumulator -= kStep;
         const int left = static_cast<int>(w.accumulator / kStep) + 1;  // steps in this frame, with this one
+        if (beforeStep) {
+            writeAll(1.0f, 0.0f);
+            beforeStep(kStep);
+            w.clearGaps();
+        }
         const PlayerInput wanted{input.move, w.jumpQueued, input.sprint, input.crouch, input.walk};
         if (drivers) drivers->begin();
         for (Impl::Body& b : w.moving) {
@@ -1456,41 +1559,5 @@ void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& i
     }
 
     // Blend the last two steps so motion is smooth at any frame rate.
-    const float t = w.accumulator / kStep;
-    auto write = [&](Impl::Body& b) {
-        b.moved = b.previous.position != b.current.position || b.previous.rotation != b.current.rotation || b.glide != glm::vec3(0.0f);
-        Transform&      transform = scene.transform(b.entity);
-        const glm::vec3 scale     = transform.scale;
-        glm::vec3       position  = glm::mix(b.previous.position, b.current.position, t);
-        glm::quat       rotation  = glm::slerp(b.previous.rotation, b.current.rotation, t);
-        if (b.glide != glm::vec3(0.0f)) {
-            b.glide *= std::exp(-12.0f * deltaSeconds);
-            if (glm::length(b.glide) < 1e-3f) b.glide = glm::vec3(0.0f);
-            position += b.glide;
-        }
-        b.written = position;
-        if (b.child) {
-            const WorldTransform parent = b.carried ? scene.frame(b.entity) : b.parent;
-            const WorldTransform local  = parent.toLocal({position, rotation, glm::vec3(1.0f)});
-            position = local.position;
-            rotation = local.rotation;
-        }
-        const glm::mat4 m = glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale);
-        transform.setFromMatrix(m);
-        transform.scale = scale;  // avoid drift from the decomposition
-    };
-    jobs::parallelFor(w.moving.size(), 256, [&](size_t begin, size_t end) {
-        for (size_t i = begin; i < end; ++i) {
-            Impl::Body& b = w.moving[i];
-            if (b.moved && !b.carried && !b.remote) write(b);  // else asleep
-        }
-    });
-    // Those beneath other moving bodies come after them, and change even when they stand still.
-    if (w.carriedChanged) {
-        w.carriedChanged = false;
-        w.carried.clear();
-        for (size_t i = 0; i < w.moving.size(); ++i) if (w.moving[i].carried) w.carried.push_back(i);
-        std::stable_sort(w.carried.begin(), w.carried.end(), [&](size_t x, size_t y) { return scene.depth(w.moving[x].entity) < scene.depth(w.moving[y].entity); });
-    }
-    for (const size_t i : w.carried) if (!w.moving[i].remote) write(w.moving[i]);
+    writeAll(w.accumulator / kStep, deltaSeconds);
 }

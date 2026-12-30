@@ -1,6 +1,7 @@
 #pragma once
 
 #include "physics/PlayerMotion.h"
+#include "physics/Probe.h"
 #include "scene/Components.h"
 
 #include <entt/entity/entity.hpp>
@@ -56,7 +57,9 @@ public:
     nlohmann::ordered_json save(const Scene& scene) const;
 
     // Advances in fixed steps and writes interpolated transforms back to the scene.
-    void update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves = {}, const CharacterDrivers* drivers = nullptr);
+    // `beforeStep` is called with the time of a step before each one, when the transforms are those of the bodies now; it may change everything.
+    void update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves = {}, const CharacterDrivers* drivers = nullptr,
+                const std::function<void(float)>& beforeStep = {});
     // Of the character that the entity is, if it is one.
     std::optional<CharacterPlace> character(const Scene& scene, entt::entity e) const;
     // It was somewhere else some steps ago: does these again from there, and returns where each one led. What is shown glides there,
@@ -110,6 +113,11 @@ public:
     // The first body on the way, except trigger areas and the body of `ignored`. Only those in the given layers, if any.
     std::optional<RayHit> raycast(const Scene& scene, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored,
                                   std::span<const std::string> layers = {}) const;
+    // The same with something that has a size. What it is in already counts, with the distance 0.
+    std::optional<RayHit> sweep(const Scene& scene, const Probe& probe, const glm::vec3& origin, const glm::vec3& direction, float distance, entt::entity ignored,
+                                std::span<const std::string> layers = {}) const;
+    // Whose bodies are at this place, by their ids. Neither trigger areas nor the floor.
+    std::vector<entt::entity> overlap(const Scene& scene, const Probe& probe, const glm::vec3& at, entt::entity ignored, std::span<const std::string> layers = {}) const;
     // How far a ball gets on the way from one point to another before it touches something that doesn't move, from 0 to 1.
     float clearance(const glm::vec3& from, const glm::vec3& to, float radius) const;
 

@@ -329,6 +329,7 @@ void Editor::drawGuides() {
 bool Editor::found(entt::entity e, const std::vector<std::string>& words) const {
     std::string text = scene_.name(e);
     for (const std::string& key : SceneJson::keys(scene_, e)) text += "\n" + key;
+    if (const Tags* t = scene_.find<Tags>(e)) for (const std::string& name : t->names) text += "\n" + name;
     if (const Scripts* s = scene_.find<Scripts>(e)) for (const ScriptFile& f : s->files) text += "\n" + files::fileName(f.path);
     text = lowered(std::move(text));
     return std::ranges::all_of(words, [&](const std::string& w) { return text.find(w) != std::string::npos; });

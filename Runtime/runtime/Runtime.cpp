@@ -178,6 +178,9 @@ void Runtime::endScene() {
     scripts_.reset();  // before what its functions are registered with
     timers_.clear();
     updates_.clear();
+    steps_.clear();
+    drawings_ = {};
+    vibrations_.clear();
     listeners_.clear();
     pending_.clear();
     listening_ = 0;
@@ -622,6 +625,12 @@ void Runtime::report(const std::vector<GameUi::Action>& actions) {
     }
 }
 
+glm::vec2 Runtime::vibration() const {
+    glm::vec2 strongest(0.0f);
+    for (const Vibration& v : vibrations_) strongest = glm::max(strongest, v.motors);
+    return strongest;
+}
+
 void Runtime::play(float deltaSeconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
     input_.update(scene_.environment.input, {}, actions);
     advance(deltaSeconds, worldMove);
@@ -647,6 +656,8 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     const float deltaSeconds = realSeconds * timeScale_;
     delta_ = deltaSeconds;
     time_ += deltaSeconds;
+    drawings_.expire(time_);
+    std::erase_if(vibrations_, [&](Vibration& v) { return (v.left -= realSeconds) <= 0.0f; });
     if (Environment& env = scene_.environment; env.dayNight && env.dayLength > 0.0f) env.time = std::fmod(env.time + deltaSeconds * 24.0f / (env.dayLength * 60.0f), 24.0f);
     updateNetwork();
     if (shared_) shared_->receive(realSeconds);
@@ -683,7 +694,14 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     if (deltaSeconds > 0.0f) {
         navigate(deltaSeconds);
         if (shared_) shared_->drive(player, input_);
-        physics_->update(scene_, deltaSeconds, player, moves_, shared_ ? shared_->drivers() : nullptr);
+        std::function<void(float)> step;
+        if (!steps_.empty() || (scripts_ && scripts_->steps())) step = [this](float seconds) {
+            const float frame = std::exchange(delta_, seconds);
+            for (size_t i = 0; i < steps_.size(); ++i) steps_[i]();
+            if (scripts_) scripts_->step(seconds);
+            delta_ = frame;
+        };
+        physics_->update(scene_, deltaSeconds, player, moves_, shared_ ? shared_->drivers() : nullptr, step);
         if (shared_) shared_->driven();
         reportPhysics();
     }
@@ -940,6 +958,18 @@ void Entity::setName(const std::string& name) {
     ORYN_ENTITY();
     scene.name(e) = name;
 }
+bool Entity::hasTag(const std::string& tag) const {
+    const auto tags = get<Tags>();
+    return tags && tags->has(tag);
+}
+void Entity::setTag(const std::string& tag, bool on) {
+    Tags tags = get<Tags>().value_or(Tags{});
+    if (on) tags.add(tag);
+    else std::erase(tags.names, tag);
+    if (tags.names.empty()) remove<Tags>();
+    else set(tags);
+}
+
 glm::vec3 Entity::position() const {
     ORYN_ENTITY(glm::vec3(0.0f));
     return scene.world(e).position;
@@ -1102,6 +1132,7 @@ ORYN_COMPONENT(NetworkObject);
 ORYN_COMPONENT(PrefabPart);
 ORYN_COMPONENT(Area);
 ORYN_COMPONENT(Decal);
+ORYN_COMPONENT(Tags);
 ORYN_COMPONENT(Locked);
 ORYN_COMPONENT(Hidden);
 #undef ORYN_COMPONENT
@@ -1233,6 +1264,27 @@ std::vector<Entity> Game::entities() const {
     return list;
 }
 
+std::vector<Entity> Game::tagged(const std::string& tag) const {
+    std::vector<EntityId> ids;
+    for (const auto [e, tags] : runtime_.scene_.registry().view<const Tags>().each()) if (tags.has(tag)) ids.push_back(runtime_.scene_.id(e));
+    std::sort(ids.begin(), ids.end());
+    std::vector<Entity> list;
+    for (const EntityId id : ids) list.push_back(entity(id));
+    return list;
+}
+std::vector<Entity> Game::tagged(const std::string& tag, const glm::vec3& near, float radius) const {
+    std::vector<std::pair<float, EntityId>> found;
+    for (const auto [e, tags] : runtime_.scene_.registry().view<const Tags>().each()) {
+        if (!tags.has(tag)) continue;
+        const float distance = glm::distance(runtime_.scene_.world(e).position, near);
+        if (distance <= radius) found.emplace_back(distance, runtime_.scene_.id(e));
+    }
+    std::sort(found.begin(), found.end());
+    std::vector<Entity> list;
+    for (const auto& [distance, id] : found) list.push_back(entity(id));
+    return list;
+}
+
 Entity Game::spawn(EntityData data) {
     Scene&              scene = runtime_.scene_;
     const KeepSelection keep{scene};
@@ -1307,6 +1359,78 @@ std::optional<Hit> Game::raycast(const glm::vec3& origin, const glm::vec3& direc
     return Hit{hit->entity == entt::null ? Entity() : entity(runtime_.scene_.id(hit->entity)), hit->point, hit->normal, hit->distance};
 }
 
+std::optional<Hit> Game::sweep(const Probe& probe, const glm::vec3& origin, const glm::vec3& direction, float distance, const Entity& ignored,
+                               const std::vector<std::string>& layers) const {
+    const auto hit = runtime_.physics_->sweep(runtime_.scene_, probe, origin, direction, distance, ignored.exists() ? runtime_.scene_.findById(ignored.id_) : entt::entity{entt::null}, layers);
+    if (!hit) return std::nullopt;
+    return Hit{hit->entity == entt::null ? Entity() : entity(runtime_.scene_.id(hit->entity)), hit->point, hit->normal, hit->distance};
+}
+
+std::vector<Entity> Game::overlap(const Probe& probe, const glm::vec3& at, const Entity& ignored, const std::vector<std::string>& layers) const {
+    std::vector<Entity> list;
+    for (const entt::entity e : runtime_.physics_->overlap(runtime_.scene_, probe, at, ignored.exists() ? runtime_.scene_.findById(ignored.id_) : entt::entity{entt::null}, layers)) list.push_back(entity(runtime_.scene_.id(e)));
+    return list;
+}
+
+namespace {
+uint32_t packed(const glm::vec3& c) {
+    const glm::uvec3 v(glm::clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f);
+    return v.r | v.g << 8 | v.b << 16 | 0xff000000u;
+}
+}  // namespace
+
+void Drawings::expire(double time) {
+    const auto clear = [&](auto& things, std::vector<double>& until) {
+        size_t kept = 0;
+        for (size_t i = 0; i < things.size(); ++i) {
+            if (until[i] <= time) continue;
+            if (kept != i) things[kept] = std::move(things[i]), until[kept] = until[i];
+            ++kept;
+        }
+        things.resize(kept);
+        until.resize(kept);
+    };
+    if (!lines.empty()) clear(lines, linesUntil);
+    if (!texts.empty()) clear(texts, textsUntil);
+}
+
+void Game::drawLine(const glm::vec3& from, const glm::vec3& to, const glm::vec3& color, float seconds) {
+    Drawings& d = runtime_.drawings_;
+    if (!runtime_.showsDrawings || d.lines.size() >= Drawings::kMostLines) return;
+    d.lines.push_back({from, packed(color), to});
+    d.linesUntil.push_back(seconds > 0.0f ? runtime_.time_ + seconds : -1.0);
+}
+void Game::drawProbe(const Probe& p, const glm::vec3& at, const glm::vec3& color, float seconds) {
+    if (!runtime_.showsDrawings) return;
+    if (p.isBox()) {
+        const auto corner = [&](int i) { return at + p.rotation * (p.box * 0.5f * glm::vec3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1)); };
+        for (int i = 0; i < 8; ++i) for (const int bit : {1, 2, 4}) if (!(i & bit)) drawLine(corner(i), corner(i | bit), color, seconds);
+        return;
+    }
+    constexpr int kParts = 24;
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto point = [&](int i) {
+            const float a = 6.2831853f * static_cast<float>(i) / kParts;
+            glm::vec3   v(0.0f);
+            v[(axis + 1) % 3] = std::cos(a) * p.radius;
+            v[(axis + 2) % 3] = std::sin(a) * p.radius;
+            return at + v;
+        };
+        for (int i = 0; i < kParts; ++i) drawLine(point(i), point(i + 1), color, seconds);
+    }
+}
+void Game::drawText(const glm::vec3& at, const std::string& text, const glm::vec3& color, float seconds) {
+    Drawings& d = runtime_.drawings_;
+    if (!runtime_.showsDrawings || text.empty() || d.texts.size() >= Drawings::kMostTexts) return;
+    d.texts.push_back({at, text, packed(color)});
+    d.textsUntil.push_back(seconds > 0.0f ? runtime_.time_ + seconds : -1.0);
+}
+
+void Game::vibrate(float strong, float weak, float seconds) {
+    if (!(seconds > 0.0f) || !runtime_.settings_.on(GameSettings::kVibration) || runtime_.vibrations_.size() >= 100) return;
+    runtime_.vibrations_.push_back({glm::clamp(glm::vec2(strong, weak), 0.0f, 1.0f), std::min(seconds, 60.0f)});
+}
+
 std::vector<glm::vec3> Game::findPath(const glm::vec3& from, const glm::vec3& to) const {
     NavMesh::Path path = runtime_.navigators_->ground(runtime_.scene_).path(from, to);
     return path.complete ? std::move(path.points) : std::vector<glm::vec3>{};
@@ -1347,6 +1471,7 @@ float Game::volume(const std::string& group) const {
 }
 
 void Game::onUpdate(std::function<void()> f) { runtime_.updates_.push_back(std::move(f)); }
+void Game::onStep(std::function<void()> f) { runtime_.steps_.push_back(std::move(f)); }
 ListenerId Game::on(Event::Type type, std::function<void(const Event&)> f) {
     runtime_.addListener(runtime_.nextTimer_, type, 0, std::move(f));
     return runtime_.nextTimer_++;

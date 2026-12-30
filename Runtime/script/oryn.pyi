@@ -33,10 +33,20 @@ one file can be used by many entities, each of which gets an object of its own.
 - print() writes to View > Game Events. After an error, a script stops until its file is saved again; the game goes on.
 - When a file changes during the game, running scripts continue with the new code and keep their values.
 - File names are relative to the folder of the script. Scripts in the same folder can import each other.
-- Do not wait or sleep: the game waits, too. Use game.after() instead.
+- Lists of these are properties, too: patrol: list[Entity] = [], drops = ["Coin", "Heart"]. A text that can only be one of several:
+  mode: Literal["easy", "hard"] = "easy"  (from typing import Literal)
+- Never use time.sleep(): the whole game would stand still. Any function with yield in it takes its time instead, while the game goes on:
+
+        def on_trigger_enter(self, event):
+            yield self.entity.move_to((0, 3, 0), seconds=2)  # until it is there
+            yield 1.5                                        # seconds
+            self.entity.play_sound()
+
+  This works in start(), in all on_...() methods and in functions for game.after() and the like, but not in update(). To begin one
+  yourself: game.run(self.open()).
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from typing import Any, Literal, TypeVar, overload
 
 class Vec3:
@@ -96,6 +106,9 @@ class Script:
         """At the start of the game, or when the entity is created. All other scripts exist already."""
     def update(self, dt: float) -> None:
         """In each frame, before things move. dt is the time since the last one, in seconds."""
+    def fixed_update(self, dt: float) -> None:
+        """Before each step of the physics, always 60 times per second: in some frames never, in others several times. For what pushes
+        bodies again and again, such as a hover engine, so that it does the same at any frame rate."""
     def on_collision(self, event: Event) -> None:
         """Something hits the entity's body."""
     def on_collision_end(self, event: Event) -> None: ...
@@ -150,6 +163,12 @@ def on_everybody(f: _F) -> _F:
     """When the server calls it, everybody does it, such as to show an explosion."""
 def on_owner(f: _F) -> _F:
     """When the server calls it, only the player does it to whom the entity belongs, such as to shake their camera."""
+
+class Task:
+    """Something that takes a while: see game.run() and Entity.change(). It pauses with its script, and ends with it."""
+    done: bool
+    def stop(self) -> None:
+        """What stands behind finally in it is still done."""
 
 class Component:
     """A part of an entity. Changes take effect at once. The properties are those of scene files, in snake_case; one that
@@ -428,6 +447,14 @@ class Entity:
     @property
     def exists(self) -> bool: ...
     name: str
+    # What it is, such as ("enemy", "flying"), for game.tagged().
+    @property
+    def tags(self) -> tuple[str, ...]: ...
+    @tags.setter
+    def tags(self, value: Iterable[str]) -> None: ...
+    def has_tag(self, tag: str) -> bool: ...
+    def add_tag(self, tag: str) -> None: ...
+    def remove_tag(self, tag: str) -> None: ...
     # In the world. Setting the position of a body puts it there at once; use velocity to let it collide on the way.
     @property
     def position(self) -> Vec3: ...
@@ -466,6 +493,16 @@ class Entity:
         """Around an axis of the world."""
     def look_at(self, point: Vec3Like, model: bool = False) -> None:
         """Turns -Z there or, for models, +Z."""
+
+    # Over time. They begin at once and go on by themselves; with yield in front, a function waits until they are done.
+    # ease: "linear", "smooth" (slowly at both ends), "in" (slowly at first) or "out" (slowly at last).
+    def change(self, property: str, to: Any, seconds: float = 1, ease: Literal["linear", "smooth", "in", "out"] = "smooth") -> Task:
+        """Any number, vector or colour bit by bit: change("light.intensity", 0, seconds=2), change("ui.opacity", 1, 0.3),
+        change("material.color", (1, 0, 0)). Another change of the same property takes over."""
+    def move_to(self, position: Vec3Like, seconds: float = 1, ease: Literal["linear", "smooth", "in", "out"] = "smooth") -> Task:
+        """Through everything that is in the way; go_to() walks."""
+    def turn_to(self, degrees: Vec3Like, seconds: float = 1, ease: Literal["linear", "smooth", "in", "out"] = "smooth") -> Task:
+        """The shortest way to this rotation."""
 
     @property
     def parent(self) -> Entity | None: ...
@@ -675,7 +712,7 @@ class Environment:
 class Settings:
     """What the player can set, kept for each of them, apart from saved games. View > Game Settings says which ones players can change
     and what they are at first. The engine sees to its own: fullscreen, resolution, vsync, fps_limit, volume, volume:Music (and so on for
-    each group of sounds), sensitivity, invert_x and invert_y. Those of the display only take effect in the finished game."""
+    each group of sounds), sensitivity, invert_x, invert_y and vibration. Those of the display only take effect in the finished game."""
     def __getitem__(self, name: str) -> Any:
         """game.settings["difficulty"]: a bool, a number or one of the options."""
     def __setitem__(self, name: str, value: bool | float | str) -> None:
@@ -770,9 +807,28 @@ class Game:
         """Calls it for all such events, or only for those of one entity. Returns a number for off(). Ends by itself when that
         entity is destroyed, or the one whose script the function is a method of."""
     def off(self, listener: int) -> None: ...
+    def run(self, steps: Generator[Any, None, None]) -> Task:
+        """Begins a function with yield in it: self.opening = game.run(self.open()); later self.opening.stop().
+        yield 2 goes on in 2 seconds of the game's time, yield in the next frame, yield some_function as soon as that returns true,
+        yield game.run(...) or yield self.other() when that is done. Saved games keep what change() does, but not where a function waits."""
+    def tagged(self, tag: str, near: Vec3Like | None = None, radius: float | None = None) -> list[Entity]:
+        """All with this tag. With near, the nearest first, by their positions: game.tagged("enemy", self.entity.position, 10)"""
     def raycast(self, origin: Vec3Like, direction: Vec3Like, distance: float = 1000, ignored: Entity | None = None,
                 layers: list[str] | None = None) -> Hit | None:
         """The first body on the way. Only in the given collision layers, if any."""
+    def sweep(self, origin: Vec3Like, direction: Vec3Like, distance: float = 1000, radius: float = 0.5, box: Vec3Like | None = None,
+              rotation: Vec3Like = (0, 0, 0), ignored: Entity | None = None, layers: list[str] | None = None) -> Hit | None:
+        """Like raycast(), but with a ball, or a box of this size, that moves along there: whether something fits through, or what a sword
+        hits. hit.distance is how far it gets; 0 if something is there at once."""
+    def overlap(self, at: Vec3Like, radius: float = 0.5, box: Vec3Like | None = None, rotation: Vec3Like = (0, 0, 0),
+                ignored: Entity | None = None, layers: list[str] | None = None) -> list[Entity]:
+        """All whose bodies are in or at a ball, or a box of this size, such as what an explosion reaches. Neither triggers nor the floor."""
+    # To find errors: over the world in the editor, never in a finished game. seconds=0: only in this frame.
+    def draw_line(self, start: Vec3Like, end: Vec3Like, color: Vec3Like = (1, 0.9, 0.1), seconds: float = 0) -> None: ...
+    def draw_sphere(self, center: Vec3Like, radius: float = 0.5, color: Vec3Like = (1, 0.9, 0.1), seconds: float = 0) -> None: ...
+    def draw_box(self, center: Vec3Like, size: Vec3Like = (1, 1, 1), rotation: Vec3Like = (0, 0, 0), color: Vec3Like = (1, 0.9, 0.1),
+                 seconds: float = 0) -> None: ...
+    def draw_text(self, at: Vec3Like, text: object, color: Vec3Like = (1, 1, 1), seconds: float = 0) -> None: ...
     def noise(self, x: float, y: float = 0, seed: int = 0, octaves: int = 1) -> float:
         """A smooth random number, about -1 to 1, that is always the same at the same place: for lamps that flicker, hands that shake, and levels
         that a script builds. It changes a lot over a distance of 1; more octaves add finer details:
@@ -837,6 +893,9 @@ class Input:
         """-1 to 1 to the right and forward; the second is 0 for buttons and axes."""
     def motion(self, action: str) -> tuple[float, float]:
         """What the mouse has moved in this frame."""
+    def vibrate(self, strong: float = 0.5, weak: float = 0.5, seconds: float = 0.2) -> None:
+        """The gamepad shakes, from 0 to 1 with its heavy and its light motor. Not if the player has turned the setting vibration off.
+        entity.input.vibrate() does so only on the computer whose player the entity belongs to."""
 
 game: Game
 input: Input

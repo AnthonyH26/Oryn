@@ -3,6 +3,7 @@
 
 #include "core/FileDialog.h"
 #include "core/Window.h"
+#include "editor/Forms.h"
 #include "editor/ScriptTrust.h"
 #include "editor/Theme.h"
 #include "script/Scripting.h"
@@ -272,12 +273,13 @@ void Editor::drawScripts(entt::entity e) {
         for (const scripting::Property& p : info.properties) {
             ImGui::PushID(p.name.c_str());
             const auto  given = file.values.find(p.name);
-            const bool  own   = given != file.values.end() && given->second.index() == p.value.index();
+            const bool  own   = given != file.values.end() && p.fits(given->second);
             ScriptValue value = own ? given->second : p.value;
             ui::propertyLabel(readable(p.name).c_str());
             if (!p.hint.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.hint.c_str());
             const float  start = ImGui::GetCursorPosX(), space = ImGui::GetContentRegionAvail().x - (own ? height + gap : 0.0f);
             const ImVec2 button(height, height);
+            const auto edit = [&](ScriptValue& value, float space) {
             ImGui::SetNextItemWidth(space);
             bool changed = false;
             if (bool* b = std::get_if<bool>(&value)) {
@@ -291,7 +293,9 @@ void Editor::drawScripts(entt::entity e) {
                     changed = ImGui::DragInt("##value", &n, speed);
                     *d      = n;
                 } else changed = ImGui::DragScalar("##value", ImGuiDataType_Double, d, speed, nullptr, nullptr, "%.3g");
-            } else if (std::string* s = std::get_if<std::string>(&value)) changed = ImGui::InputText("##value", s);
+            } else if (std::string* s = std::get_if<std::string>(&value); s && !p.options.empty()) {
+                changed = forms::chooseName("##value", *s, p.options, [](const std::string& x) { return x; }, nullptr);
+            } else if (s) changed = ImGui::InputText("##value", s);
             else if (glm::vec3* v = std::get_if<glm::vec3>(&value)) {
                 const glm::vec3 before = *v;
                 ImGui::BeginGroup();
@@ -312,6 +316,52 @@ void Editor::drawScripts(entt::entity e) {
                     ImGui::EndCombo();
                 }
             }
+            return changed;
+            };
+            bool changed = false;
+            if (ScriptList* list = std::get_if<ScriptList>(&value)) {
+                int gone = -1, from = -1, to = -1;
+                const float number = ui::px(26);
+                ImGui::BeginGroup();
+                for (size_t k = 0; k < list->items.size(); ++k) {
+                    ImGui::PushID(static_cast<int>(k));
+                    if (k) ImGui::SetCursorPosX(start);
+                    ImGui::Button(std::to_string(k + 1).c_str(), ImVec2(number, height));
+                    ImGui::SetItemTooltip("Drag to another place in the list");
+                    if (ImGui::BeginDragDropSource()) {
+                        const int at = static_cast<int>(k);
+                        ImGui::SetDragDropPayload("LIST_ITEM", &at, sizeof at);
+                        ImGui::Text("%s %d", readable(p.name).c_str(), at + 1);
+                        ImGui::EndDragDropSource();
+                    }
+                    if (ImGui::BeginDragDropTarget()) {
+                        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("LIST_ITEM")) from = *static_cast<const int*>(payload->Data), to = static_cast<int>(k);
+                        ImGui::EndDragDropTarget();
+                    }
+                    ImGui::SameLine(0.0f, gap);
+                    ScriptValue one = toValue(list->items[k]);
+                    if (edit(one, space - number - height - gap * 2.0f)) {
+                        changed = true;
+                        std::visit([&](const auto& v) { if constexpr (!std::is_same_v<std::decay_t<decltype(v)>, ScriptList>) list->items[k] = v; }, one);
+                    }
+                    ImGui::SameLine(0.0f, gap);
+                    if (ui::iconButton("##take", ui::Icon::Trash, nullptr, button, false, ui::color::kTextDim)) gone = static_cast<int>(k);
+                    ImGui::PopID();
+                }
+                if (!list->items.empty()) ImGui::SetCursorPosX(start);
+                if (ImGui::Button("Add", ImVec2(space, 0))) {
+                    list->items.push_back(std::holds_alternative<EntityRef>(p.item) || list->items.empty() ? p.item : list->items.back());
+                    changed = true;
+                }
+                ImGui::EndGroup();
+                if (gone >= 0) list->items.erase(list->items.begin() + gone), changed = true;
+                else if (from >= 0 && from != to && from < static_cast<int>(list->items.size())) {
+                    const ScriptItem moved = list->items[static_cast<size_t>(from)];
+                    list->items.erase(list->items.begin() + from);
+                    list->items.insert(list->items.begin() + to, moved);
+                    changed = true;
+                }
+            } else changed = edit(value, space);
             if (!p.hint.empty()) ImGui::SetItemTooltip("%s", p.hint.c_str());
             if (own) {
                 ImGui::SameLine(start + space + gap);

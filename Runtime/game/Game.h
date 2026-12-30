@@ -20,6 +20,8 @@
 #include "game/GameSettings.h"
 #include "game/Input.h"
 #include "network/Session.h"
+#include "physics/Probe.h"
+#include "render/DebugLine.h"
 #include "scene/Components.h"
 
 #include <functional>
@@ -45,6 +47,9 @@ public:
     std::string name() const;
     void        setName(const std::string& name);
 
+    bool hasTag(const std::string& tag) const;  // such as "enemy"; see Tags
+    void setTag(const std::string& tag, bool on = true);
+
     // In the world. Moving something with a body puts it there at once; use velocities to let it collide on the way.
     glm::vec3 position() const;
     glm::quat rotation() const;
@@ -63,7 +68,7 @@ public:
     bool setParent(const Entity& parent);  // Entity() for none
 
     // MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource,
-    // AudioListener, UiElement, ParticleEmitter, Terrain or Scripts. set() adds or replaces it.
+    // AudioListener, UiElement, ParticleEmitter, Terrain, Tags or Scripts. set() adds or replaces it.
     template <typename C> std::optional<C> get() const;
     template <typename C> void             set(const C& component);
     template <typename C> void             remove();
@@ -146,6 +151,21 @@ struct Hit {
     float     distance = 0.0f;
 };
 
+// What game code has drawn into the world, to find errors: see Game::drawLine().
+struct Drawings {
+    struct Text {
+        glm::vec3   at{0.0f};
+        std::string text;
+        uint32_t    color = 0xffffffffu;  // like that of a DebugLine
+    };
+    std::vector<DebugLine> lines;
+    std::vector<Text>      texts;
+    std::vector<double>    linesUntil, textsUntil;  // the time of the game; -1 = only for this frame
+
+    static constexpr size_t kMostLines = 50'000, kMostTexts = 1'000;
+    void expire(double time);
+};
+
 using TimerId    = uint32_t;
 using ListenerId = uint32_t;  // 0 = none
 using SoundId = uint32_t;  // 0 = none
@@ -171,6 +191,8 @@ public:
     Entity              find(const std::string& name) const;  // the first one, or one that does not exist
     Entity              entity(EntityId id) const;
     std::vector<Entity> entities() const;
+    std::vector<Entity> tagged(const std::string& tag) const;  // all with this tag
+    std::vector<Entity> tagged(const std::string& tag, const glm::vec3& near, float radius) const;  // at most so far away, the nearest first
     Entity              spawn(EntityData data);  // the id is chosen; the parent has to exist
     Entity              spawn(PrimitiveType shape, const glm::vec3& position);  // with a material and a dynamic body
     Entity              place(const std::string& prefab, const glm::vec3& position);  // a copy of a .prefab file; one that does not exist if it cannot be read
@@ -195,6 +217,20 @@ public:
     // The first body on the way. Trigger areas are ignored, as is the body of `ignored`. Only in the given collision layers, if any.
     std::optional<Hit> raycast(const glm::vec3& origin, const glm::vec3& direction, float distance = 1000.0f, const Entity& ignored = {},
                                const std::vector<std::string>& layers = {}) const;
+
+    // The same with a ball or box that moves along there, such as to see whether something fits through. The distance is how far it gets.
+    std::optional<Hit> sweep(const Probe& probe, const glm::vec3& origin, const glm::vec3& direction, float distance, const Entity& ignored = {},
+                             const std::vector<std::string>& layers = {}) const;
+    // Whose bodies are in or at a ball or box at this place, such as all that an explosion reaches. Neither trigger areas nor the floor.
+    std::vector<Entity> overlap(const Probe& probe, const glm::vec3& at, const Entity& ignored = {}, const std::vector<std::string>& layers = {}) const;
+
+    // Drawn over the world for so many seconds, or only in this frame, to find errors. Shown in the editor, never in a finished game.
+    void drawLine(const glm::vec3& from, const glm::vec3& to, const glm::vec3& color = {1.0f, 0.9f, 0.1f}, float seconds = 0.0f);
+    void drawProbe(const Probe& probe, const glm::vec3& at, const glm::vec3& color = {1.0f, 0.9f, 0.1f}, float seconds = 0.0f);
+    void drawText(const glm::vec3& at, const std::string& text, const glm::vec3& color = glm::vec3(1.0f), float seconds = 0.0f);
+
+    // All gamepads shake, unless the player has turned that off: from 0 to 1, with the heavy and with the light motor.
+    void vibrate(float strong, float weak, float seconds);
 
     // The ground that characters can walk on, see NavigationSettings. All places are on it or above it.
     std::vector<glm::vec3>   findPath(const glm::vec3& from, const glm::vec3& to) const;  // its corners; empty if there is no way
@@ -243,6 +279,9 @@ public:
 
     // Called for as long as the game runs. Updates come before the physics of the frame, events after it.
     void onUpdate(std::function<void()> f);
+    // Before each step of the physics, 60 times per second whatever the frame rate is: in some frames never, in others several times. For all
+    // that pushes bodies again and again. deltaTime() is the time of a step in there.
+    void onStep(std::function<void()> f);
     ListenerId on(Event::Type type, std::function<void(const Event&)> f);
     // Only if the entity takes part, on either side. Ends by itself once the entity is gone; 0 if it already is.
     ListenerId on(Event::Type type, const Entity& entity, std::function<void(const Event&)> f);

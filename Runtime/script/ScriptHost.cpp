@@ -14,7 +14,7 @@
 
 namespace scripting {
 
-const char* const ScriptHost::kNames[kCallbacks] = {"start", "update", "on_collision", "on_collision_end", "on_trigger_enter",
+const char* const ScriptHost::kNames[kCallbacks] = {"start", "update", "fixed_update", "on_collision", "on_collision_end", "on_trigger_enter",
                                                     "on_trigger_exit", "on_animation", "on_sound_end", "on_joint_break", "on_arrive", "on_click", "on_change", "on_setting",
                                                     "on_connected", "on_disconnected", "on_player_join", "on_player_leave", "on_message", "on_load", "on_destroy"};
 
@@ -27,6 +27,17 @@ struct Running {
     Running(std::shared_ptr<Sleep>& n, std::shared_ptr<Sleep> asleep) : now(n), before(std::exchange(n, std::move(asleep))) {}
     ~Running() { now = std::move(before); }
 };
+// What a function has returned: if it has yield in it, it begins now. False after an error.
+bool finish(PyObject* result, bool everyFrame = false) {
+    if (!result) return false;
+    if (PyGen_CheckExact(result) || PyCoro_CheckExact(result)) {
+        PyObject* const begun = PyObject_CallFunctionObjArgs(helper("_begin").ptr(), result, everyFrame ? Py_True : Py_False, nullptr);
+        Py_DECREF(result);
+        result = begun;
+    }
+    Py_XDECREF(result);
+    return result != nullptr;
+}
 struct Depth {
     int& depth;
     explicit Depth(int& d) : depth(d) { ++depth; }
@@ -38,6 +49,7 @@ ScriptHost::ScriptHost(Runtime& runtime) : runtime_(runtime), serial_(nextSerial
 
 ScriptHost::~ScriptHost() {
     if (modules_.empty() && !data_.is_valid()) return;
+    stopTasks(true);
     data_.reset();
     byEntity_.clear();
     instances_.clear();
@@ -94,10 +106,18 @@ void ScriptHost::assign(Instance& i, const std::map<std::string, ScriptValue>& b
     }
     for (const auto& [name, value] : i.file.values) {
         const Property* p = info.find(name);
-        if (!p || p->value.index() != value.index()) continue;  // the script no longer has it
+        if (!p || !p->fits(value)) continue;  // the script no longer has it
         if (const auto old = before.find(name); old != before.end() && old->second == value) continue;
         nb::object v = toPython(value, p->integer);
         if (PyObject_SetAttrString(i.self.ptr(), name.c_str(), v.ptr()) != 0) nb::raise_python_error();
+    }
+    // A list in the class would be one and the same for all scripts of this kind.
+    for (const Property& p : info.properties) {
+        if (!std::holds_alternative<ScriptList>(p.value)) continue;
+        const nb::object own = nb::getattr(i.self, "__dict__");
+        if (PyMapping_HasKeyString(own.ptr(), p.name.c_str())) continue;
+        const nb::object v = toPython(p.value, p.integer);
+        if (PyObject_SetAttrString(i.self.ptr(), p.name.c_str(), v.ptr()) != 0) nb::raise_python_error();
     }
 }
 
@@ -210,9 +230,7 @@ void ScriptHost::call(Instance& i, Callback callback, nb::handle argument) {
     const Running running(running_, i.asleep);
     const Depth depth(depth_);
     const Call  call(this, i.module->folder);
-    PyObject*   result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
-    if (result) Py_DECREF(result);
-    else fail(i, takeProblem());
+    if (!finish(argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f), callback == Update || callback == FixedUpdate)) fail(i, takeProblem());
 }
 
 // ---- Timers and listeners ----
@@ -228,13 +246,45 @@ Later::Later(nb::handle function, std::filesystem::path inFolder, ScriptHost* h)
 bool Later::operator()(nb::handle argument) const {
     if (asleep && (asleep->now || asleep->away)) return true;
     const Running running(host->running_, asleep);
-    PyObject* result = argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f);
-    if (result) {
-        Py_DECREF(result);
-        return true;
-    }
-    host->report(0, takeProblem());
+    if (finish(argument.is_valid() ? PyObject_CallOneArg(f, argument.ptr()) : PyObject_CallNoArgs(f))) return true;
+    host->report(asleep ? asleep->entity : 0, takeProblem());
     return false;
+}
+
+// ---- Functions that take a while ----
+
+void ScriptHost::keepTask(nb::handle task) { tasks_.push_back({nb::borrow(task), std::make_shared<Later>(nb::getattr(task, "_step"))}); }
+
+void ScriptHost::updateTasks() {
+    if (tasks_.empty()) return;
+    stopTasks(false);
+    for (size_t n = 0; n < tasks_.size(); ++n) {  // they may begin others
+        const RunningTask t = tasks_[n];
+        if (t.next->idle()) continue;
+        const Call call(this, t.next->folder);
+        (*t.next)();
+    }
+    std::erase_if(tasks_, [](const RunningTask& t) { return PyObject_IsTrue(nb::getattr(t.task, "done").ptr()) == 1; });
+}
+
+void ScriptHost::stopTasks(bool all) {
+    std::vector<RunningTask> ended;
+    std::erase_if(tasks_, [&](const RunningTask& t) {
+        if (!all && !(t.next->asleep && t.next->asleep->gone)) return false;
+        ended.push_back(t);
+        return true;
+    });
+    for (const RunningTask& t : ended) {  // what stands behind finally in them is still done
+        const Call call(this, t.next->folder);
+        try {
+            t.task.attr("stop")();
+        } catch (nb::python_error& e) {
+            e.restore();
+            const Problem p = takeProblem();
+            if (!all) report(0, p);
+        }
+    }
+    if (all) tasks_.clear();
 }
 
 void ScriptHost::keep(Registered r) {
@@ -307,13 +357,13 @@ void ScriptHost::setSharedData(nb::handle dict) {
     data_ = nb::borrow(dict);
 }
 
-ScriptHost::json ScriptHost::encode(const std::vector<Instance*>& instances, const std::vector<std::shared_ptr<Later>>& functions, bool carry, std::vector<std::string>& problems) {
+ScriptHost::json ScriptHost::encode(const std::vector<Instance*>& instances, const std::vector<std::shared_ptr<Later>>& functions, nb::handle tasks, bool carry, std::vector<std::string>& problems) {
     const Call call(this, {});
     try {
         nb::list scripts, callbacks;
         for (const Instance* i : instances) scripts.append(i->self);
         for (const auto& f : functions) callbacks.append(nb::borrow(f->f));
-        const auto [text, found] = nb::cast<std::pair<std::string, std::vector<std::string>>>(helper("_save")(scripts, callbacks, sharedData(), carry));
+        const auto [text, found] = nb::cast<std::pair<std::string, std::vector<std::string>>>(helper("_save")(scripts, callbacks, sharedData(), carry, tasks));
         problems.insert(problems.end(), found.begin(), found.end());
         return json::parse(text);
     } catch (nb::python_error& e) {
@@ -325,7 +375,7 @@ ScriptHost::json ScriptHost::encode(const std::vector<Instance*>& instances, con
 ScriptHost::json ScriptHost::data(std::vector<std::string>& problems) {
     if (!data_.is_valid()) return kept_;
     try {
-        return encode({}, {}, true, problems);
+        return encode({}, {}, nb::list(), true, problems);
     } catch (const std::exception& e) {
         problems.push_back(e.what());
         return nullptr;
@@ -365,9 +415,20 @@ ScriptHost::json ScriptHost::save(std::vector<std::string>& problems) {
         functions.push_back(std::move(f));
         (r.timer ? timers : listeners).push_back(std::move(j));
     }
-    const bool any = !running.empty() || !functions.empty() || data_.is_valid();
+    nb::object tasks;  // each with the number of the script that has begun it, or -1. Python may not even run
+    if (!tasks_.empty()) stopTasks(false);
+    if (!tasks_.empty()) {
+        const Call call(this, {});
+        nb::list   list;
+        for (const RunningTask& t : tasks_) {
+            const auto from = std::find_if(running.begin(), running.end(), [&](const Instance* i) { return i->asleep == t.next->asleep; });
+            list.append(nb::make_tuple(from == running.end() ? -1 : static_cast<int>(from - running.begin()), t.task));
+        }
+        tasks = list;
+    }
+    const bool any = !running.empty() || !functions.empty() || !tasks_.empty() || data_.is_valid();
     json       state;
-    if (any) state = encode(running, functions, false, problems);
+    if (any) state = encode(running, functions, tasks.is_valid() ? tasks : nb::object(nb::list()), false, problems);
     return {{"instances", std::move(instances)}, {"timers", std::move(timers)}, {"listeners", std::move(listeners)}, {"state", std::move(state)}, {"kept", any ? json() : kept_}};
 }
 
@@ -381,6 +442,13 @@ void ScriptHost::restore(const json& saved, std::vector<Instance*>& made) {
     auto [functions, data, problems] = nb::cast<std::tuple<std::vector<nb::object>, nb::object, std::vector<std::string>>>(helper("_restore")(state.dump(), scripts));
     data_ = data;
     for (const std::string& p : problems) runtime_.game().log(p);
+    for (const auto& [script, task] : nb::cast<std::vector<std::pair<int, nb::object>>>(helper("_restore_tasks")(state.dump()))) {
+        const Instance* from = script < 0 ? nullptr : made.at(static_cast<size_t>(script));
+        if (script >= 0 && !from) continue;
+        keepTask(task);
+        Later& next = *tasks_.back().next;
+        if (from) next.asleep = from->asleep, next.folder = from->module ? from->module->folder : std::filesystem::path();
+    }
     const auto later = [&](const json& j) -> std::shared_ptr<Later> {
         const nb::object f = functions.at(j.at("function").get<size_t>());
         if (f.is_none()) return nullptr;
@@ -520,7 +588,7 @@ void ScriptHost::changed(EntityId entity) {
         }
     }
     for (Instance* i : before) {
-        i->gone = true;
+        i->gone = i->asleep->gone = true;
         swept_  = false;
     }
     byEntity_[entity] = now;
@@ -635,17 +703,30 @@ void ScriptHost::sweep() {
     swept_ = true;
 }
 
+bool ScriptHost::steps() const {
+    return std::any_of(instances_.begin(), instances_.end(), [](const auto& i) { return i->callbacks[FixedUpdate].is_valid() && !i->gone; });
+}
+void ScriptHost::step(float seconds) {
+    std::string error;
+    if (scripting::start(error)) callEach(FixedUpdate, seconds);
+}
+
 void ScriptHost::update(float deltaSeconds) {
-    if (instances_.empty()) return;
+    if (instances_.empty() && tasks_.empty()) return;
     std::string error;
     if (!scripting::start(error)) return;
+    callEach(Update, deltaSeconds);
+    updateTasks();
+}
+
+void ScriptHost::callEach(Callback callback, float deltaSeconds) {
     {
         const Depth      depth(depth_);
         const nb::float_ dt(static_cast<double>(deltaSeconds));
         for (size_t n = 0; n < instances_.size(); ++n) {  // scripts may add some
             Instance& i = *instances_[n];
             // Its entity may have been removed in this frame, by a timer or another script; on_destroy() comes later.
-            if (!i.gone && i.callbacks[Update].is_valid() && runtime_.scene().findById(i.entity) != entt::null) call(i, Update, dt);
+            if (!i.gone && i.callbacks[callback].is_valid() && runtime_.scene().findById(i.entity) != entt::null) call(i, callback, dt);
         }
     }
     sweep();
@@ -708,7 +789,7 @@ void ScriptHost::event(const oryn::Event& e) {
             call(*i, callback, argument);
         }
         if (callback == Destroy) {
-            for (Instance* i : list) i->gone = true;
+            for (Instance* i : list) i->gone = i->asleep->gone = true;
             byEntity_.erase(side);
             swept_ = false;
         }

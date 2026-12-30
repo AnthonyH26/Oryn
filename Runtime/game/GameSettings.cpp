@@ -44,6 +44,7 @@ std::vector<GameSetting> GameSettings::builtIn() {
             amount(kSensitivity, "Camera speed", 1.0, 0.1, 3.0),
             toggle(kInvertX, "Invert left and right", false),
             toggle(kInvertY, "Invert up and down", false),
+            toggle(kVibration, "Vibration", true),
             {kKeys, "Keys", Kind::Keys}};
 }
 

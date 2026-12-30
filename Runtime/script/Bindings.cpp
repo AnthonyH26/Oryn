@@ -15,6 +15,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <set>
 
@@ -251,6 +252,31 @@ glm::quat orientation(const glm::vec3& rotation) {
     return t.orientation();
 }
 
+std::vector<PyEntity> many(const std::vector<oryn::Entity>& all) {
+    std::vector<PyEntity> list;
+    for (const oryn::Entity& e : all) list.push_back({e.id(), host().serial()});
+    return list;
+}
+std::optional<PyHit> hitOf(const std::optional<oryn::Hit>& hit) {
+    if (!hit) return std::nullopt;
+    return PyHit{optional(hit->entity), hit->point, hit->normal, hit->distance};
+}
+Probe probe(float radius, const std::optional<glm::vec3>& box, const glm::vec3& rotation) {
+    if (!box && !(finite(radius) > 0.0f)) throw nb::value_error("the radius must be more than 0");
+    if (box && !(finite(*box).x > 0.0f && box->y > 0.0f && box->z > 0.0f)) throw nb::value_error("the box must be larger than 0 along each side");
+    return {radius, box.value_or(glm::vec3(0.0f)), orientation(rotation)};
+}
+Tags tagsOf(nb::handle value) {
+    Tags tags;
+    if (value.is_none()) return tags;
+    if (nb::isinstance<nb::str>(value)) throw nb::type_error("tags are a list, such as [\"enemy\"]");
+    for (const nb::handle x : value) {
+        if (!nb::isinstance<nb::str>(x)) throw nb::type_error("a tag is a text");
+        tags.add(nb::cast<std::string>(x));
+    }
+    return tags;
+}
+
 glm::vec3 safeNormal(const glm::vec3& v) {
     const float length = glm::length(v);
     return length > 1e-12f ? v / length : glm::vec3(0.0f);
@@ -275,6 +301,10 @@ nb::object spawn(std::optional<std::string> shape, const glm::vec3& position, co
     }
     for (const auto& [k, v] : components) {
         const std::string key = camel(nb::cast<std::string>(k));
+        if (key == "tags") {
+            if (Tags tags = tagsOf(v); !tags.names.empty()) d.get<Tags>() = std::move(tags);
+            continue;
+        }
         propertiesOf(key);
         j[key] = componentJson(key, v);
     }
@@ -296,6 +326,11 @@ oryn::Entity PyEntity::get() const {
 nb::object wrap(const oryn::Entity& e) { return e.exists() ? nb::cast(PyEntity{e.id(), host().serial()}) : nb::none(); }
 
 nb::object toPython(const ScriptValue& value, bool integer) {
+    if (const ScriptList* list = std::get_if<ScriptList>(&value)) {
+        nb::list out;
+        for (const ScriptItem& item : list->items) out.append(toPython(toValue(item), integer));
+        return out;
+    }
     if (const bool* b = std::get_if<bool>(&value)) return nb::bool_(*b);
     if (const double* d = std::get_if<double>(&value)) return integer ? nb::object(nb::int_(static_cast<int64_t>(std::llround(*d)))) : nb::object(nb::float_(*d));
     if (const std::string* s = std::get_if<std::string>(&value)) return nb::str(s->c_str(), s->size());
@@ -479,6 +514,16 @@ NB_MODULE(oryn, m) {
         .def("__hash__", [](const PyEntity& e) { return e.id; })
         .def("__repr__", [](const PyEntity& e) { return e.get().exists() ? "<Entity " + std::to_string(e.id) + " \"" + e.get().name() + "\">" : "<Entity that is gone>"; })
         .def_prop_rw("name", [](const PyEntity& e) { return e.get().name(); }, [](const PyEntity& e, const std::string& v) { e.get().setName(v); })
+        .def_prop_rw("tags", [](const PyEntity& e) {
+                const auto tags = e.get().get<Tags>();
+                return nb::tuple(nb::cast(tags ? tags->names : std::vector<std::string>{})); },
+            [](const PyEntity& e, nb::handle value) {
+                const Tags tags = tagsOf(value);
+                if (tags.names.empty()) e.get().remove<Tags>();
+                else e.get().set(tags); }, nb::for_setter(nb::arg("value").none()))
+        .def("has_tag", [](const PyEntity& e, const std::string& tag) { return e.get().hasTag(tag); }, "tag"_a)
+        .def("add_tag", [](const PyEntity& e, const std::string& tag) { e.get().setTag(tag); }, "tag"_a)
+        .def("remove_tag", [](const PyEntity& e, const std::string& tag) { e.get().setTag(tag, false); }, "tag"_a)
         .def_prop_rw("position", [](const PyEntity& e) { return e.get().position(); }, [](const PyEntity& e, const glm::vec3& v) { e.get().setPosition(finite(v)); })
         .def_prop_rw("rotation", [](const PyEntity& e) { return degrees(e.get().rotation()); }, [](const PyEntity& e, const glm::vec3& v) { e.get().setRotation(orientation(v)); })
         .def_prop_rw("scale", [](const PyEntity& e) { return e.get().scale(); }, [](const PyEntity& e, const glm::vec3& v) { e.get().setScale(finite(v)); })
@@ -575,6 +620,8 @@ NB_MODULE(oryn, m) {
         .def_ro("name", &oryn::SavedGame::name).def_ro("scene", &oryn::SavedGame::scene).def_ro("date", &oryn::SavedGame::date).def_ro("time", &oryn::SavedGame::time);
 
     // For Helpers.py.
+    m.def("_keep", [](nb::handle task) { host().keepTask(task); });
+    m.def("_between", [](const glm::vec3& a, const glm::vec3& b, float t) { return degrees(glm::slerp(orientation(a), orientation(b), t)); });
     m.def("_entity", [](EntityId id) { return PyEntity{id, host().serial()}; });
     m.def("_component", [](EntityId id, const std::string& key) {
         propertiesOf(key);
@@ -616,10 +663,26 @@ NB_MODULE(oryn, m) {
         .def("off", [](const PyGame&, oryn::ListenerId listener) { game().off(listener); }, "listener"_a)
         .def("raycast", [](const PyGame&, const glm::vec3& origin, const glm::vec3& direction, float distance, std::optional<PyEntity> ignored,
                            std::optional<std::vector<std::string>> layers) -> std::optional<PyHit> {
-                const auto hit = game().raycast(finite(origin), finite(direction), finite(distance), ignored ? ignored->get() : oryn::Entity(), layers.value_or(std::vector<std::string>{}));
-                if (!hit) return std::nullopt;
-                return PyHit{optional(hit->entity), hit->point, hit->normal, hit->distance}; },
+                return hitOf(game().raycast(finite(origin), finite(direction), finite(distance), ignored ? ignored->get() : oryn::Entity(), layers.value_or(std::vector<std::string>{}))); },
             "origin"_a, "direction"_a, "distance"_a = 1000.0f, "ignored"_a = nb::none(), "layers"_a = nb::none())
+        .def("sweep", [](const PyGame&, const glm::vec3& origin, const glm::vec3& direction, float distance, float radius, std::optional<glm::vec3> box, const glm::vec3& rotation,
+                         std::optional<PyEntity> ignored, std::optional<std::vector<std::string>> layers) {
+                return hitOf(game().sweep(probe(radius, box, rotation), finite(origin), finite(direction), finite(distance), ignored ? ignored->get() : oryn::Entity(), layers.value_or(std::vector<std::string>{}))); },
+            "origin"_a, "direction"_a, "distance"_a = 1000.0f, "radius"_a = 0.5f, "box"_a = nb::none(), "rotation"_a = nb::make_tuple(0, 0, 0), "ignored"_a = nb::none(), "layers"_a = nb::none())
+        .def("overlap", [](const PyGame&, const glm::vec3& at, float radius, std::optional<glm::vec3> box, const glm::vec3& rotation, std::optional<PyEntity> ignored, std::optional<std::vector<std::string>> layers) {
+                return many(game().overlap(probe(radius, box, rotation), finite(at), ignored ? ignored->get() : oryn::Entity(), layers.value_or(std::vector<std::string>{}))); },
+            "at"_a, "radius"_a = 0.5f, "box"_a = nb::none(), "rotation"_a = nb::make_tuple(0, 0, 0), "ignored"_a = nb::none(), "layers"_a = nb::none())
+        .def("tagged", [](const PyGame&, const std::string& tag, std::optional<glm::vec3> near_, std::optional<float> radius) {
+                if (radius && !near_) throw nb::value_error("radius needs near, the place around which to look");
+                return many(near_ ? game().tagged(tag, finite(*near_), radius.value_or(FLT_MAX)) : game().tagged(tag)); }, "tag"_a, "near"_a = nb::none(), "radius"_a = nb::none())
+        .def("draw_line", [](const PyGame&, const glm::vec3& a, const glm::vec3& b, const glm::vec3& color, float seconds) { game().drawLine(finite(a), finite(b), finite(color), finite(seconds)); },
+            "start"_a, "end"_a, "color"_a = nb::make_tuple(1.0f, 0.9f, 0.1f), "seconds"_a = 0.0f)
+        .def("draw_sphere", [](const PyGame&, const glm::vec3& at, float radius, const glm::vec3& color, float seconds) { game().drawProbe(probe(radius, std::nullopt, glm::vec3(0.0f)), finite(at), finite(color), finite(seconds)); },
+            "center"_a, "radius"_a = 0.5f, "color"_a = nb::make_tuple(1.0f, 0.9f, 0.1f), "seconds"_a = 0.0f)
+        .def("draw_box", [](const PyGame&, const glm::vec3& at, const glm::vec3& size, const glm::vec3& rotation, const glm::vec3& color, float seconds) { game().drawProbe(probe(1.0f, size, rotation), finite(at), finite(color), finite(seconds)); },
+            "center"_a, "size"_a = nb::make_tuple(1, 1, 1), "rotation"_a = nb::make_tuple(0, 0, 0), "color"_a = nb::make_tuple(1.0f, 0.9f, 0.1f), "seconds"_a = 0.0f)
+        .def("draw_text", [](const PyGame&, const glm::vec3& at, nb::handle text, const glm::vec3& color, float seconds) { game().drawText(finite(at), nb::cast<std::string>(nb::str(text)), finite(color), finite(seconds)); },
+            "at"_a, "text"_a, "color"_a = nb::make_tuple(1, 1, 1), "seconds"_a = 0.0f)
         .def("find_path", [](const PyGame&, const glm::vec3& from, const glm::vec3& to) { return game().findPath(finite(from), finite(to)); }, "start"_a, "end"_a)
         .def("nearest_walkable", [](const PyGame&, const glm::vec3& point) { return game().nearestWalkable(finite(point)); }, "point"_a)
         .def("random_walkable", [](const PyGame&, const glm::vec3& around, float radius) { return game().randomWalkable(finite(around), finite(radius)); }, "around"_a, "radius"_a)
@@ -720,6 +783,8 @@ NB_MODULE(oryn, m) {
         .def("released", [](const PyInput& i, const std::string& a) { return i.get().released(a); }, "action"_a)
         .def("value", [pair](const PyInput& i, const std::string& a) { return pair(i.get().value(a)); }, "action"_a)
         .def("motion", [pair](const PyInput& i, const std::string& a) { return pair(i.get().motion(a)); }, "action"_a)
+        .def("vibrate", [](const PyInput& i, float strong, float weak, float seconds) {
+                if (!i.entity || PyEntity{i.entity, i.game}.get().mine()) game().vibrate(finite(strong), finite(weak), finite(seconds)); }, "strong"_a = 0.5f, "weak"_a = 0.5f, "seconds"_a = 0.2f)
         .def_prop_ro("aim", [](const PyInput& i) { return i.get().aim(); });
 
     m.attr("game")  = nb::cast(PyGame{});

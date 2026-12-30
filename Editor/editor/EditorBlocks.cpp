@@ -19,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <ctime>
+#include <set>
 #include <string_view>
 
 namespace {
@@ -907,6 +908,46 @@ void Editor::drawArea(entt::entity e) {
     bool   there = true;
     if (runtime_) for (const Areas::Info& i : runtime_->areas().list()) if (i.id == scene_.id(e)) count = i.entities, there = i.loaded;
     ImGui::TextDisabled("%s", (count ? std::to_string(count) + (count == 1 ? " object" : " objects") + (there ? "" : ", not loaded now") : "Drag objects onto this one to put them into it.").c_str());
+}
+
+void Editor::drawTags(entt::entity e) {
+    Tags& tags = *scene_.find<Tags>(e);
+    ImGui::PushID("tags");
+    // As many beside each other as fit; a click takes one away.
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x, gap = ui::px(4);
+    int         removed = -1;
+    for (size_t i = 0; i < tags.names.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const std::string text = tags.names[i] + "  x";
+        if (i && ImGui::GetItemRectMax().x + gap + ImGui::CalcTextSize(text.c_str()).x + ImGui::GetStyle().FramePadding.x * 2.0f < right) ImGui::SameLine(0.0f, gap);
+        if (ImGui::Button((text + "###tag").c_str())) removed = static_cast<int>(i);
+        ImGui::SetItemTooltip("Take this tag away");
+        ImGui::PopID();
+    }
+    if (removed >= 0) tags.names.erase(tags.names.begin() + removed);
+
+    const float add = ui::px(28);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - add * 2.0f - gap * 2.0f);
+    const auto take = [&](const std::string& name) {
+        const size_t first = name.find_first_not_of(' '), last = name.find_last_not_of(' ');
+        if (first != std::string::npos) tags.add(name.substr(first, last - first + 1));
+    };
+    bool done = ImGui::InputTextWithHint("##new", "New tag, such as enemy", &newTag_, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine(0.0f, gap);
+    done |= ImGui::Button("+", ImVec2(add, 0));
+    ImGui::SetItemTooltip("Add this tag");
+    if (done) take(newTag_), newTag_.clear();
+    ImGui::SameLine(0.0f, gap);
+    if (ImGui::ArrowButton("##known", ImGuiDir_Down)) ImGui::OpenPopup("##known tags");
+    ImGui::SetItemTooltip("Tags of other objects");
+    if (ImGui::BeginPopup("##known tags")) {
+        std::set<std::string> known;
+        for (const auto [other, t] : scene_.registry().view<const Tags>().each()) for (const std::string& n : t.names) if (!tags.has(n)) known.insert(n);
+        if (known.empty()) ImGui::TextDisabled("There are no others in this scene");
+        for (const std::string& n : known) if (ImGui::MenuItem(n.c_str())) take(n);
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
 }
 
 void Editor::drawCheck() {

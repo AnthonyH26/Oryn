@@ -31,6 +31,7 @@ const std::pair<const char*, std::vector<Row>> kTable[] = {
     {"Events", {
         {'e', "start", "When the game starts", "", "", "start", "Also when the object is created during the game"},
         {'e', "update", "In each frame", "", "seconds:number=dt", "update", "Many times per second. Multiply speeds by the seconds since the last time"},
+        {'e', "fixed_update", "In each physics step", "", "seconds:number=dt", "fixed_update", "Always 60 times per second. For what pushes bodies again and again, with Force"},
         {'e', "every", "Every few seconds", "seconds:number!=1", "", "", "Again and again, first after this time"},
         {'e', "pressed", "When a key goes down", "action:text!=Jump", "", "update: self.entity.input.pressed({action})", "An action of View > Input Mapping, such as Jump"},
         {'e', "held", "While a key is held", "action:text!=Jump", "seconds:number=dt", "update: self.entity.input.held({action})", "In each frame, as long as an action of View > Input Mapping is held"},
@@ -80,6 +81,11 @@ const std::pair<const char*, std::vector<Row>> kTable[] = {
         {'v', "children", "Children", "entity:entity", "list:any=$", "{entity}.children", "For For each"},
         {'v', "entities", "All objects", "", "list:any=$", "game.entities", "For For each"},
         {'v', "named", "All that are called", "begins:text", "list:any=$", "[e for e in game.entities if e.name.startswith({begins})]", "Those whose names begin like this, such as Gem for Gem 1 and Gem 2"},
+        {'v', "tagged", "All with tag", "tag:text=enemy", "list:any=$", "game.tagged({tag})", "For For each. Tags are given in the Inspector"},
+        {'v', "tagged_near", "All with tag near", "tag:text=enemy, around:vector, radius:number=10", "list:any=$, nearest:entity=$[0] if $ else None", "game.tagged({tag}, {around}, {radius})", "The nearest first"},
+        {'v', "has_tag", "Has tag", "entity:entity, tag:text=enemy", "yes:bool=$", "{entity}.has_tag({tag})", ""},
+        {'a', "set_tag", "Give tag", "entity:entity, tag:text=enemy", "", "{entity}.add_tag({tag})", ""},
+        {'a', "remove_tag", "Take tag away", "entity:entity, tag:text=enemy", "", "{entity}.remove_tag({tag})", ""},
         {'a', "spawn", "Create object", "shape:text!=Sphere{Cube|Sphere|Cylinder|Cone|Plane|Torus}, position:vector=[0 1 0], size:vector=[1 1 1], color:vector=[1 0.5 0.1], name:text", "entity:entity=$", "$ = game.spawn({shape}, {position}, scale={size}, name={name}, material={\"color\": {color}})", "A new body that falls. For anything else, use Place prefab"},
         {'a', "place", "Place prefab", "file:text!=../prefabs/Crate.prefab, position:vector, rotation:vector", "entity:entity=$", "$ = game.place({file}, {position}, {rotation})", "A copy of a prefab. The file is relative to this one"},
         {'a', "clone", "Clone", "entity:entity", "entity:entity=$", "$ = game.clone({entity})", "With everything beneath it, at the same place"},
@@ -93,6 +99,8 @@ const std::pair<const char*, std::vector<Row>> kTable[] = {
         {'a', "set_position", "Set position", "entity:entity, position:vector", "", "{entity}.position = {position}", "At once, through everything in the way"},
         {'a', "move", "Move by", "entity:entity, by:vector=[0 0 0]", "", "{entity}.position += {by}", "In each frame, multiply it by the seconds"},
         {'a', "move_towards", "Move towards", "entity:entity, goal:vector, distance:number=0.1", "", "{entity}.position = {entity}.position.towards({goal}, {distance})", "This much closer, but not beyond. In each frame: speed times seconds"},
+        {'a', "move_over_time", "Move over time", "entity:entity, goal:vector, seconds:number=1, ease:text!=smooth{linear|smooth|in|out}", "", "{entity}.move_to({goal}, {seconds}, {ease})", "Goes on at once; add Wait to go on when it is there"},
+        {'a', "turn_over_time", "Turn over time", "entity:entity, degrees:vector, seconds:number=1, ease:text!=smooth{linear|smooth|in|out}", "", "{entity}.turn_to({degrees}, {seconds}, {ease})", "To this rotation, the shortest way. Goes on at once"},
         {'v', "rotation", "Rotation", "entity:entity", "degrees:vector=$", "{entity}.rotation", ""},
         {'a', "set_rotation", "Set rotation", "entity:entity, degrees:vector", "", "{entity}.rotation = {degrees}", ""},
         {'a', "rotate", "Turn by", "entity:entity, axis:vector=[0 1 0], degrees:number=90", "", "{entity}.rotate({axis}, {degrees})", "Around an axis of the world. In each frame, multiply the degrees by the seconds"},
@@ -116,6 +124,8 @@ const std::pair<const char*, std::vector<Row>> kTable[] = {
         {'a', "sound_at", "Play sound file at", "file:text!=../sounds/pickup.wav, position:vector, volume:number=1", "", "game.play_sound({file}, {volume}, position={position})", "Heard from there"},
         {'a', "play", "Play animation", "entity:entity, state:text!, fade:number=0.2", "", "{entity}.play({state}, {fade})", "A state or a clip"},
         {'a', "set_parameter", "Set animation parameter", "entity:entity, name:text!, value:number=1", "", "{entity}.set_parameter({name}, {value})", "See View > Animation"},
+        {'a', "change_over_time", "Change over time", "entity:entity, property:text!=light.intensity, to:any=0, seconds:number=1, ease:text!=smooth{linear|smooth|in|out}", "", "{entity}.change({property}, {to}, {seconds}, {ease})", "Any number, vector or colour, such as ui.opacity to let it fade. Goes on at once"},
+        {'a', "vibrate", "Vibrate", "strong:number=0.5, weak:number=0.5, seconds:number=0.2", "", "self.entity.input.vibrate({strong}, {weak}, {seconds})", "The gamepad, unless the player has turned that off"},
         {'a', "burst", "Burst of particles", "entity:entity, count:number=30", "", "{entity}.burst(int({count}))", "Of its Particles component"},
         {'a', "set_color", "Set colour", "entity:entity, color:vector=[1 0.5 0.1]", "", "{entity}.material.color = {color}", "Red, green and blue, from 0 to 1"},
         {'a', "set_light", "Set light", "entity:entity, intensity:number=10", "", "{entity}.light.intensity = {intensity}", ""},
@@ -135,6 +145,12 @@ const std::pair<const char*, std::vector<Row>> kTable[] = {
         {'a', "log", "Print", "text:text=Hello", "", "print({text})", "Writes to View > Game Events, to find mistakes"},
         {'v', "raycast", "Look for a body", "from:vector, direction:vector=[0 -1 0], distance:number=10, ignored:entity", "hit:bool=$ is not None, entity:entity=$.entity if $ else None, point:vector=$.point if $ else Vec3(), distance:number=$.distance if $ else 0",
             "game.raycast({from}, {direction}, {distance}, {ignored})", "The first one on the way from a place in a direction"},
+        {'v', "sweep", "Look with a ball", "from:vector, direction:vector=[0 -1 0], distance:number=10, radius:number=0.5, ignored:entity", "hit:bool=$ is not None, entity:entity=$.entity if $ else None, point:vector=$.point if $ else Vec3(), distance:number=$.distance if $ else 0.0",
+            "game.sweep({from}, {direction}, {distance}, {radius}, ignored={ignored})", "The first body that a ball meets on this way"},
+        {'v', "overlap", "All bodies near", "around:vector, radius:number=3, ignored:entity", "list:any=$", "game.overlap({around}, {radius}, ignored={ignored})", "All whose bodies reach into this ball, such as what an explosion reaches"},
+        {'a', "draw_line", "Draw line", "start:vector, end:vector, color:vector=[1 0.9 0.1], seconds:number=0", "", "game.draw_line({start}, {end}, {color}, {seconds})", "To find mistakes: only seen in the editor. 0 seconds: in this frame"},
+        {'a', "draw_ball", "Draw ball", "center:vector, radius:number=0.5, color:vector=[1 0.9 0.1], seconds:number=0", "", "game.draw_sphere({center}, {radius}, {color}, {seconds})", "To find mistakes: only seen in the editor"},
+        {'a', "draw_text", "Draw text", "at:vector, text:any, color:vector=[1 1 1], seconds:number=0", "", "game.draw_text({at}, {text}, {color}, {seconds})", "To find mistakes: only seen in the editor"},
         {'v', "key_value", "Stick or keys", "action:text!=Move", "right:number=$[0], forward:number=$[1]", "self.entity.input.value({action})", "-1 to 1"},
         {'v', "key_held", "Key is held", "action:text!=Sprint", "yes:bool=$", "self.entity.input.held({action})", ""},
         {'v', "aim", "Where the player looks", "", "direction:vector=$", "self.entity.input.aim", ""},
@@ -395,7 +411,7 @@ private:
         std::set<std::string> names;
         for (const Variable& v : g_.variables) {
             if (!isWord(v.name, false)) problemLater(0, "the variable \"" + v.name + "\" needs another name: only letters, digits and _, and not a word of Python");
-            else if (v.name == "entity" || v.name == "everywhere" || v.name == "shared" || v.name.starts_with("_") || v.name.starts_with("on_") || v.name == "start" || v.name == "update") problemLater(0, "a variable cannot be called \"" + v.name + "\"");
+            else if (v.name == "entity" || v.name == "everywhere" || v.name == "shared" || v.name.starts_with("_") || v.name.starts_with("on_") || v.name == "start" || v.name == "update" || v.name == "fixed_update") problemLater(0, "a variable cannot be called \"" + v.name + "\"");
             if (!names.insert(v.name).second) problemLater(0, "two variables are called \"" + v.name + "\"");
         }
     }
@@ -810,7 +826,7 @@ private:
             }
             if (k->id == "function") {
                 const std::string name = literal(*k->input("name"), valueOf(n, "name"), n.id), runs = literal(*k->input("runs"), valueOf(n, "runs"), n.id);
-                if (!functions.insert(name).second || name.starts_with("_") || name.starts_with("on_") || name == "start" || name == "update" || name.find('.') != std::string::npos ||
+                if (!functions.insert(name).second || name.starts_with("_") || name.starts_with("on_") || name == "start" || name == "update" || name == "fixed_update" || name.find('.') != std::string::npos ||
                     std::any_of(g_.variables.begin(), g_.variables.end(), [&](const Variable& v) { return v.name == name; })) problem(n.id, "the function needs another name");
                 own.push_back({name + "(self, value=None)", runs == "\"on the server\"" ? "@on_server" : runs == "\"on the server, anybody\"" ? "@on_server(anybody=True)" : runs == "\"for everybody\"" ? "@on_everybody" : runs == "\"for its owner\"" ? "@on_owner" : "", {}, n.id});
                 body_ = &own.back().lines;
@@ -893,7 +909,7 @@ private:
         for (const Key& k : kept_) put("    _" + k.second + "_" + std::to_string(k.first) + " = None");
         for (const std::string& name : order) {
             const Lines& l = hosts[name];
-            write(name + (name == "update" ? "(self, dt)" : name == "start" || name == "on_destroy" || name == "on_load" || name == "__init__" ? "(self)" : "(self, event)"), l);
+            write(name + (name == "update" || name == "fixed_update" ? "(self, dt)" : name == "start" || name == "on_destroy" || name == "on_load" || name == "__init__" ? "(self)" : "(self, event)"), l);
         }
         for (const Own& o : own) write(o.head, o.lines, o.node, o.above);
         if (order.empty() && own.empty() && g_.variables.empty() && state_.empty()) put("    pass");

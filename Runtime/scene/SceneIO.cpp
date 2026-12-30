@@ -142,11 +142,27 @@ template <> constexpr const char* kKey<NetworkObject>    = "network";
 template <> constexpr const char* kKey<PrefabPart>       = "prefab";
 template <> constexpr const char* kKey<Area>             = "area";
 template <> constexpr const char* kKey<Decal>            = "decal";
+template <> constexpr const char* kKey<Tags>             = "tags";
 template <> constexpr const char* kKey<Locked>           = "locked";
 template <> constexpr const char* kKey<Hidden>           = "hidden";
 
 json toJson(const Area& c, const std::filesystem::path&) { return {{"distance", c.distance}}; }
 void read(const json& j, Area& c, Context&) { SceneJson::read(j, "distance", c.distance, 1.0f, 100000.0f); }
+
+// The only one that is a list and not an object.
+json toJson(const Tags& c, const std::filesystem::path&) { return c.names; }
+void read(const json& j, Tags& c, Context&) {
+    if (!j.is_array() || j.size() > 100) throw std::runtime_error("\"tags\" must be a list of at most 100 texts");
+    c.names.clear();
+    for (const json& name : j) {
+        if (!name.is_string() || name.get_ref<const std::string&>().empty()) throw std::runtime_error("a tag must be a text that is not empty");
+        c.add(name.get<std::string>());
+    }
+}
+template <typename C>
+void checkShape(const json& j) {
+    if (!std::is_same_v<C, Tags> && !j.is_object()) throw std::runtime_error(std::string("\"") + kKey<C> + "\" must be an object, or null to remove it");
+}
 
 json toJson(const Decal& c, const std::filesystem::path&) { return {{"opacity", c.opacity}, {"angle", c.angle}, {"distance", c.distance}, {"order", c.order}, {"moving", c.moving}}; }
 void read(const json& j, Decal& c, Context&) {
@@ -1163,7 +1179,7 @@ void SceneJson::read(const json& j, EntityData& e, const std::filesystem::path& 
         if (it == j.end()) return;
         auto& c = e.get<C>();
         if (it->is_null()) return c.reset();
-        if (!it->is_object()) throw std::runtime_error(std::string("\"") + kKey<C> + "\" must be an object, or null to remove it");
+        checkShape<C>(*it);
         if (!c) {
             c.emplace();
             if constexpr (std::is_same_v<C, Surface>) *c = defaultSurface(e.get<MeshRenderer>() ? &*e.get<MeshRenderer>() : nullptr);
@@ -1225,7 +1241,7 @@ void SceneJson::setComponent(oryn::Entity entity, const std::string& key, const 
     Components::forEach([&]<typename C>() {
         if (key != kKey<C>) return;
         if (j.is_null()) return entity.remove<C>();
-        if (!j.is_object()) throw std::runtime_error("\"" + key + "\" must be an object, or null to remove it");
+        checkShape<C>(j);
         std::optional<C> c = entity.get<C>();
         if (!c) {
             c.emplace();
@@ -1248,6 +1264,11 @@ json SceneJson::toJson(const ScriptValue& value) {
     }
     if (const std::string* s = std::get_if<std::string>(&value)) return *s;
     if (const glm::vec3* v = std::get_if<glm::vec3>(&value)) return toJson(*v);
+    if (const ScriptList* list = std::get_if<ScriptList>(&value)) {
+        json items = json::array();
+        for (const ScriptItem& item : list->items) items.push_back(toJson(toValue(item)));
+        return {{"list", std::move(items)}};
+    }
     const EntityId id = std::get<EntityRef>(value).id;
     return {{"entity", id ? json(id) : json()}};
 }
@@ -1259,12 +1280,24 @@ void SceneJson::read(const json& j, ScriptValue& value) {
         if (!std::isfinite(d)) throw std::runtime_error("number out of range");
         value = d;
     } else if (j.is_string()) value = j.get<std::string>();
-    else if (j.is_array()) {
+    else if (const bool named = j.is_object() && j.size() == 1 && j.contains("list"); named || (j.is_array() && !(j.size() == 3 && std::all_of(j.begin(), j.end(), [](const json& x) { return x.is_number(); })))) {
+        const json& items = named ? j["list"] : j;
+        if (!items.is_array() || items.size() > 10000) throw std::runtime_error("a list of a script can have at most 10000 items");
+        ScriptList list;
+        for (const json& x : items) {
+            ScriptValue item;
+            read(x, item);
+            if (std::holds_alternative<ScriptList>(item)) throw std::runtime_error("lists of scripts cannot be in each other");
+            std::visit([&](const auto& v) { if constexpr (!std::is_same_v<std::decay_t<decltype(v)>, ScriptList>) list.items.emplace_back(v); }, item);
+            if (list.items.back().index() != list.items.front().index()) throw std::runtime_error("all items in the list of a script must be of one type");
+        }
+        value = std::move(list);
+    } else if (j.is_array()) {
         glm::vec3 v(0.0f);
         read(json{{"value", j}}, "value", v);
         value = v;
     } else if (j.is_object() && j.size() == 1 && j.contains("entity")) value = EntityRef{j["entity"].is_null() ? 0 : j["entity"].get<uint32_t>()};
-    else throw std::runtime_error("the value of a script must be true or false, a number, a text, 3 numbers or {\"entity\": id}");
+    else throw std::runtime_error("the value of a script must be true or false, a number, a text, 3 numbers, {\"entity\": id} or {\"list\": [...]}");
 }
 
 json SceneJson::toJson(const AudioSettings& audio) {

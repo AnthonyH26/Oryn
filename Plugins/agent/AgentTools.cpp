@@ -326,7 +326,7 @@ json makeEntityProperties() {
                 {{"files", {{"type", "array"}, {"maxItems", 100}, {"description", "Replaces the whole list"},
                             {"items", {{"type", "object"}, {"required", {"file"}}, {"additionalProperties", false},
                                        {"properties", {{"file", text(".py or .graph, absolute or relative to the scene file; see list_assets")},
-                                                       {"values", {{"type", "object"}, {"description", "Properties of the script (see read_script) that differ from its defaults: numbers, texts, true/false, [x, y, z], or {\"entity\": name or id}"}}}}}}}}}})},
+                                                       {"values", {{"type", "object"}, {"description", "Properties of the script (see read_script) that differ from its defaults: numbers, texts, true/false, [x, y, z], {\"entity\": name or id}, or for a list {\"list\": [...]} with several of one of these"}}}}}}}}}})},
             {"listener", component("The game is heard from here, instead of from the camera", json::object())},
             {"attachment", component("Follows a bone of its parent, such as a sword a hand. position, rotation and scale are then relative to the bone", {{"bone", text("Name from get_model")}})},
             {"rigidBody", component("Collides while playing, in the shape of the mesh; without a mesh, as an invisible box of size `scale`",
@@ -401,6 +401,7 @@ json makeEntityProperties() {
                                 "scale: width, height and depth of the box in metres, default [1, 1, 0.5]. With a parent that moves, it only covers that",
                 {{"opacity", number("Default 1", 0, 1)}, {"angle", number("Degrees, default 70: surfaces that are turned away further are not covered", 1, 90)}, {"distance", number("Metres from which on it is not seen; 0 (default) = never", 0, 100000)},
                  {"order", {{"type", "integer"}, {"minimum", -1000}, {"maximum", 1000}, {"description", "Higher ones cover lower ones. Default 0"}}}, {"moving", flag("Also covers whatever moves through its box, such as players. Default false")}})},
+            {"tags", {{"type", {"array", "null"}}, {"items", {{"type", "string"}}}, {"maxItems", 100}, {"description", "What it is, such as [\"enemy\"], for scripts to find all of a kind: game.tagged(\"enemy\"). Replaces those that it has"}}},
             {"hidden", component("In the editor, the entity and everything beneath it is not drawn and cannot be clicked, so that it is not in the way: {} hides, null shows it. Games show it, and pictures through cameras of the scene, too.", json::object())},
             {"area", component("For large worlds: in a game, what is beneath this entity is only in the scene while the camera or a player is near; its files are loaded in the background, and freed afterwards. Its scripts pause meanwhile and keep their values. The editor always shows everything. The tool `split_into_areas` makes them for a whole scene",
                 {{"distance", number("Metres from the outermost things in it, default 150", 1, 100000)}})},
@@ -512,7 +513,7 @@ json makeDefinitions() {
     return json::array({
         tool("get_scene", "Get scene", "Returns the entities with their properties, each directly followed by its children, the environment, the camera, and the play and file state. box is the space that an entity takes up in the world, for example to put something beside it. In large scenes, begin with outline, or use the filters; they can be combined.",
              {{"outline", flag("Only id, name, parent, position in the world and the names of the components, and no environment")}, {"search", text("Only entities whose name contains this")},
-              {"has", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", SceneJson::keys()}}}, {"description", "Only entities with all of these components"}}},
+              {"has", {{"type", "array"}, {"items", {{"type", "string"}, {"enum", SceneJson::keys()}}}, {"description", "Only entities with all of these components"}}}, {"tag", text("Only entities with this tag")},
               {"beneath", {{"type", {"string", "integer"}}, {"description", "Only this entity and everything beneath it"}}},
               {"near", {{"type", {"array", "string", "integer"}}, {"items", {{"type", "number"}}}, {"description", "Only entities that reach within `radius` of this place or entity"}}}, {"radius", number("Metres, default 5", 0, 100000)}, {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Skip this many"}}},
               {"limit", {{"type", "integer"}, {"minimum", 0}, {"maximum", 5000}, {"description", "Default 500; \"omitted\" tells how many more there are"}}}},
@@ -743,10 +744,11 @@ json makeDefinitions() {
               {"ask", {{"type", "array"}, {"maxItems", 1000}, {"items", vector2("[x, z]")}, {"description", "Places of which you want to know height, slope and material"}}},
               {"overview", {{"type", "integer"}, {"minimum", 2}, {"maximum", 64}, {"description", "Also returns the heights of a grid of so many places along each side"}}}}, none),
         tool("raycast", "Cast ray",
-             "Returns the first body that a ray hits, such as to find the ground below a point. Only entities with a rigidBody or player count, not triggers. To put something on the ground, `rest` of create_entities is easier.",
+             "Returns the first body that a ray hits, such as to find the ground below a point; with radius or box, what a ball or box of this size meets on the way, or everything whose body is there if there is neither direction nor to. Only entities with a rigidBody or player count, not triggers. To put something on the ground, `rest` of create_entities is easier.",
              {{"rays", {{"type", "array"}, {"maxItems", kMaxBatch}, {"items", {{"type", "object"}, {"additionalProperties", false}, {"properties", {{"from", vector3("")}, {"direction", vector3("")}, {"to", vector3("")}, {"distance", {{"type", "number"}}}}}}}, {"description", "Several at once instead of from, direction and to; the answer has them in the same order"}}},
               {"from", vector3("Start in the world")}, {"direction", vector3("Of any length")}, {"to", vector3("Instead of direction: end in the world")},
               {"distance", number("Default 1000, or as far as `to`", 0.001, 100000)}, {"ignore", entityRef()},
+              {"radius", number("Of a ball instead of a ray, in metres", 0.001, 1000)}, {"box", vector3("Instead: metres along each side of a box")}, {"rotation", vector3("Of the box, in degrees")},
               {"layers", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Only bodies in these collision layers"}}}}, none, true),
         tool("find_path", "Find path",
              "Tells whether and how a character can walk from one place to another, around walls, up stairs and slopes; also to check that a level can be completed. Works while editing, too. Only static bodies and the floor count as ground.",
@@ -1213,6 +1215,7 @@ json AgentTools::getScene(const json& args) const {
     const auto        base   = baseDir(host_.sceneFile());
     int               total  = 0;
     const auto        has    = args.value("has", std::vector<std::string>{});
+    const std::string tag    = args.value("tag", "");
     const auto        known  = SceneJson::keys();
     for (const std::string& key : has) if (std::ranges::find(known, key) == known.end()) throw std::runtime_error("there is no component \"" + key + "\"");
     const entt::entity beneath = args.contains("beneath") ? findEntity(args["beneath"]) : entt::entity{entt::null};
@@ -1227,6 +1230,7 @@ json AgentTools::getScene(const json& args) const {
     for (const entt::entity e : all) {
         if (beneath != entt::null && !scene.isWithin(e, beneath)) continue;
         if (!std::ranges::all_of(has, [&](const std::string& key) { return SceneJson::has(scene, e, key); })) continue;
+        if (!tag.empty()) if (const Tags* tags = scene.find<Tags>(e); !tags || !tags->has(tag)) continue;
         if (near_) {
             const auto own = placement::box(scene, e, false);
             if (scene.has<UiElement>(e) || (own ? own->distance(*near_) : glm::distance(scene.world(e).position, *near_)) > radius) continue;
@@ -1303,7 +1307,10 @@ json AgentTools::resolveTarget(json item) const {
             for (const auto& [key, unused] : script.items()) if (key != "file" && key != "values") throw std::runtime_error("unknown property \"" + key + "\" of a script; allowed: file, values");
             if (!script.contains("values") || !script["values"].is_object()) continue;
             for (auto& [key, value] : script["values"].items()) {
-                if (value.is_object() && value.contains("entity") && !value["entity"].is_null()) value["entity"] = host_.scene().id(findEntity(value["entity"]));
+                const auto resolved = [&](json& v) { if (v.is_object() && v.contains("entity") && !v["entity"].is_null()) v["entity"] = host_.scene().id(findEntity(v["entity"])); };
+                resolved(value);
+                if (value.is_object() && value.contains("list") && value["list"].is_array()) for (json& x : value["list"]) resolved(x);
+                else if (value.is_array()) for (json& x : value) resolved(x);
             }
         }
     }
@@ -1432,13 +1439,21 @@ void change(Scene& scene, entt::entity e, const json& item, const std::filesyste
         if (const std::string problem = animation::problem(*animator, rig); !problem.empty()) throw std::runtime_error(problem + "; see get_model");
     }
     // So do scripts to their properties.
-    if (const Scripts* scripts = scene.find<Scripts>(e); scripts && item.contains("scripts")) {
-        for (const ScriptFile& file : scripts->files) {
+    if (Scripts* scripts = scene.find<Scripts>(e); scripts && item.contains("scripts")) {
+        for (ScriptFile& file : scripts->files) {
             const scripting::ScriptInfo& info = scripting::describe(file.path);
             if (!info.error.empty()) throw std::runtime_error(files::fileName(file.path) + ": " + info.error);
-            for (const auto& [name, value] : file.values) {
+            for (auto& [name, value] : file.values) {
                 const scripting::Property* p = info.find(name);
-                if (p && p->value.index() == value.index()) continue;
+                // Three numbers look like a vector.
+                if (const glm::vec3* v = std::get_if<glm::vec3>(&value); v && p && std::holds_alternative<ScriptList>(p->value) && std::holds_alternative<double>(p->item)) value = ScriptList{{double(v->x), double(v->y), double(v->z)}};
+                if (p && p->fits(value)) continue;
+                if (p && !p->options.empty() && p->value.index() == value.index()) {
+                    std::string options;
+                    for (const std::string& o : p->options) options += (options.empty() ? "" : ", ") + o;
+                    throw std::runtime_error("\"" + name + "\" of " + files::fileName(file.path) + " must be one of: " + options);
+                }
+                if (p && std::holds_alternative<ScriptList>(p->value)) throw std::runtime_error("\"" + name + "\" of " + files::fileName(file.path) + " must be a list whose items are like " + SceneJson::toJson(toValue(p->item)).dump());
                 std::string names;
                 for (const auto& x : info.properties) names += (names.empty() ? "" : ", ") + x.name;
                 if (p) throw std::runtime_error("\"" + name + "\" of " + files::fileName(file.path) + " must be like " + SceneJson::toJson(p->value).dump());
@@ -2271,13 +2286,34 @@ json AgentTools::raycast(const json& args, std::string& summary) const {
         direction = to - from;
         distance  = glm::length(direction);
     }
+    std::optional<Probe> probe;
+    if (args.contains("radius") || args.contains("box")) {
+        if (args.contains("radius") && args.contains("box")) throw std::runtime_error("give either \"radius\" or \"box\"");
+        probe.emplace();
+        SceneJson::read(args, "radius", probe->radius, 0.001f, 1000.0f);
+        SceneJson::read(args, "box", probe->box);
+        if (args.contains("box") && !(glm::min(glm::min(probe->box.x, probe->box.y), probe->box.z) > 0.0f)) throw std::runtime_error("\"box\" must be larger than 0 along each side");
+        Transform turned;
+        SceneJson::read(args, "rotation", turned.rotation);
+        probe->rotation = turned.orientation();
+    } else if (args.contains("rotation")) throw std::runtime_error("\"rotation\" is that of a \"box\"");
+    if (probe && !args.contains("direction") && !args.contains("to")) {
+        const Scene&       scene  = host_.scene();
+        const entt::entity ignore = args.contains("ignore") ? findEntity(args["ignore"]) : entt::entity{entt::null};
+        json               list   = json::array();
+        for (const entt::entity e : (host_.runtime() ? host_.runtime()->physics() : bodies()).overlap(scene, *probe, from, ignore, args.value("layers", std::vector<std::string>{}))) list.push_back({{"id", scene.id(e)}, {"name", scene.name(e)}});
+        summary = "looked at what is in a place";
+        return {{"entities", std::move(list)}};
+    }
     if (glm::length(direction) < 1e-6f) throw std::runtime_error("\"direction\" or \"to\" is needed, and must lead somewhere");
     SceneJson::read(args, "distance", distance, 0.001f, 100000.0f);
     const Scene&          scene  = host_.scene();
     const entt::entity    ignore = args.contains("ignore") ? findEntity(args["ignore"]) : entt::entity{entt::null};
     std::optional<RayHit> hit;
     const auto            layers = args.value("layers", std::vector<std::string>{});
-    if (Runtime* runtime = host_.runtime()) {
+    if (probe) {
+        hit = (host_.runtime() ? host_.runtime()->physics() : bodies()).sweep(scene, *probe, from, direction, distance, ignore, layers);
+    } else if (Runtime* runtime = host_.runtime()) {
         const auto h = runtime->game().raycast(from, direction, distance, ignore == entt::null ? oryn::Entity() : runtime->game().entity(scene.id(ignore)), layers);
         if (h) hit = RayHit{h->entity ? scene.findById(h->entity.id()) : entt::entity{entt::null}, h->point, h->normal, h->distance};
     } else {
@@ -2705,6 +2741,8 @@ json AgentTools::readScript(const std::string& path) const {
     for (const scripting::Property& p : info.properties) {
         json item = {{"name", p.name}, {"default", SceneJson::toJson(p.value)}};
         if (p.integer) item["wholeNumber"] = true;
+        if (!p.options.empty()) item["options"] = p.options;
+        if (std::holds_alternative<ScriptList>(p.value)) item["itemsLike"] = SceneJson::toJson(toValue(p.item));
         if (!p.hint.empty()) item["hint"] = p.hint;
         j["properties"].push_back(std::move(item));
     }

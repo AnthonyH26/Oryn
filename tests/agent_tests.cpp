@@ -725,6 +725,12 @@ static void testGameTools() {
     for (int i = 0; i < 2; ++i) {
         r = call("raycast", {{"from", {0, 1, 0}}, {"to", {0, 1, -20}}, {"ignore", "Hero"}});
         CHECK(!call.failed && r["hit"] == true && r["entity"]["name"] == "Wall" && std::abs(r["distance"].get<double>() - 8.5) < 0.01 && r["normal"][2] == 1.0);
+        r = call("raycast", {{"from", {0, 1, 0}}, {"to", {0, 1, -20}}, {"ignore", "Hero"}, {"radius", 0.5}});
+        CHECK(!call.failed && r["entity"]["name"] == "Wall" && std::abs(r["distance"].get<float>() - 8.0f) < 0.05f);
+        r = call("raycast", {{"from", {0, 1, -9}}, {"box", {1, 1, 1}}});
+        CHECK(!call.failed && r["entities"].size() == 1 && r["entities"][0]["name"] == "Wall");
+        call("raycast", {{"from", {0, 1, -9}}, {"box", {1, 0, 1}}});
+        CHECK(call.failed);
         r = call("raycast", {{"from", {30, 5, 0}}, {"direction", {0, -1, 0}}});
         CHECK(r["entity"] == "floor" && std::abs(r["distance"].get<double>() - 5.0) < 0.01);
         r = call("raycast", {{"from", {30, 5, 0}}, {"direction", {0, 1, 0}}});
@@ -946,6 +952,29 @@ void testScriptTools() {
         call("update_entities", {{"updates", {{{"entity", "Lift"}, {"scripts", files(bad)}}}}});
         CHECK(call.failed && scene.find<Scripts>(lift())->files[0].values.size() == 2);
     }
+
+    // Lists and choices.
+    r = call("write_script", {{"file", "scripts/patrol.py"}, {"source", "from typing import Literal\nfrom oryn import Script, Entity\nclass Patrol(Script):\n    mode: Literal['walk', 'run'] = 'walk'\n    way: list[Entity] = []\n    waits = [1.5]\n"}});
+    CHECK(!call.failed && r["properties"][0]["options"] == json({"walk", "run"}) && r["properties"][1]["itemsLike"].contains("entity") && r["properties"][2]["itemsLike"] == 0.0);
+    const std::string patrol = files::normalized((dir / "scripts" / "patrol.py").string());
+    const auto        given  = [&](const json& values) { return json{{"files", {{{"file", patrol}, {"values", values}}}}}; };
+    call("create_entities", {{"entities", {{{"name", "Guard"}, {"tags", {"enemy", "guard"}}, {"scripts", given({{"mode", "run"}, {"way", {{"list", {{{"entity", "Goal"}}, {{"entity", "Lift"}}}}}}, {"waits", {1, 2, 3}}})}}}}});
+    CHECK(!call.failed && scene.entities().size() == 3);
+    const auto guard = [&] { return scene.entities()[2]; };
+    const auto& values = scene.find<Scripts>(guard())->files[0].values;
+    CHECK(std::get<EntityRef>(std::get<ScriptList>(values.at("way")).items[1]).id == scene.id(lift()) && values.at("waits") == ScriptValue(ScriptList{{1.0, 2.0, 3.0}}));
+    for (const json& bad : {json{{"mode", "fly"}}, json{{"waits", {"a"}}}, json{{"way", {{"list", {{{"entity", "Nobody"}}}}}}}, json{{"waits", {1, "a"}}}}) {
+        call("update_entities", {{"updates", {{{"entity", "Guard"}, {"scripts", given(bad)}}}}});
+        CHECK(call.failed);
+    }
+    r = call("get_scene", {{"tag", "enemy"}});
+    CHECK(r["entities"].size() == 1 && r["entities"][0]["tags"] == json({"enemy", "guard"}));
+    call("update_entities", {{"updates", {{{"entity", "Guard"}, {"tags", nullptr}}}}});
+    CHECK(!call.failed && !scene.has<Tags>(guard()));
+    call("update_entities", {{"updates", {{{"entity", "Guard"}, {"tags", "enemy"}}}}});
+    CHECK(call.failed);
+    call("delete_entities", {{"entities", {"Guard"}}});
+    CHECK(!call.failed && scene.entities().size() == 2);
 
     // Changes and errors in the running game.
     call("step_simulation", {{"seconds", 0.5}});

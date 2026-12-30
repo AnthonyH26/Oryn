@@ -416,6 +416,9 @@ add_library(runtime STATIC
     Runtime/ui/GameUi.cpp
     Runtime/ui/SettingsMenu.cpp)
 engine_settings(runtime)
+if(MSVC)
+    set_source_files_properties(Runtime/runtime/Runtime.cpp PROPERTIES COMPILE_OPTIONS /bigobj)  # many small templates, in Debug
+endif()
 target_include_directories(runtime SYSTEM PRIVATE ${stb_SOURCE_DIR})
 # The font of games' user interfaces, which comes with Dear ImGui, as a list of numbers.
 if(NOT EXISTS ${CMAKE_BINARY_DIR}/generated/fonts/Roboto-Medium.inc)
@@ -605,6 +608,7 @@ add_executable(engine_tests
     tests/animation_bench.cpp
     tests/audio_tests.cpp
     tests/script_tests.cpp
+    tests/gameplay_tests.cpp
     tests/graph_tests.cpp
     tests/measure_tests.cpp
     tests/example_tests.cpp
@@ -626,6 +630,6 @@ target_compile_definitions(engine_tests PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_
 if(MSVC)
     target_compile_options(engine_tests PRIVATE /W4 /permissive- /utf-8 /wd4702)  # 4702: unreachable code in httplib
 endif()
-foreach(suite terrain areas blocks prefabs materials decals gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts graphs measuring examples tools mcp gltf assets compression project)
+foreach(suite terrain areas blocks prefabs materials decals gametests network players calls cheats party picture jobs memory history recovery ecs hierarchy cameras obj io physics joints shapes navigation gameui settings particles saves character game animation audio scripts gameplay graphs measuring examples tools mcp gltf assets compression project)
     add_test(NAME ${suite} COMMAND engine_tests ${suite})
 endforeach()

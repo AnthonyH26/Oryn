@@ -6,6 +6,12 @@
 #include <cmath>
 #include <utility>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <Xinput.h>
+#endif
+
 namespace {
 
 using S = InputSource;
@@ -84,6 +90,23 @@ RawInput InputDevices::read() {
         strongest(S::PadRightTrigger, pad.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] * 0.5f + 0.5f);
     }
     return raw;
+}
+
+// GLFW cannot do it. XInput knows all gamepads that behave like those of an Xbox.
+void InputDevices::vibrate(const glm::vec2& motors) {
+    const glm::vec2 now = focused() ? glm::clamp(motors, 0.0f, 1.0f) : glm::vec2(0.0f);
+    if (now == vibrating_) return;  // asking for gamepads that aren't there takes a while
+    vibrating_ = now;
+#ifdef _WIN32
+    using SetState = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
+    static const SetState set = [] {
+        const HMODULE library = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return library ? reinterpret_cast<SetState>(reinterpret_cast<void*>(GetProcAddress(library, "XInputSetState"))) : nullptr;
+    }();
+    if (!set) return;
+    XINPUT_VIBRATION v{static_cast<WORD>(now.x * 65535.0f), static_cast<WORD>(now.y * 65535.0f)};
+    for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) set(i, &v);
+#endif
 }
 
 void InputDevices::captureMouse(bool captured) {

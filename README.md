@@ -209,6 +209,7 @@ See also [TODO.md](TODO.md).
 | `NetworkObject` | `network` | Shared by all players; see [below](#playing-together) |
 | `Decal` | `decal` | Puts the `material` of the entity onto the surfaces within its box, seen along its -Z, instead of a mesh |
 | `PrefabPart` | `prefab` | Which part of which prefab it is, and what is different about it |
+| `Tags` | `tags` | What it is, such as `["enemy"]`, for scripts and agents to find all of a kind. The only one that is a list |
 | `Locked` | `locked` | Cannot be changed by accident, with everything beneath it. Finished games leave it out |
 | `Hidden` | `hidden` | Not drawn in the editor's own view, with everything beneath it. Finished games leave it out |
 
@@ -440,9 +441,13 @@ class Spinner(Script):
 - **Make one** with *Add component > Scripts > New script...*. It opens in the program that you edit such files with. The file `oryn.pyi` that is
   put beside it describes [everything that scripts can use](Runtime/script/oryn.pyi), for completion and checks in code editors.
 - **Values** at the top of the class that are numbers, texts, true/false, `Vec3` or entities can be set for each object in the Inspector. The comment
-  behind one is its tooltip. Names that start with `_` or are all capitals are left out. The editor reads them without running the file.
-- **Functions** that are called if they exist: `start`, `update`, `on_collision`, `on_collision_end`, `on_trigger_enter`, `on_trigger_exit`,
+  behind one is its tooltip. Lists of these (`way: list[Entity] = []`) and choices (`mode: Literal["easy", "hard"] = "easy"`) work, too. Names that start with `_` or are all capitals are left out. The editor reads them without running the file.
+- **Functions** that are called if they exist: `start`, `update`, `fixed_update` (before each step of the physics), `on_collision`, `on_collision_end`, `on_trigger_enter`, `on_trigger_exit`,
   `on_animation`, `on_sound_end`, `on_arrive`, `on_click`, `on_change`, `on_setting`, `on_joint_break`, `on_load`, `on_destroy`.
+- **Things that take a while**: a function with `yield` in it waits without stopping the game: `yield 1.5`, `yield self.entity.move_to(place, 2)`.
+  `entity.change("light.intensity", 0, seconds=2)` changes any number, vector or colour bit by bit.
+- **Looking around**: `game.raycast`, `game.sweep` (a ball or box that moves along), `game.overlap` (all bodies in a ball or box) and `game.tagged("enemy", near=..., radius=...)`.
+- **To find errors**, `game.draw_line`, `draw_sphere`, `draw_box` and `draw_text` draw into the world, in the editor only (*View > Drawings of Scripts*).
 - **Changes** take effect when the file is saved, also while playing: running scripts get the new functions and keep their values.
 - **Errors** stop only the script that made them. They are shown with file and line in the status bar, in the Inspector and in *View > Game Events*,
   where `print` writes to as well. A script that keeps the game waiting for 3 seconds is stopped, unless it is stuck inside of a library, such as in `time.sleep`.
@@ -475,7 +480,7 @@ events, forces, ray casts, sounds and cameras, and shows nothing of Vulkan, EnTT
 
 - **Libraries**: `runtime` (scene, physics, input, game API) needs no window or GPU; `graphics` (window, renderer) shows it. The editor, the player
   and the tests all use the same `Runtime` class.
-- **Order in a frame**: input, timers, `onUpdate`, scripts, physics, events, cameras, sound.
+- **Order in a frame**: input, timers, `onUpdate`, scripts, physics (with `onStep` before each of its steps), events, cameras, sound.
 - **Changes during the game** are gone when it stops, as in the editor's play mode in general.
 - **Agents** hold down actions with `step_simulation`, act on the running game with `change_game`, and look with `raycast` and `get_events`.
 

@@ -12,6 +12,7 @@ struct Sleep {
     bool     now        = false;  // it runs there, not here
     bool     everywhere = false;  // it says that it runs on all computers
     bool     away       = false;  // its area is not in the scene; see Areas
+    bool     gone       = false;  // the script has been removed
     EntityId entity     = 0;
 };
 
@@ -28,6 +29,7 @@ struct Later {
     Later(const Later&)            = delete;
     Later& operator=(const Later&) = delete;
 
+    bool        idle() const { return asleep && (asleep->now || asleep->away); }
     bool operator()(nb::handle argument = {}) const;  // false after an error, which has been reported
 };
 
@@ -41,6 +43,8 @@ public:
     json                data(std::vector<std::string>& problems) override;
     json                save(std::vector<std::string>& problems) override;
     void                update(float deltaSeconds) override;
+    bool                steps() const override;
+    void                step(float seconds) override;
     void                event(const oryn::Event& e) override;
     void                changed(EntityId entity) override;
     void                away(EntityId entity, bool away) override;
@@ -66,11 +70,12 @@ public:
     oryn::TimerId after(float seconds, nb::handle f);
     oryn::TimerId every(float seconds, nb::handle f);
     oryn::ListenerId on(oryn::Event::Type type, EntityId only, nb::handle f);
+    void          keepTask(nb::handle task);  // a Task of Helpers.py that has begun: goes on in each frame until it is done
     nb::object    sharedData();  // game.data: a dict that is kept when the scene changes
     void          setSharedData(nb::handle dict);
 
 private:
-    enum Callback { Start, Update, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Connected, Disconnected, PlayerJoin, PlayerLeave, Message, Load, Destroy, kCallbacks };
+    enum Callback { Start, Update, FixedUpdate, CollisionBegin, CollisionEnd, TriggerEnter, TriggerExit, Animation, SoundEnd, JointBreak, Arrive, Click, Change, Setting, Connected, Disconnected, PlayerJoin, PlayerLeave, Message, Load, Destroy, kCallbacks };
     static const char* const kNames[kCallbacks];
 
     struct Module {
@@ -101,9 +106,16 @@ private:
     std::function<void()> once(std::shared_ptr<Later> f, oryn::TimerId id);
     std::function<void()> again(std::shared_ptr<Later> f, oryn::TimerId id);
     oryn::ListenerId      listen(std::shared_ptr<Later> f, oryn::Event::Type type, EntityId only, oryn::ListenerId id = 0);  // 0 = a new one
+    struct RunningTask {
+        nb::object             task;
+        std::shared_ptr<Later> next;  // does what is due now
+    };
+    void                  updateTasks();
+    void                  stopTasks(bool all);  // or only those of scripts that are gone
+    void                  callEach(Callback callback, float seconds);
     void                  keep(Registered r);
     void                  restore(const json& saved, std::vector<Instance*>& made);
-    json                  encode(const std::vector<Instance*>& instances, const std::vector<std::shared_ptr<Later>>& functions, bool carry, std::vector<std::string>& problems);
+    json                  encode(const std::vector<Instance*>& instances, const std::vector<std::shared_ptr<Later>>& functions, nb::handle tasks, bool carry, std::vector<std::string>& problems);
 
     Module& load(const std::string& path);
     void    create(Instance& i);
@@ -120,6 +132,7 @@ private:
     std::unordered_map<std::string, Module>               modules_;    // by path
     std::vector<std::unique_ptr<Instance>>                instances_;  // in the order in which they run
     std::unordered_map<EntityId, std::vector<Instance*>>  byEntity_;
+    std::vector<RunningTask>                              tasks_;
     std::vector<Registered>                               registered_;
     size_t                                                registeredLimit_ = 64;  // to clear away what is gone
     nb::object                                            data_;     // game.data, once somebody has asked for it

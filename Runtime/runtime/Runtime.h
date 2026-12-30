@@ -42,6 +42,8 @@ public:
     virtual json data(std::vector<std::string>& problems) = 0;  // what is kept when the scene changes
     virtual json save(std::vector<std::string>& problems) = 0;  // everything, with its timers and listeners
     virtual void update(float deltaSeconds)   = 0;
+    virtual bool steps() const                = 0;  // whether any script wants step()
+    virtual void step(float seconds)          = 0;  // before each step of the physics
     virtual void event(const oryn::Event& e)  = 0;
     virtual void changed(EntityId entity)     = 0;  // it was created, or its component has changed
     // Its area is not in the scene from now on, or again. Its scripts pause meanwhile, and keep their values.
@@ -151,6 +153,9 @@ public:
     const GameUi&         ui() const { return ui_; }
     GameUi&               layoutUi();  // with everything at its current place
     bool                  click(EntityId element, std::string& problem);  // see Game::click()
+    bool                  showsDrawings = true;  // false: what game code draws to find errors is left out
+    const oryn::Drawings& drawings() const { return drawings_; }
+    glm::vec2             vibration() const;  // of the heavy and the light motor of gamepads now, 0 to 1
     CameraDirector&       cameras() { return director_; }
     const CameraDirector& cameras() const { return director_; }
     // Moves the view without advancing the game, after the user turned it.
@@ -233,7 +238,7 @@ private:
     float                              delta_ = 0.0f;
     std::vector<Timer>                 timers_;
     oryn::TimerId                      nextTimer_ = 1;  // also for listeners
-    std::deque<std::function<void()>>  updates_;    // deques, because callbacks may add more
+    std::deque<std::function<void()>>  updates_, steps_;  // deques, because callbacks may add more
     std::deque<Listener>               listeners_;
     bool                               listenersEnded_ = false;
     int                                listenersCheck_ = 0;  // deliveries until those of destroyed entities are looked for; their last events may still come
@@ -245,6 +250,9 @@ private:
     bool                               restored_ = false;
     nlohmann::ordered_json             scriptData_;  // while the scene changes
     std::map<std::string, ScriptValue> values_;
+    oryn::Drawings                     drawings_;
+    struct Vibration { glm::vec2 motors; float left; };  // seconds of real time
+    std::vector<Vibration>             vibrations_;
     network::Session                   session_;
     std::unique_ptr<SharedWorld>       shared_;  // if the project has multiplayer
     Areas                              areas_{*this};

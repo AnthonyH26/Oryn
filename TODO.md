@@ -22,13 +22,10 @@ What is left over is not urgent, and can be done whenever a game needs it.
 
 ### Game runtime and gameplay API
 
-Done: runtime library and `OrynPlayer`, input mapping, gameplay API in C++ (`Runtime/game/Game.h`), events, triggers, timers, and bodies that come
-and go during a game.
+Done: runtime library and `OrynPlayer`, input mapping, gameplay API in C++ (`Runtime/game/Game.h`), events, triggers, timers, tags, ray casts,
+balls and boxes that are swept through the world, everything within a radius, vibration of gamepads, and bodies that come and go during a game.
 
-- [ ] **Try a real gamepad**: only tested with simulated values so far.
-- [ ] **Tags** for entities, to find "all enemies". Game code can only look for a name or go through all of them.
-- [ ] **More ways to look around**: spheres and boxes that are swept through the world, and everything within a radius. There are only ray casts.
-- [ ] **Vibration** of gamepads. GLFW cannot do it, so it needs another library or the functions of Windows.
+- [ ] **Try a real gamepad**: only tested with simulated values so far, and vibration not at all.
 
 ### Larger worlds
 
@@ -66,7 +63,6 @@ scripts on the server, functions that run elsewhere, messages, players in window
 - [ ] **Sounds for those who join later**: they don't hear music that a script has started before.
 - [ ] **Particles that hit what is not in the picture**: they fall through a floor that nobody sees at that moment.
 - [ ] **Particles in pictures of test players**: only the game of the user has them on the graphics card.
-- [ ] **Try it between two homes**: so far only tested on one computer, with delay and loss on purpose.
 
 How it works:
 
@@ -116,20 +112,15 @@ inversion of cameras, which stay in front of walls.
 ### Python scripting
 
 Done: Python 3.14 with nanobind, a component with values in the Inspector, the gameplay API with type hints, reloading while playing, errors with file
-and line, a time limit, asking before scripts from elsewhere run, and tools for agents behind a permission of their own.
+and line, a time limit, functions that wait and fade with `yield`, lists and choices as values, a function for each step of the physics, lines and texts drawn into the world, asking before scripts from elsewhere run, and tools for agents behind a permission of their own.
 
-- [ ] **Things that take a while**: moving, fading and waiting in one function, instead of a timer or a counter in `update` for each.
-- [ ] **Lists and choices** as values in the Inspector, such as waypoints or a difficulty. Only numbers, texts, yes or no, `Vec3` and entities work.
-- [ ] **Lines and texts for finding errors**, drawn into the world by scripts, such as what an enemy sees.
-- [ ] **Physics steps**: `update` runs once per frame; there is no function for each step of the physics. So code that
-      pushes things depends on the frame rate, and can act differently for an agent (always 60 steps per second) than for a player.
 - [ ] **Debugger**: stopping at a line and looking at values, from a code editor.
 - [ ] **Editor tools in Python**: scripts only run in games so far.
 - [ ] **Less to ship**: leave out parts of Python that a game does not use; it is 16 of the 30 MB of a small game.
 
 ### Scripts as graphs
 
-Done: scripts drawn with nodes and lines, which become Python: 139 nodes, an editor with search, undo and a view of the Python, errors that name the node, values in the Inspector,
+Done: scripts drawn with nodes and lines, which become Python: 154 nodes, an editor with search, undo and a view of the Python, errors that name the node, values in the Inspector,
 changes while the game runs, saved games, finished games, and tools for agents.
 
 - [ ] **Seeing it run**: which nodes are being done and what the values are, while the game plays.
@@ -148,7 +139,6 @@ Done: every push is built and tested on GitHub, in Release and Debug; measuring 
 Done: project folders with settings, recent files and tools for agents; `Editor/`, `Runtime/` and `Plugins/`; finished games with only the assets that are
 used, prepared for fast loading; going from scene to scene.
 
-- [ ] **Try a finished game on another computer**, best one without Visual Studio and with another graphics card.
 - [ ] **Icon and details** (version, author) of the program of a finished game.
 - [ ] **Loading screen**: the game stands still while it loads another scene.
 - [ ] **One file for the assets**, instead of a folder that anyone can look into. Sounds and scripts are copied as they are.

@@ -362,6 +362,7 @@ void Editor::updatePlay(float deltaSeconds) {
         testPlayers_->updateNetwork();
     }
     const std::string typed = window_.takeTyped();
+    devices_.vibrate(playing() && !paused_ ? runtime_->vibration() : glm::vec2(0.0f));
     if (!playing() || paused_) return;
 
     RawInput       input = devices_.read();

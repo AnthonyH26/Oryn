@@ -23,6 +23,10 @@ struct Property {  // a value in the class that can be set for each entity
     ScriptValue value;            // as written in the file
     bool        integer = false;  // only whole numbers
     std::string hint;             // the comment behind it
+    std::vector<std::string> options;  // of a text: the only ones that it can be, if there are any
+    ScriptItem  item{};           // of a list: a new one of its kind
+
+    bool fits(const ScriptValue& v) const;  // whether it can have this value
 };
 struct ScriptInfo {
     std::string              className, description;

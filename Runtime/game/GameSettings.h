@@ -43,6 +43,7 @@ public:
     static constexpr const char* kSensitivity = "sensitivity";  // multiplies that of the camera
     static constexpr const char* kInvertX     = "invert_x";
     static constexpr const char* kInvertY     = "invert_y";
+    static constexpr const char* kVibration   = "vibration";  // of gamepads
     static constexpr const char* kKeys        = "keys";
     static constexpr const char* kAutomatic   = "Automatic";
     static std::vector<GameSetting>   builtIn();                         // which players cannot change

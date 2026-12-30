@@ -134,6 +134,7 @@ private:
     void drawRepeat();  // copies in a row or grid
     void drawSplit();
     void drawArea(entt::entity e);
+    void drawTags(entt::entity e);
     void dropSelected();  // onto what is below it
     void drawMultiplayer();
     void drawNavigator(entt::entity e);
@@ -482,12 +483,14 @@ private:
     bool                          showGameSettings_ = false;
     std::string                   newSetting_;
     BodyOutlines                  outlines_;
+    bool                          showDrawings_ = true;  // what scripts draw to find errors
     bool                          showCollision_ = false, collisionOnce_ = false;  // once: for a picture
     GameUi                        gameUi_;  // while editing
     bool                          showGameUi_ = true, recapture_ = false;  // recapture_: once the menu is closed
     EntityId                      uiDragged_ = 0;
     bool                          uiResized_ = false;
     glm::vec2                     uiStart_{0.0f}, uiMoved_{0.0f};
+    std::string                   newTag_;
     std::vector<UiQuad>           uiQuads_;
     Particles                     particles_;  // while not playing
     std::unique_ptr<Runtime>      runtime_;  // exists only while playing
