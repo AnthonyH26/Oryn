@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,7 @@ struct Model {
     std::vector<uint8_t>     data;
     std::vector<std::string> sources;  // all files that it was made from
 };
-// `mesh`, `clips`: what it is used as. If only one of them is there, that is enough.
-Model model(const std::string& path, bool mesh, bool clips);
+// `mesh`, `clips`: what it is used as. If only one of them is there, that is enough. `parts`: those that are used by themselves, see ImportedParts.
+Model model(const std::string& path, bool mesh, bool clips, const std::set<std::string>& parts = {});
 
 }  // namespace prepare

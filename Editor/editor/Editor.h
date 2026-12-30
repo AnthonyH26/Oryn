@@ -194,6 +194,7 @@ private:
     bool      addModelFile(const std::string& path, const glm::vec3* position);
     bool      addSoundFile(const std::string& path, const glm::vec3* position);  // "" for one without a file yet
     bool      useSound(entt::entity entity, const std::string& path);
+    bool      addModelParts(const std::string& path, const glm::vec3* position);  // as several objects
     bool      addClipFile(entt::entity entity, const std::string& path);  // its animations, for the model of the entity
     bool      applyTexture(entt::entity entity, TextureSlot slot, const std::string& path);
     void      importModel();

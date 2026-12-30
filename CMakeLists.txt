@@ -122,6 +122,17 @@ set(DRACO_INSTALL OFF CACHE BOOL "" FORCE)
 declare_sparse(draco  https://github.com/google/draco.git 1.5.9 "src;cmake" EXCLUDE_FROM_ALL SYSTEM)
 declare_sparse(basisu https://github.com/BinomialLLC/basis_universal.git v2_1_0r "transcoder;zstd" SOURCE_SUBDIR _not_a_dir)
 
+# libwebp - WebP pictures. Only the library: no programs.
+foreach(part ANIM_UTILS CWEBP DWEBP GIF2WEBP IMG2WEBP VWEBP WEBPINFO LIBWEBPMUX WEBPMUX EXTRAS)
+    set(WEBP_BUILD_${part} OFF CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_Declare(webp
+    GIT_REPOSITORY https://github.com/webmproject/libwebp.git
+    GIT_TAG        v1.6.0
+    GIT_SHALLOW    TRUE
+    EXCLUDE_FROM_ALL
+    SYSTEM)
+
 # miniaudio - sound card and audio files; with stb_vorbis for .ogg
 declare_sparse(miniaudio https://github.com/mackron/miniaudio.git 0.11.26 "extras" SOURCE_SUBDIR _not_a_dir)
 
@@ -202,7 +213,7 @@ function(protobuf_generate_cpp sources headers)
 endfunction()
 FetchContent_MakeAvailable(gamenetworkingsockets)
 
-FetchContent_MakeAvailable(bc7enc vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu miniaudio python_dev python_embed nanobind recast)
+FetchContent_MakeAvailable(bc7enc vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu webp miniaudio python_dev python_embed nanobind recast)
 
 add_library(recast STATIC
     ${recast_SOURCE_DIR}/Recast/Source/Recast.cpp
@@ -276,7 +287,7 @@ add_library(assets STATIC
 target_include_directories(assets PUBLIC Runtime)
 target_include_directories(assets SYSTEM PRIVATE ${stb_SOURCE_DIR} ${cgltf_SOURCE_DIR})
 target_link_libraries(assets PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json Threads::Threads
-    meshoptimizer draco::draco basisu_transcoder miniaudio)
+    meshoptimizer draco::draco basisu_transcoder webp miniaudio)
 target_compile_definitions(assets PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
 if(MSVC)
     target_compile_options(assets PRIVATE /W4 /permissive- /utf-8)
@@ -386,6 +397,7 @@ add_library(runtime STATIC
     Runtime/scene/SceneIO.cpp
     Runtime/scene/Prefabs.cpp
     Runtime/scene/Materials.cpp
+    Runtime/scene/ModelParts.cpp
     Runtime/scene/Decals.cpp
     Runtime/scene/Camera.cpp
     Runtime/scene/CameraDirector.cpp
@@ -479,8 +491,8 @@ foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
     endif()
 endforeach()
 set(LICENCES "This program contains the following libraries.\n")
-foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu miniaudio nanobind recast protobuf gamenetworkingsockets)
-    file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/License.txt ${${library}_SOURCE_DIR}/copying.txt)
+foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu webp miniaudio nanobind recast protobuf gamenetworkingsockets)
+    file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/License.txt ${${library}_SOURCE_DIR}/copying.txt ${${library}_SOURCE_DIR}/COPYING)
     if(licence)
         list(GET licence 0 licence)
         file(READ "${licence}" text)
@@ -596,7 +608,7 @@ target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # 
 target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
 target_include_directories(engine_tests PRIVATE Editor)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
-target_link_libraries(engine_tests PRIVATE runtime agent building
+target_link_libraries(engine_tests PRIVATE runtime agent building webp
     GameNetworkingSockets::static   # to send damaged messages
     meshoptimizer draco::draco)     # to make compressed test files
 use_python(engine_tests)

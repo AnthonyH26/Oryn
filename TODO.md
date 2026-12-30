@@ -15,8 +15,6 @@ them it uses, and a game without them neither shows nor pays for them.
 
 ## 1. Editor
 
-- [ ] Keep the parts of a glTF file as child entities, as an option when importing.
-- [ ] WebP textures.
 - [ ] **Animation editor**: state machines, blend spaces, events and a timeline.
 - [ ] **Visual scripting**: a node graph on the same gameplay API as Python.
 

@@ -11,6 +11,7 @@
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
 #include "scene/Materials.h"
+#include "scene/ModelParts.h"
 #include "scene/Decals.h"
 #include "scene/History.h"
 #include "scene/Prefabs.h"
@@ -255,7 +256,7 @@ json makeEntityProperties() {
                                                              {"width", number("", 0.01, 1000)}, {"height", number("", 0.01, 1000)}}}}}}},
                                     {"outline", {{"type", "array"}, {"minItems", 3}, {"maxItems", BuildingBlock::kMaxPoints}, {"description", "Corners [x, z] one after another, from the position of the entity. They may not cross"},
                                                  {"items", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2}}}}}}}}},
-                 {"model", text("Path of a .glb, .gltf (preferred) or .obj file to use instead of a shape, absolute or relative to the scene file; see list_assets")}})},
+                 {"model", text("Path of a .glb, .gltf (preferred) or .obj file to use instead of a shape, absolute or relative to the scene file; see list_assets. \"house.glb#Door\" is only that part of it, see add_model_parts")}})},
             {"material", component("Material of the mesh",
                 {{"color", vector3("sRGB, 0 to 1")},
                  {"gradient", flag("Rainbow colours instead of `color`")},
@@ -534,6 +535,10 @@ json makeDefinitions() {
              "Returns the models, textures, sounds, scripts, prefabs and materials in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
              {{"search", text("Only names that contain this")}, {"type", choice("Default all", {"model", "texture", "sound", "script", "prefab", "material"})},
               {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 200"}}}}, none, true),
+        tool("add_model_parts", "Add model parts",
+             "Adds a .glb or .gltf file as several entities, one for each of its objects, beneath a new one and placed as in the file, so that parts such as the door of a house can be moved, changed and removed one by one. "
+             "Their bodies are static, with the shape of the mesh. For one entity with the whole model, use create_entities. A single part can also be used like a file: mesh.model = \"house.glb#Door\".",
+             {{"model", text("Name or path from list_assets")}, {"position", vector3("Of the middle of its bottom. Default: a free spot")}, {"name", text("Of the top. Default: that of the file")}}, {"model"}),
         tool("preview_asset", "Preview asset", "Returns the thumbnail of an asset; for a sound, its loudness from start to end.", {{"asset", text("Name or path from list_assets")}}, {"asset"}, true),
         tool("get_script_api", "Get script API", "Returns everything that scripts in Python can use, as a stub file with explanations and an example. Read this before writing scripts.", {}, none, true),
         tool("read_script", "Read script", "Returns the text of a script, the properties that can be set for each entity, and mistakes in its syntax.", {{"file", text("Name or path from list_assets")}}, {"file"}, true),
@@ -934,6 +939,26 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         return result;
     }
     if (name == "create_entities") return createEntities(args, summary);
+    if (name == "add_model_parts") {
+        const std::string  asked = args.at("model").get<std::string>();
+        const AssetInfo*   asset = host_.assets().find(asked);
+        glm::vec3          at    = host_.freeSpot(1.0f);
+        std::string        problem;
+        if (host_.isPlaying()) throw std::runtime_error("stop the game first");
+        SceneJson::read(args, "position", at);
+        Scene&             scene = host_.scene();
+        const entt::entity top   = modelparts::add(scene, asset ? asset->path : files::toUtf8(baseDir(host_.sceneFile()) / files::toPath(asked)), at, problem);
+        if (top == entt::null) throw std::runtime_error(problem);
+        if (args.contains("name")) scene.name(top) = args["name"].get<std::string>();
+        host_.commitEdit();
+        json list = json::array();
+        const auto all = scene.subtree(top);
+        for (size_t i = 1; i < all.size() && list.size() < 100; ++i) list.push_back({{"id", scene.id(all[i])}, {"name", scene.name(all[i])}, {"parent", scene.id(scene.parent(all[i]))}});
+        summary = "added " + files::fileName(asked) + " in " + std::to_string(all.size() - 1) + " parts";
+        json result = {{"id", scene.id(top)}, {"name", scene.name(top)}, {"parts", all.size() - 1}, {"entities", std::move(list)}};
+        if (!problem.empty()) result["note"] = problem;
+        return result;
+    }
     if (name == "update_entities") return updateEntities(args, summary);
     if (name == "duplicate_entities") return duplicateEntities(args, summary);
     if (name == "copy_entities") return copyEntities(args, summary);

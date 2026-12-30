@@ -15,6 +15,7 @@
 #include "project/Moves.h"
 #include "render/MeshLibrary.h"
 #include "scene/Materials.h"
+#include "scene/ModelParts.h"
 #include "scene/Decals.h"
 #include "scene/Prefabs.h"
 #include "render/SkyLibrary.h"
@@ -269,6 +270,18 @@ bool Editor::addModelFile(const std::string& path, const glm::vec3* position) {
     if (!position) focusSelected();
     if (asset.notes.empty()) notify("Added " + files::fileName(path));
     else notify("Added " + files::fileName(path) + " - note: " + asset.notes[0] + (asset.notes.size() > 1 ? " (and more)" : ""));
+    return true;
+}
+
+bool Editor::addModelParts(const std::string& path, const glm::vec3* position) {
+    std::string        problem;
+    const entt::entity top = modelparts::add(scene_, path, position ? *position : freeSpot(0.92f), problem);
+    if (top == entt::null) {
+        notify("Could not import " + files::fileName(path) + ": " + problem, true);
+        return false;
+    }
+    if (!position) focusSelected();
+    notify("Added " + files::fileName(path) + " as " + std::to_string(scene_.subtree(top).size()) + " objects" + (problem.empty() ? "" : " - note: " + problem));
     return true;
 }
 
@@ -548,7 +561,8 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
         addClipFile(entity, path);
     } else if (isModelFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
-        addModelFile(path, &p);
+        if (ImGui::GetIO().KeyCtrl && files::extension(path) != ".obj") addModelParts(path, &p);
+        else addModelFile(path, &p);
     } else if (prefabs::isPrefabFile(path)) {
         const glm::vec3 p = dropPoint(mouse);
         placePrefab(path, &p);
@@ -574,7 +588,7 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
         scene_.selected = entity;
         applyTexture(entity, guessTextureSlot(path), path);
     } else {
-        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .tga, .bmp, .ktx2, .hdr), sounds (.wav, .ogg, .mp3, .flac) and scripts (.py) can be dropped here", true);
+        notify("Only models (.glb, .gltf, .obj), textures (.png, .jpg, .webp, .tga, .bmp, .ktx2, .hdr), sounds (.wav, .ogg, .mp3, .flac) and scripts (.py) can be dropped here", true);
     }
 }
 
@@ -605,8 +619,9 @@ void Editor::handleDrops() {
 
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     dl->AddRect(ImVec2(viewportPos_.x, viewportPos_.y), ImVec2(viewportPos_.x + viewportSize_.x, viewportPos_.y + viewportSize_.y), ui::color::kAccent, 0.0f, 0, ui::px(2));
-    if (isTextureFile(path)) {
-        const char* const text = ImGui::GetIO().KeyCtrl ? "Puts a decal here" : "Texture of the whole object. With Ctrl: a decal at this place";
+    const bool model = isModelFile(path) && files::extension(path) != ".obj";
+    if (isTextureFile(path) || model) {
+        const char* const text = model ? ImGui::GetIO().KeyCtrl ? "Each part of the model as an object" : "One object. With Ctrl: each part of the model as an object" : ImGui::GetIO().KeyCtrl ? "Puts a decal here" : "Texture of the whole object. With Ctrl: a decal at this place";
         const ImVec2      size = ImGui::CalcTextSize(text), at2(viewportPos_.x + (viewportSize_.x - size.x) * 0.5f, viewportPos_.y + viewportSize_.y - size.y - ui::px(16));
         dl->AddRectFilled(ImVec2(at2.x - ui::px(10), at2.y - ui::px(6)), ImVec2(at2.x + size.x + ui::px(10), at2.y + size.y + ui::px(6)), IM_COL32(20, 21, 25, 200), ui::px(6));
         dl->AddText(at2, ui::color::kText, text);
@@ -785,6 +800,10 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
             if (ImGui::MenuItem("Use for the selected object", nullptr, false, canApply)) changeSelected([&] { applyMaterial(scene_.selected, a.path); });
         } else if (a.type == AssetType::Model) {
             if (!a.preview.onlyClips() && ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
+            if (!a.preview.onlyClips() && files::extension(a.path) != ".obj") {
+                if (ImGui::MenuItem("Add to scene in parts", nullptr, false, !playing())) addModelParts(a.path, nullptr);
+                ImGui::SetItemTooltip("One object for each part of the model, placed as in the file,\nso that they can be moved, changed and removed one by one");
+            }
             if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) changeSelected([&] { addClipFile(scene_.selected, a.path); });
         } else {
             if (ImGui::MenuItem("Add as a decal", nullptr, false, !playing())) addDecal(a.path, nullptr);

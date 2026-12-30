@@ -19,9 +19,9 @@ const wchar_t kModelFilter[] = L"Models (*.glb, *.gltf, *.obj)\0*.glb;*.gltf;*.o
 const wchar_t kSoundFilter[] = L"Sounds (*.wav, *.ogg, *.mp3, *.flac)\0*.wav;*.ogg;*.mp3;*.flac\0";
 const wchar_t kScriptFilter[] = L"Scripts (*.py)\0*.py\0";
 const wchar_t kProjectFilter[] = L"Oryn projects (*.oryn)\0*.oryn\0";
-const wchar_t kTextureFilter[] = L"Images (*.png, *.jpg, *.tga, *.bmp, *.ktx2, *.hdr)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.ktx2;*.hdr\0";
+const wchar_t kTextureFilter[] = L"Images (*.png, *.jpg, *.webp, *.tga, *.bmp, *.ktx2, *.hdr)\0*.png;*.jpg;*.jpeg;*.webp;*.tga;*.bmp;*.ktx2;*.hdr\0";
 
-const wchar_t kHeightsFilter[] = L"Height maps (*.png, *.r16, *.raw, *.tga, *.bmp, *.jpg)\0*.png;*.r16;*.raw;*.tga;*.bmp;*.jpg\0";
+const wchar_t kHeightsFilter[] = L"Height maps (*.png, *.r16, *.raw, *.tga, *.bmp, *.jpg, *.webp)\0*.png;*.r16;*.raw;*.tga;*.bmp;*.jpg;*.webp\0";
 
 std::wstring widen(const std::string& s) {
     std::wstring w(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0)), L'\0');

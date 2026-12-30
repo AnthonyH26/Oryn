@@ -1,6 +1,9 @@
 // Importing models and textures, previews, the disk cache, and the watched asset folder.
 #include "assets/AssetDatabase.h"
 #include "assets/ModelImporter.h"
+#include "assets/Prepared.h"
+#include "build/PrepareAssets.h"
+#include "scene/ModelParts.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 #include "scene/Camera.h"
@@ -10,6 +13,7 @@
 #include "check.h"
 #include "gltf_builder.h"
 
+#include <glm/gtc/matrix_inverse.hpp>
 #include <nlohmann/json.hpp>
 
 #include <array>
@@ -165,7 +169,9 @@ void testGltf() {
     }
 }
 
+void testParts();
 void testAssets() {
+    testParts();
     const auto dir = tempDir("assets");
     std::filesystem::remove_all(dir);  // nothing left over from an earlier run
     std::filesystem::create_directories(dir);
@@ -291,4 +297,109 @@ void testAssets() {
         db.setFolder(files::toUtf8(dir / "does not exist"));
         CHECK(waitFor(settled) && db.assets().empty());
     }
+}
+
+// The parts of a model as entities look like the model as one.
+void testParts() {
+    const std::filesystem::path dir = tempDir("parts");
+    Builder                     b;
+    const float                 leaf[] = {0, -1, 0, 1, -1, 0, 1, 1, 0, 0, 1, 0};  // beside its hinge
+    const int                   at = b.accessor(leaf, sizeof(leaf), 4, 5126, "VEC3");
+    b.doc["accessors"][at]["min"] = {0, -1, 0};
+    b.doc["accessors"][at]["max"] = {1, 1, 0};
+    const int picture = b.texture(solid(4, 4, {200, 20, 20, 255}));
+    b.doc["materials"] = {{{"name", "Red"}, {"pbrMetallicRoughness", {{"baseColorTexture", {{"index", picture}}}}}}, {{"name", "Blue"}}};
+    json door = b.primitive();
+    door["attributes"]["POSITION"] = at;
+    door["material"]               = 0;
+    b.doc["meshes"][0]["name"]     = "Wall";
+    b.doc["meshes"].push_back({{"name", "Door/Leaf"}, {"primitives", json::array({door})}});
+    b.primitive()["material"] = 1;
+    const float h = std::sqrt(0.5f);
+    b.doc["nodes"] = {{{"name", "Wrapper"}, {"children", {1}}, {"rotation", {-h, 0, 0, h}}},
+                      {{"name", "Wall"}, {"mesh", 0}, {"scale", {4, 2, 1}}, {"translation", {3, 0, 1}}, {"children", {2, 3, 5}}},
+                      {{"name", "Door"}, {"mesh", 1}, {"translation", {0.25, 0, 0}}, {"rotation", {0, 0, 0, 1}}},
+                      {{"name", "Second"}, {"mesh", 0}, {"scale", {-0.5, 0.5, 1}}, {"translation", {0, 0, 2}}},
+                      {{"name", "Other"}, {"mesh", 1}, {"translation", {0, 5, 0}}, {"rotation", {0, h, 0, h}}},
+                      {{"name", "Empty"}, {"translation", {0, 1, 0}}}};
+    b.doc["scenes"][0]["nodes"] = {0, 4};
+    const std::string path = b.save(dir / "house.glb");
+
+    Scene              scene;
+    std::string        problem;
+    const int          textures = TextureLibrary::count();
+    const entt::entity top      = modelparts::add(scene, path, {10.0f, 1.0f, 0.0f}, problem);
+    CHECK(top != entt::null && problem.empty() && scene.name(top) == "house" && scene.selected == top);
+    if (top == entt::null) {
+        std::cerr << problem << "\n";
+        return;
+    }
+    CHECK(TextureLibrary::count() == textures + 1);  // shared, not one for each part
+    const auto named = [&](const std::string& name) { for (const entt::entity e : scene.entities()) if (scene.name(e) == name) return e; return entt::entity{entt::null}; };
+    // The wrapper has only one child, and the empty one nothing to show. Doors turn around their hinge.
+    CHECK(named("Wrapper") == entt::null && named("Empty") == entt::null && scene.subtree(top).size() == 7);
+    CHECK(scene.parent(named("Wall")) == top && scene.parent(named("Door")) == named("Wall") && scene.parent(named("Door mesh")) == named("Door") && scene.parent(named("Second")) == named("Wall") && scene.parent(named("Other")) == top);
+    CHECK(!scene.has<MeshRenderer>(named("Door")) && scene.registry().get<MeshRenderer>(named("Door mesh")).modelPath == path + "#Door%2FLeaf");
+    CHECK(scene.registry().get<MeshRenderer>(named("Door mesh")).modelId == scene.registry().get<MeshRenderer>(named("Other mesh")).modelId && scene.registry().get<MeshRenderer>(named("Second")).modelPath == path + "#Wall#mirrored");
+    CHECK(MeshLibrary::get(scene.registry().get<MeshRenderer>(named("Wall")).modelId).materials.at(0).name == "Blue" && MeshLibrary::get(scene.registry().get<MeshRenderer>(named("Other mesh")).modelId).materials.at(0).baseColorMap >= 0);
+
+    // Every corner is where the whole model has one, and faces the same way.
+    const ImportedModel whole = importModel(path);
+    const auto          same  = [&] {
+        size_t found = 0, count = 0;
+        for (const auto [e, m] : scene.registry().view<const MeshRenderer>().each()) {
+            const MeshLibrary::Asset& a     = MeshLibrary::get(m.modelId);
+            const glm::mat4           world = scene.world(e).matrix();
+            for (const Vertex& v : a.data.vertices) {
+                const glm::vec3 p = glm::vec3(world * glm::vec4(v.position, 1.0f)), n = glm::normalize(glm::inverseTranspose(glm::mat3(world + glm::mat4(0.0f))) * v.normal);
+                ++count;
+                for (const Vertex& w : whole.data.vertices) {
+                    if (!near(w.position * whole.originalSize + glm::vec3(10.0f, 1.0f + whole.halfExtents.y * whole.originalSize, 0.0f), p) || !near(w.normal, n)) continue;
+                    ++found;
+                    break;
+                }
+            }
+        }
+        return found == count && count == whole.data.vertices.size();
+    };
+    CHECK(same());
+
+    // Saved and loaded again, and used like a file by its name.
+    Camera            camera;
+    SceneState        state;
+    const std::string file = files::toUtf8(dir / "a.scene");
+    CHECK(saveScene(file, scene.state(), camera, problem) && loadScene(file, state, camera, problem) && problem.empty() && state.entities.size() == scene.entities().size());
+    const int id = MeshLibrary::load(path + "#Door%2FLeaf", problem);
+    CHECK(id == scene.registry().get<MeshRenderer>(named("Other mesh")).modelId && MeshLibrary::load(path + "#Roof", problem) < 0 && problem.find("Roof") != std::string::npos);
+    // While a game runs: read elsewhere, once for all of them, and added here.
+    MeshLibrary::releaseUnused({}, {});
+    CHECK(!MeshLibrary::loaded(path + "#Wall"));
+    const auto one = MeshLibrary::read(path + "#Wall"), two = MeshLibrary::read(path + "#Door%2FLeaf");
+    CHECK(one() > 0 && two() == 0 && MeshLibrary::loaded(path + "#Wall") && MeshLibrary::loaded(path + "#Door%2FLeaf") && same());
+
+    // The file changes, and with it what is in the scene.
+    const float wide[] = {0, -1, 0, 3, -1, 0, 3, 1, 0, 0, 1, 0};
+    std::memcpy(b.bin.data() + b.doc["bufferViews"][b.doc["accessors"][at]["bufferView"].get<size_t>()]["byteOffset"].get<size_t>(), wide, sizeof(wide));
+    b.doc["accessors"][at]["max"] = {3, 1, 0};
+    b.doc["nodes"][1]["mesh"]     = 1;
+    b.doc["nodes"][3]["mesh"]     = 1;
+    b.save(dir / "house.glb");
+    std::filesystem::last_write_time(dir / "house.glb", std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
+    problem.clear();
+    const auto updated = MeshLibrary::reload({path}, problem);
+    CHECK(updated.size() == 1 && updated[0] == "house.glb" && near(MeshLibrary::get(id).originalSize, 3.0f) && problem.find("no longer has the part \"Wall") != std::string::npos);
+
+    // In finished games.
+    std::set<std::string> wanted{"Door%2FLeaf"};
+    const prepare::Model  made = prepare::model(path, false, false, wanted);
+    writeFile(dir / "game" / "house.glb", made.data.data(), made.data.size());
+    const std::string finished = files::normalized(files::toUtf8(dir / "game" / "house.glb"));
+    const int         there    = MeshLibrary::load(finished + "#Door%2FLeaf", problem);
+    CHECK(there >= 0 && MeshLibrary::get(there).data.vertices.size() == 4 && MeshLibrary::get(there).materials.at(0).baseColorMap >= 0 && !TextureLibrary::get(MeshLibrary::get(there).materials[0].baseColorMap).image.blocks.empty());
+    CHECK(MeshLibrary::load(finished + "#Wall", problem) < 0 && !failure(finished).empty());
+
+    for (const char* file2 : {"characters/mannequin.glb"}) {  // bones
+        CHECK(modelparts::add(scene, files::normalized(std::string(TEST_DATA_DIR) + "/../../assets/" + file2), {}, problem) == entt::null && problem.find("bones") != std::string::npos);
+    }
+    CHECK(splitPart("a#b/c.GLB#d#mirrored").file == "a#b/c.GLB" && splitPart("a#b/c.GLB#d#mirrored").part == "d#mirrored" && splitPart("x#1.glb").part.empty() && isModelFile("x.glb#a") && !isModelFile("x.png#a"));
 }

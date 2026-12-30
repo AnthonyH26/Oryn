@@ -427,7 +427,7 @@ void Scene::renew(std::vector<EntityData>& copies, bool all) {
         EntityData& copy = copies[i];
         fresh.emplace(copy.id, nextId_);
         copy.id = nextId_++;
-        if (!all && !taken.contains(copy.name)) continue;
+        if (!all && taken.insert(copy.name).second) continue;
         renamed.push_back(i);
         // Strip a trailing number so that "Cube 1" becomes "Cube 2", not "Cube 1 1".
         std::string  base = copy.name;

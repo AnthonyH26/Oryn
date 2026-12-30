@@ -9,7 +9,7 @@
 
 namespace {
 
-void normalize(ImportedModel& model) {
+glm::vec3 normalize(ImportedModel& model) {
     glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
     for (const Vertex& v : model.data.vertices) {
         lo = glm::min(lo, v.position);
@@ -23,7 +23,7 @@ void normalize(ImportedModel& model) {
 
     // The rig works in the space of the file and is converted at the end.
     Rig& rig = model.rig;
-    if (rig.empty()) return;
+    if (rig.empty()) return center;
     const float s = 1.0f / model.originalSize;
     rig.toModel   = glm::mat4(glm::vec4(s, 0, 0, 0), glm::vec4(0, s, 0, 0), glm::vec4(0, 0, s, 0), glm::vec4(-center * s, 1.0f));
 
@@ -48,6 +48,7 @@ void normalize(ImportedModel& model) {
         for (uint32_t m = 0; m < v.morphCount; ++m) morphed += glm::length(glm::mat3(rig.joints[j].inverseBind) * model.data.morphs[v.firstMorph + m].position);
         rig.joints[j].radius = std::max(rig.joints[j].radius, glm::distance(p, rig.joints[j].center) + morphed);
     });
+    return center;
 }
 
 template <typename T>
@@ -65,14 +66,44 @@ int Rig::findMorph(const std::string& name) const {
     return it == morphs.end() ? -1 : static_cast<int>(it - morphs.begin());
 }
 
-bool isModelFile(const std::string& path) {
+PartPath splitPart(const std::string& path) {
+    for (size_t at = path.find('#'); at != std::string::npos; at = path.find('#', at + 1)) {
+        const std::string file = path.substr(0, at), ext = files::extension(file);
+        if (ext == ".glb" || ext == ".gltf") return {file, path.substr(at + 1)};
+    }
+    return {path, ""};
+}
+
+ImportedParts importParts(const std::string& path) {
+    if (prepared::isFile(path)) {
+        ImportedParts parts = prepared::readParts(files::read(path));
+        for (ImportedTexture& t : parts.textures) t.image.file = path;
+        parts.sources       = {files::stamp(path)};
+        return parts;
+    }
     const std::string ext = files::extension(path);
+    if (ext != ".glb" && ext != ".gltf") throw std::runtime_error("only .glb and .gltf files have parts");
+    ImportedParts parts = importers::gltfParts(path);
+    for (ImportedParts::Mesh& m : parts.meshes) {
+        try {
+            if (!m.model.data.indices.empty()) m.center = normalize(m.model);
+        } catch (const std::exception&) {
+            m.model = {};  // a single point
+        }
+    }
+    for (ImportedParts::Node& n : parts.nodes) if (n.mesh >= 0 && parts.meshes[static_cast<size_t>(n.mesh)].model.data.indices.empty()) n.mesh = -1;
+    if (std::ranges::none_of(parts.nodes, [](const ImportedParts::Node& n) { return n.mesh >= 0; })) throw std::runtime_error("the file contains no triangles");
+    return parts;
+}
+
+bool isModelFile(const std::string& path) {
+    const std::string ext = files::extension(splitPart(path).file);
     return ext == ".glb" || ext == ".gltf" || ext == ".obj";
 }
 
 bool isTextureFile(const std::string& path) {
     const std::string ext = files::extension(path);
-    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".ktx2" || ext == ".hdr";
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".tga" || ext == ".bmp" || ext == ".ktx2" || ext == ".hdr";
 }
 
 void importers::note(ImportedModel& model, const std::string& text) {

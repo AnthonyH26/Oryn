@@ -506,18 +506,22 @@ void testPrefabBuild() {
     lamp("assets/prefabs/unused.prefab", "../unused.png");
     writeFile(files::toPath(p.path("assets/scripts/play.py")), std::string("from oryn import Script, game\n\nclass Play(Script):\n    def start(self):\n        e = game.place('../prefabs/lamp.prefab', (1, 2, 3))\n        print(e.name, len(e.children))\n        e.material.file = '../materials/wall.material'\n        print(round(e.material.roughness, 2))\n        e.material.roughness = 0.5\n        print(e.material.file is not None, round(e.material.roughness, 2), round(game.find('Copy').material.roughness, 2))\n"));
     json main = {{"version", 6}, {"entities", {{{"id", 1}, {"name", "Start"}, {"locked", json::object()}, {"hidden", json::object()}, {"scripts", {{"files", {{{"file", "../assets/scripts/play.py"}}}}}}},
-                                              {{"id", 2}, {"name", "Copy"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"file", "../assets/materials/wall.material"}}}, {"prefab", {{"file", "../assets/prefabs/unused.prefab"}, {"part", 1}}}}}}};
+                                              {{"id", 2}, {"name", "Copy"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"file", "../assets/materials/wall.material"}}}, {"prefab", {{"file", "../assets/prefabs/unused.prefab"}, {"part", 1}}}},
+                                              {{"id", 3}, {"name", "Part"}, {"mesh", {{"model", "../assets/models/crate.glb#Crate"}}}}}}};
+    fs::copy_file(files::toPath(shipped("models/crate.glb")), files::toPath(p.path("assets/models/crate.glb")), fs::copy_options::overwrite_existing);
     writeFile(files::toPath(p.path("scenes/Main.scene")), main.dump());
     const GameBuildResult r = f.build();
     CHECK(f.has("game/assets/prefabs/lamp.prefab") && f.has("game/assets/bricks.png") && !f.has("game/assets/prefabs/unused.prefab") && r.notes.empty());
     for (const std::string& n : r.notes) std::cerr << "  " << n << "\n";
+    // One part of a model, and the texture that it needs.
+    CHECK(textOf(files::toPath(f.options.output) / "game/scenes/Main.scene").find("crate.glb#") != std::string::npos && f.has("game/assets/models/crate.glb"));
     const std::string text = textOf(files::toPath(f.options.output) / "game/scenes/Main.scene");
     CHECK(text.find("locked") == std::string::npos && text.find("hidden") == std::string::npos && text.find("prefab\"") == std::string::npos);
     SceneState  state;
     Camera      camera;
     std::string message;
     const std::string start = f.options.output + "/game/scenes/Main.scene";
-    CHECK(loadScene(start, state, camera, message) && message.empty() && state.entities.size() == 2);
+    CHECK(loadScene(start, state, camera, message) && message.empty() && state.entities.size() == 3 && state.entities[2].get<MeshRenderer>()->modelId >= 0);
     CHECK(f.has("game/assets/materials/wall.material") && f.has("game/assets/glow.png"));
     const auto& wall = state.entities[1].get<Surface>();
     CHECK(wall && wall->roughness == 0.3f && wall->emissiveMap.path == files::normalized(f.options.output + "/game/assets/glow.png"));

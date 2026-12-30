@@ -8,7 +8,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer, Basis Universal, miniaudio, nanobind, bc7enc, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
+meshoptimizer, Basis Universal, libwebp, miniaudio, nanobind, bc7enc, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
 Python does not have to be installed; what scripts need is copied beside the programs (16 MB in `python/`, and two DLLs).
 
 ```powershell
@@ -91,9 +91,9 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Many lights**: up to 4,096 lights in view (32 of them directional). Those with shadows share 32 shadow maps (a point light takes 6, the others 1),
   which go to the lights that look largest; lights beyond that shine without shadows.
 - **Model import**: glTF 2.0 (`.glb`, `.gltf`; preferred) and `.obj` with `.mtl`, including materials and textures. A file
-  becomes one object. Models and textures are referenced by the scene, not copied.
-  Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) textures.
-  Not supported: WebP textures.
+  becomes one object, or with *Add to scene in parts* (or Ctrl while dragging) one object for each of its parts, placed as in the file: the door of a house turns around its hinge.
+  A part can also be used by itself, as `house.glb#Door`. Models and textures are referenced by the scene, not copied.
+  Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) and WebP textures.
   Moving models collide as their convex hull in the default pose, and players with a skeleton as an upright capsule; static ones use their exact triangles.
 - **Animation**: skeletons, moving parts and morph targets of glTF files, with state machines, blending and IK; see [below](#animation).
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts).
@@ -109,7 +109,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Sound**: effects and music that come from objects in the world or are heard everywhere, with volumes for groups; see [below](#sound).
 
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
-  transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, HDR, KTX2 with Basis Universal).
+  transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, WebP, TGA, BMP, HDR, KTX2 with Basis Universal).
   Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up. As a file, many objects share one material; see [below](#levels-prefabs-and-tests).
 - **Patterns without a texture**: dirt, rust, worn paint, snow, moss, marble and terrazzo, worked out for each pixel (`shaders/pattern.glsl`), also on top of the materials of a model. Each object looks a little different. Scripts can let
   something rust or get covered with snow with `entity.material.pattern_amount`, and have the same kind of smooth random numbers with `game.noise()`. A floor that fills most of the view costs about 0.4 ms on a laptop RTX 3070 Ti.
@@ -541,6 +541,7 @@ a project run before anything is played. What you lock, agents cannot change.
 
 | Tools | |
 |---|---|
+| `add_model_parts` | Adds a glTF file as one entity for each of its parts, placed as in the file |
 | `move_asset` | Renames or moves an asset or a folder, and corrects everything that refers to it |
 | `get_scene`, `screenshot`, `list_assets`, `preview_asset`, `get_performance` | Look at the scene, the assets and the speed. `get_scene` returns 500 entities at a time. These are available in *Read-only* mode, like `check_scene`. `screenshot` can look from any place without moving your view, also while the window is minimized, and draw in names, boxes, collision shapes, walkable ground and lights |
 | `check_scene` | Finds mistakes in the scene |

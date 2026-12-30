@@ -16,7 +16,7 @@
 
 namespace {
 
-constexpr int kCacheVersion = 6;  // increase when thumbnails should look different
+constexpr int kCacheVersion = 7;  // increase when thumbnails should look different
 
 // The image centred in a transparent square.
 Image squareThumbnail(const Image& source) {

@@ -122,8 +122,9 @@ std::vector<uint8_t> texture(const std::string& path, bool srgb) {
     return prepared::write(image);
 }
 
-Model model(const std::string& path, bool mesh, bool clips) {
+Model model(const std::string& path, bool mesh, bool clips, const std::set<std::string>& parts) {
     std::optional<ImportedModel> m, c;
+    std::optional<ImportedParts> p;
     std::string                  error;
     if (mesh) {
         try {
@@ -141,10 +142,29 @@ Model model(const std::string& path, bool mesh, bool clips) {
             if (error.empty()) error = e.what();
         }
     }
-    if (!m && !c) throw std::runtime_error(error);
+    if (!parts.empty()) {
+        try {
+            p = importParts(path);
+            std::erase_if(p->meshes, [&](const ImportedParts::Mesh& x) { return !parts.contains(x.name) || x.model.data.indices.empty(); });
+            if (p->meshes.size() < parts.size()) p->notes.push_back("some of the parts that scenes use are no longer in the file");
+            std::vector<char> used(p->textures.size(), 0);
+            for (ImportedParts::Mesh& x : p->meshes) {
+                if (!p->prepared) buildLods(x.model.data);
+                for (const Material& k : x.model.materials) for (const int map : {k.baseColorMap, k.metallicRoughnessMap, k.normalMap, k.occlusionMap, k.emissiveMap}) if (map >= 0) used[static_cast<size_t>(map)] = 1;
+            }
+            for (size_t i = 0; i < p->textures.size(); ++i) {
+                ImportedTexture& t = p->textures[i];
+                if (!used[i]) t.image = {1, 1, {255, 255, 255, 255}};
+                if (t.image.blocks.empty()) compress(t.image, t.srgb);
+            }
+        } catch (const std::exception& e) {
+            if (error.empty()) error = e.what();
+        }
+    }
+    if (!m && !c && !p) throw std::runtime_error(error);
     Model result;
-    result.data = prepared::write(m ? &*m : nullptr, c ? &*c : nullptr);
-    for (const files::Stamp& s : (m ? *m : *c).sources) result.sources.push_back(s.path);
+    result.data = prepared::write(m ? &*m : nullptr, c ? &*c : nullptr, p ? &*p : nullptr);
+    for (const files::Stamp& s : m ? m->sources : c ? c->sources : p->sources) result.sources.push_back(s.path);
     return result;
 }
 

@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <numeric>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -26,12 +27,13 @@ namespace fs = std::filesystem;
 
 constexpr const char* kData     = "game";             // folder of the game's own files; see player/main.cpp
 constexpr const char* kManifest = "game/build.json";  // what the folder consists of, so that the next build can replace it
-constexpr int         kPrepared = 1;                  // increase it when files have to be prepared again, also by changes to importing
+constexpr int         kPrepared = 2;                  // increase it when files have to be prepared again, also by changes to importing
 
 struct Use {
     bool model = false, clips = false, color = false, data = false, copy = false;
     bool sky = false;      // needs the file as it is
     bool guessed = false;  // from the text of a script, which may mean something else
+    std::set<std::string> parts = {};  // of a model, that are used by themselves
 };
 
 std::string utf8(const fs::path& p) { return files::toUtf8(p); }
@@ -214,6 +216,12 @@ private:
 
     // False if there is no such file.
     bool need(const std::string& path, const Use& use) {
+        if (const PartPath p = splitPart(path); !p.part.empty()) {
+            Use part   = use;
+            part.model = part.clips = false;
+            part.parts = {p.part};
+            return need(p.file, part);
+        }
         std::error_code ec;
         if (!fs::is_regular_file(files::toPath(path), ec)) return false;
         const auto [it, added] = uses_.try_emplace(path, use);
@@ -227,6 +235,7 @@ private:
         u.copy |= use.copy;
         u.sky |= use.sky;
         u.guessed &= use.guessed;
+        u.parts.insert(use.parts.begin(), use.parts.end());
         return true;
     }
 
@@ -322,7 +331,7 @@ private:
 
     std::string prepareOne(const std::string& path, const Use& use) {
         const bool        model = isModelFile(path);
-        const std::string flags = std::string(use.model ? "m" : "") + (use.clips ? "c" : "") + (use.color ? "s" : "");
+        const std::string flags = std::string(use.model ? "m" : "") + (use.clips ? "c" : "") + (use.color ? "s" : "") + std::accumulate(use.parts.begin(), use.parts.end(), std::string(), [](std::string all, const std::string& p) { return std::move(all) + "#" + p; });
         const fs::path    base  = files::toPath(options_.cacheFolder) / hex(hash(path + "|" + flags));
         fs::path          data = base, info = base;
         data += ".bin";
@@ -342,7 +351,7 @@ private:
         std::vector<uint8_t>     out;
         std::vector<std::string> sources;
         if (model) {
-            prepare::Model m = prepare::model(path, use.model, use.clips);
+            prepare::Model m = prepare::model(path, use.model, use.clips, use.parts);
             out              = std::move(m.data);
             sources          = std::move(m.sources);
         } else out = prepare::texture(path, use.color);

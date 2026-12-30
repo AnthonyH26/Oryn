@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 
 namespace {
 
@@ -90,7 +91,96 @@ public:
         return std::move(model_);
     }
 
+    // Each mesh by itself, as it is in the file.
+    ImportedParts runParts() {
+        model_.sources.push_back(files::stamp(path_));
+        file_ = files::read(path_);
+        cgltf_options options{};
+        cgltf_data*   raw = nullptr;
+        check(cgltf_parse(&options, file_.data(), file_.size(), &raw));
+        data_.reset(raw);
+        checkExtensions();
+        if (data_->skins_count) throw std::runtime_error("bones move the model, so its parts only work together; add it as one object");
+        readMeshoptExtension();
+        loadBuffers();
+        decompressViews();
+        check(cgltf_validate(raw));
+        decompressDraco();
+        readMaterials();
+        decodeImages();
+        if (data_->animations_count) importers::note(model_, "the animations of the file are left out");
+
+        ImportedParts                                    parts;
+        std::map<std::pair<const cgltf_mesh*, bool>, int> known;
+        std::set<std::string>                            names;
+        std::map<const cgltf_mesh*, std::string>         nameOf;
+        std::vector<char>                                visited(data_->nodes_count, 0);
+        struct Next {
+            const cgltf_node* node;
+            int               parent;
+            bool              mirrored;
+        };
+        std::vector<Next>  stack;
+        const cgltf_scene* scene = data_->scene ? data_->scene : data_->scenes_count ? &data_->scenes[0] : nullptr;
+        if (scene) for (size_t i = scene->nodes_count; i-- > 0;) stack.push_back({scene->nodes[i], -1, false});
+        else for (size_t i = data_->nodes_count; i-- > 0;) if (!data_->nodes[i].parent) stack.push_back({&data_->nodes[i], -1, false});
+        world_.assign(data_->nodes_count, glm::mat4(1.0f));
+        while (!stack.empty()) {
+            const Next next = stack.back();
+            stack.pop_back();
+            const cgltf_node& node  = *next.node;
+            const size_t      index = cgltf_node_index(data_.get(), &node);
+            if (visited[index]) continue;
+            visited[index] = 1;
+            ImportedParts::Node n;
+            n.parent = next.parent;
+            cgltf_node_transform_local(&node, glm::value_ptr(n.local));
+            const bool mirrored = next.mirrored != (glm::determinant(glm::mat3(n.local)) < 0.0f);
+            n.name = node.name && *node.name ? node.name : node.mesh && node.mesh->name && *node.mesh->name ? node.mesh->name : "Part";
+            if (node.mesh) {
+                const auto [it, isNew] = known.try_emplace({node.mesh, mirrored}, static_cast<int>(parts.meshes.size()));
+                if (isNew) {
+                    std::string& name = nameOf[node.mesh];
+                    if (name.empty()) name = unique(inPath(node.mesh->name && *node.mesh->name ? node.mesh->name : n.name).c_str(), "Part", names);
+                    world_[index] = glm::scale(glm::mat4(1.0f), glm::vec3(mirrored ? -1.0f : 1.0f, 1.0f, 1.0f));
+                    std::map<int, std::vector<uint32_t>> indices;
+                    for (size_t i = 0; i < node.mesh->primitives_count; ++i) readPrimitive(node, node.mesh->primitives[i], indices);
+                    joinTriangles(indices);
+                    ImportedParts::Mesh mesh;
+                    mesh.name       = name + (mirrored ? "#mirrored" : "");
+                    mesh.model.data = std::exchange(model_.data, {});
+                    std::map<int, int> own;  // materials that it uses
+                    for (MeshPart& p : mesh.model.data.parts) {
+                        const auto [m, added] = own.try_emplace(p.material, static_cast<int>(mesh.model.materials.size()));
+                        if (added) mesh.model.materials.push_back(model_.materials[static_cast<size_t>(p.material)]);
+                        p.material = m->second;
+                    }
+                    parts.meshes.push_back(std::move(mesh));
+                }
+                n.mesh = it->second;
+            }
+            const int self = static_cast<int>(parts.nodes.size());
+            parts.nodes.push_back(std::move(n));
+            for (size_t i = node.children_count; i-- > 0;) stack.push_back({node.children[i], self, mirrored});
+        }
+        parts.textures = std::move(model_.textures);
+        parts.sources  = std::move(model_.sources);
+        parts.notes    = std::move(model_.notes);
+        return parts;
+    }
+
 private:
+    // Names become a piece of a path.
+    static std::string inPath(const std::string& name) {
+        std::string s;
+        for (const char c : name) {
+            if (static_cast<unsigned char>(c) >= 32 && !std::strchr("<>:\"/\\|?*#%", c)) s += c;
+            else s += '%', s += "0123456789ABCDEF"[static_cast<unsigned char>(c) >> 4], s += "0123456789ABCDEF"[c & 15];
+        }
+        while (!s.empty() && (s.back() == ' ' || s.back() == '.')) s.pop_back();
+        return s;
+    }
+
     struct Free {
         void operator()(cgltf_data* d) const { cgltf_free(d); }
     };
@@ -105,7 +195,7 @@ private:
             "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_pbrSpecularGlossiness", "KHR_texture_transform",
             "KHR_mesh_quantization", "KHR_lights_punctual", "KHR_materials_clearcoat", "KHR_materials_transmission",
             "KHR_materials_volume", "KHR_materials_ior", "KHR_materials_specular", "KHR_materials_sheen",
-            "KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_texture_basisu",
+            "KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_texture_basisu", "EXT_texture_webp",
             "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_dispersion", "KHR_materials_variants"};
         for (size_t i = 0; i < data_->extensions_required_count; ++i) {
             const std::string name = data_->extensions_required[i];
@@ -274,9 +364,9 @@ private:
 
     int texture(const cgltf_texture_view& view, bool srgb) {
         if (!view.texture) return -1;
-        const cgltf_image* source = view.texture->image ? view.texture->image : view.texture->basisu_image;
+        const cgltf_image* source = view.texture->image ? view.texture->image : view.texture->basisu_image ? view.texture->basisu_image : view.texture->webp_image;
         if (!source) {
-            importers::note(model_, "textures in the WebP format are not supported");
+            importers::note(model_, "a texture has no picture that can be read");
             return -1;
         }
         SamplerDesc sampler;
@@ -489,8 +579,13 @@ private:
         for (const cgltf_node* node : meshNodes) {
             for (size_t i = 0; i < node->mesh->primitives_count; ++i) readPrimitive(*node, node->mesh->primitives[i], indices);
         }
-        const int fallback = static_cast<int>(model_.materials.size());
-        if (indices.count(-1)) {
+        joinTriangles(indices);
+    }
+
+    void joinTriangles(const std::map<int, std::vector<uint32_t>>& indices) {
+        if (fallback_ < 0) fallback_ = static_cast<int>(model_.materials.size());
+        const int fallback = fallback_;
+        if (indices.count(-1) && static_cast<int>(model_.materials.size()) == fallback) {
             Material m;
             m.name     = "Default";
             m.metallic = 0.0f;  // the glTF default is metal, which hardly anyone means
@@ -849,6 +944,7 @@ private:
     std::vector<UvSource>                    uvSources_;      // per material
     std::vector<glm::mat4>                   world_;          // per node
     bool                                     rigged_ = false, leftScene_ = false;
+    int                                      fallback_ = -1;  // the material of what has none
     std::vector<int>                         rigNode_;     // of each node of the file
     std::vector<size_t>                      firstJoint_;  // of each skin
     std::map<int, size_t>                    nodeJoints_;  // of nodes that carry a mesh without a skin
@@ -858,3 +954,4 @@ private:
 }  // namespace
 
 ImportedModel importers::gltf(const std::string& path, bool onlyClips) { return Importer(path, onlyClips).run(); }
+ImportedParts importers::gltfParts(const std::string& path) { return Importer(path, false).runParts(); }

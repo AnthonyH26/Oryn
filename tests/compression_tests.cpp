@@ -13,6 +13,7 @@
 #endif
 
 #include <functional>
+#include <webp/encode.h>
 
 namespace {
 
@@ -166,6 +167,46 @@ void testCompression() {
         Builder missing = b;
         missing.primitive()["extensions"]["KHR_draco_mesh_compression"]["attributes"]["NORMAL"] = 3;
         CHECK(!failure(missing.save(dir / "missing.glb")).empty());
+    }
+
+    for (const bool lossless : {true, false}) {
+        Image picture{40, 24, std::vector<uint8_t>(40 * 24 * 4)};
+        for (int y = 0; y < 24; ++y) for (int x = 0; x < 40; ++x) {
+            uint8_t* p = picture.rgba.data() + (y * 40 + x) * 4;
+            p[0] = static_cast<uint8_t>(x * 6), p[1] = static_cast<uint8_t>(y * 10), p[2] = 60, p[3] = x < 20 ? 255 : 128;
+        }
+        uint8_t*     out  = nullptr;
+        const size_t size = lossless ? WebPEncodeLosslessRGBA(picture.rgba.data(), 40, 24, 160, &out) : WebPEncodeRGBA(picture.rgba.data(), 40, 24, 160, 90.0f, &out);
+        const std::vector<uint8_t> bytes(out, out + size);
+        WebPFree(out);
+        const auto same = [&](const Image& image) {
+            if (image.width != 40 || image.height != 24 || image.rgba.size() != picture.rgba.size()) return false;
+            for (size_t i = 0; i < image.rgba.size(); ++i) if (std::abs(image.rgba[i] - picture.rgba[i]) > (lossless ? 0 : 24)) return false;
+            return true;
+        };
+        const std::string path = files::toUtf8(dir / "picture.webp");
+        writeFile(files::toPath(path), bytes.data(), bytes.size());
+        CHECK(isTextureFile(path) && same(loadImage(path)) && loadGreyscale(path).width == 40);
+        // Cut off or damaged: an error, or a wrong picture, but never a read beyond the end.
+        for (size_t length = 0; length < bytes.size(); length += 7) {
+            const std::vector<uint8_t> part(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(length));
+            bool threw = false;
+            try { decodeImage(part.data(), part.size()); } catch (const std::exception&) { threw = true; }
+            CHECK(threw);
+        }
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            auto bad = bytes;
+            bad[i]   = static_cast<uint8_t>(bad[i] ^ (1u << (i % 8)));
+            try { decodeImage(bad.data(), bad.size()); } catch (const std::exception&) {}
+        }
+        Builder b;
+        b.doc["images"]    = {{{"bufferView", b.view(bytes.data(), bytes.size())}, {"mimeType", "image/webp"}}};
+        b.doc["textures"]  = {{{"extensions", {{"EXT_texture_webp", {{"source", 0}}}}}}};
+        b.doc["materials"] = {{{"pbrMetallicRoughness", {{"baseColorTexture", {{"index", 0}}}}}}};
+        b.primitive()["material"] = 0;
+        b.doc["extensionsUsed"] = b.doc["extensionsRequired"] = {"EXT_texture_webp"};
+        const ImportedModel m = importModel(b.save(dir / "webp.glb"));
+        CHECK(m.notes.empty() && m.materials[0].baseColorMap == 0 && same(m.textures[0].image));
     }
 
     for (const char* name : {"etc1s.ktx2", "uastc.ktx2"}) {

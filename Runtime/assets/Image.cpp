@@ -6,6 +6,7 @@
 
 #include <stb_image.h>
 #include <stb_image_write.h>
+#include <webp/decode.h>
 
 // Part of stb_image_write, but not declared by it.
 extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int data_len, int* out_len, int quality);
@@ -13,6 +14,7 @@ extern "C" unsigned char* stbi_zlib_compress(unsigned char* data, int data_len, 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -31,7 +33,28 @@ size_t Image::blockBytes(int width, int height) {
     return bytes;
 }
 
+namespace {
+
+bool isWebp(const uint8_t* data, size_t size) { return size >= 12 && std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WEBP", 4) == 0; }
+
+Image decodeWebp(const uint8_t* data, size_t size) {
+    WebPBitstreamFeatures info;
+    if (WebPGetFeatures(data, size, &info) != VP8_STATUS_OK || info.width <= 0 || info.height <= 0) throw std::runtime_error("the WebP image is damaged");
+    if (info.has_animation) throw std::runtime_error("WebP files with moving pictures are not supported");
+    if (int64_t(info.width) * info.height > kMaxPixels) throw std::runtime_error("the image is too large");
+    Image image{info.width, info.height, {}};
+    image.rgba.resize(size_t(info.width) * size_t(info.height) * 4);
+    if (!WebPDecodeRGBAInto(data, size, image.rgba.data(), image.rgba.size(), info.width * 4)) throw std::runtime_error("the WebP image is damaged");
+    return image;
+}
+
+}  // namespace
+
 Image decodeImage(const uint8_t* data, size_t size) {
+    if (isWebp(data, size)) {
+        Image image = decodeWebp(data, size);
+        return std::max(image.width, image.height) > kMaxTextureSize ? shrinkImage(image, kMaxTextureSize) : image;
+    }
     if (compression::isKtx2(data, size)) {
         const Image image = compression::decodeKtx2(data, size);
         return std::max(image.width, image.height) > kMaxTextureSize ? shrinkImage(image, kMaxTextureSize) : image;
@@ -41,7 +64,7 @@ Image decodeImage(const uint8_t* data, size_t size) {
     if (size > static_cast<size_t>(std::numeric_limits<int>::max())) throw std::runtime_error("the image is too large");
     const int bytes = static_cast<int>(size);
     if (!stbi_info_from_memory(data, bytes, &w, &h, &channels) || w <= 0 || h <= 0) {
-        throw std::runtime_error("not a readable PNG, JPEG, KTX2, TGA, BMP or HDR image");
+        throw std::runtime_error("not a readable PNG, JPEG, WebP, KTX2, TGA, BMP or HDR image");
     }
     if (int64_t(w) * h > kMaxPixels) throw std::runtime_error("the image is too large");
     stbi_uc* pixels = stbi_load_from_memory(data, bytes, &w, &h, &channels, 4);
@@ -114,9 +137,16 @@ Greyscale loadGreyscale(const std::string& path) {
         for (size_t i = 0; i < out.values.size(); ++i) out.values[i] = static_cast<float>(data[i * 2] | data[i * 2 + 1] << 8) / 65535.0f;
         return out;
     }
+    if (isWebp(data.data(), data.size())) {
+        const Image image = decodeWebp(data.data(), data.size());
+        out.width = image.width, out.height = image.height;
+        out.values.resize(size_t(image.width) * size_t(image.height));
+        for (size_t i = 0; i < out.values.size(); ++i) out.values[i] = static_cast<float>(image.rgba[i * 4 + 1]) / 255.0f;
+        return out;
+    }
     if (data.size() > size_t(std::numeric_limits<int>::max())) throw std::runtime_error("the image is too large");
     int w = 0, h = 0, channels = 0;
-    if (!stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &channels) || w <= 0 || h <= 0) throw std::runtime_error("not a readable PNG, JPEG, TGA or BMP image, nor .r16");
+    if (!stbi_info_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &channels) || w <= 0 || h <= 0) throw std::runtime_error("not a readable PNG, JPEG, WebP, TGA or BMP image, nor .r16");
     if (int64_t(w) * h > kMaxPixels) throw std::runtime_error("the image is too large");
     stbi_us* pixels = stbi_load_16_from_memory(data.data(), static_cast<int>(data.size()), &w, &h, &channels, 1);
     if (!pixels) throw std::runtime_error(std::string("the image could not be read: ") + stbi_failure_reason());

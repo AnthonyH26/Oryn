@@ -9,9 +9,12 @@
 
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
+
+struct ImportedParts;
 
 // Imported models, loaded once per path. Ids stay valid for the lifetime of the program; the data is kept until
 // releaseUnused(). Main thread only.
@@ -30,8 +33,10 @@ struct Asset {
     bool                      loaded  = true;     // false after releaseUnused(): the id stays, the data is gone
 };
 
-// Imports a .glb, .gltf or .obj file. Returns its id, or -1 with `error` set.
+// Imports a .glb, .gltf or .obj file, or one part of it, see ImportedParts. Returns its id, or -1 with `error` set.
 int          load(const std::string& path, std::string& error);
+// All parts of a file, for placing them. Afterwards, load() finds them. Throws std::exception.
+std::shared_ptr<const ImportedParts> loadParts(const std::string& path);
 int          load(const BuildingBlock& block);  // makes it, if there is none like it
 // Imports several files at once on all cores, so that load() then finds them. Files that fail are left to load().
 void         preload(const std::vector<std::string>& paths);

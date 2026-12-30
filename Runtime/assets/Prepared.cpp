@@ -24,7 +24,7 @@ namespace prepared {
 namespace {
 
 constexpr char     kMagic[8] = {'O', 'r', 'y', 'n', 'P', 'r', 'e', 'p'};
-constexpr uint32_t kVersion  = 1;  // increase it with any change here, or of the structures that are written as they are
+constexpr uint32_t kVersion  = 2;  // increase it with any change here, or of the structures that are written as they are
 
 enum class Kind : uint32_t { Image, Model };
 enum class Packing : uint32_t { None, Vertices, Triangles };
@@ -232,6 +232,13 @@ template <typename A> void rig(A& a, Rig& r) {
     });
 }
 
+template <typename A> void textures(A& a, std::vector<ImportedTexture>& all) {
+    list(a, all, 40, [&](ImportedTexture& t) {
+        fields(a, t.name, t.srgb, t.sampler.wrapU, t.sampler.wrapV, t.sampler.nearest);
+        image(a, t.image);
+    });
+}
+
 template <typename A> void model(A& a, ImportedModel& m) {
     fields(a, m.halfExtents, m.originalSize);
     a.texts(m.notes);
@@ -240,11 +247,17 @@ template <typename A> void model(A& a, ImportedModel& m) {
         fields(a, x.name, x.baseColor, x.metallic, x.roughness, x.emissive, x.normalScale, x.occlusionStrength, x.alphaMode, x.alphaCutoff, x.unlit, x.baseColorMap, x.metallicRoughnessMap,
                x.normalMap, x.occlusionMap, x.emissiveMap);
     });
-    list(a, m.textures, 40, [&](ImportedTexture& t) {
-        fields(a, t.name, t.srgb, t.sampler.wrapU, t.sampler.wrapV, t.sampler.nearest);
-        image(a, t.image);
-    });
+    textures(a, m.textures);
     rig(a, m.rig);
+}
+
+template <typename A> void parts(A& a, ImportedParts& p) {
+    a.texts(p.notes);
+    list(a, p.meshes, 100, [&](ImportedParts::Mesh& m) {
+        fields(a, m.name, m.center);
+        model(a, m.model);
+    });
+    textures(a, p.textures);
 }
 
 // What the renderer and the animation rely on, and would otherwise read beyond the end of something.
@@ -326,7 +339,7 @@ std::vector<uint8_t> write(const Image& i) {
     return std::move(w.out);
 }
 
-std::vector<uint8_t> write(const ImportedModel* m, const ImportedModel* clips) {
+std::vector<uint8_t> write(const ImportedModel* m, const ImportedModel* clips, const ImportedParts* p) {
     Writer w = begin(Kind::Model);
     w.value(static_cast<uint32_t>(clips != nullptr));
     if (clips) {  // first, so that they can be read without the rest
@@ -338,6 +351,11 @@ std::vector<uint8_t> write(const ImportedModel* m, const ImportedModel* clips) {
     if (m) {
         ImportedModel copy = *m;
         model(w, copy);
+    }
+    w.value(static_cast<uint32_t>(p != nullptr));
+    if (p) {
+        ImportedParts copy = *p;
+        parts(w, copy);
     }
     return std::move(w.out);
 }
@@ -357,6 +375,33 @@ ImportedModel readClips(const std::vector<uint8_t>& data) {
     r.texts(m.notes);
     check(m.rig);
     return m;
+}
+
+ImportedParts readParts(const std::vector<uint8_t>& data) {
+    Reader r = open(data, Kind::Model);
+    if (r.get<uint32_t>()) {
+        Rig                      skipped;
+        std::vector<std::string> notes;
+        rig(r, skipped);
+        r.texts(notes);
+    }
+    if (r.get<uint32_t>()) {
+        ImportedModel skipped;
+        model(r, skipped);
+    }
+    if (!r.get<uint32_t>()) throw std::runtime_error("the file was prepared without its parts");
+    ImportedParts p;
+    parts(r, p);
+    for (ImportedParts::Mesh& m : p.meshes) {
+        m.model.textures = p.textures.empty() ? std::vector<ImportedTexture>() : std::vector<ImportedTexture>(p.textures.size());  // only their number matters
+        check(m.model.rig);
+        check(m.model);
+        m.model.textures.clear();
+        m.model.prepared = true;
+    }
+    for (const ImportedTexture& t : p.textures) if (t.sampler.wrapU > SamplerDesc::Mirror || t.sampler.wrapV > SamplerDesc::Mirror) damaged();
+    p.prepared = true;
+    return p;
 }
 
 ImportedModel readModel(const std::vector<uint8_t>& data) {

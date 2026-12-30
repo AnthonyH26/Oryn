@@ -9,6 +9,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <stdexcept>
@@ -80,13 +81,18 @@ ImportedModel importWithLods(const std::string& path) {
     return model;
 }
 
-// Registers the textures of the model.
-Asset build(const std::string& path, ImportedModel model) {
+std::vector<int> putTextures(const std::string& path, std::vector<ImportedTexture>& textures) {
     std::vector<int> ids;
-    for (size_t i = 0; i < model.textures.size(); ++i) {
-        ImportedTexture& t = model.textures[i];
+    for (size_t i = 0; i < textures.size(); ++i) {
+        ImportedTexture& t = textures[i];
         ids.push_back(TextureLibrary::put(path + "#" + std::to_string(i), std::move(t.image), t.srgb, t.sampler));
     }
+    return ids;
+}
+
+// Registers the textures of the model. Parts have none of their own; `ids` are those that they share.
+Asset build(const std::string& path, ImportedModel model, std::vector<int> ids = {}) {
+    if (!model.textures.empty()) ids = putTextures(path, model.textures);
     for (Material& m : model.materials) {
         for (int* map : {&m.baseColorMap, &m.metallicRoughnessMap, &m.normalMap, &m.occlusionMap, &m.emissiveMap}) {
             if (*map >= 0) *map = ids[static_cast<size_t>(*map)];
@@ -101,8 +107,8 @@ Asset build(const std::string& path, ImportedModel model) {
 
 namespace {
 
-int add(const std::string& path, ImportedModel model) {
-    Asset     asset = build(path, std::move(model));
+int add(const std::string& path, ImportedModel model, std::vector<int> textures = {}) {
+    Asset     asset = build(path, std::move(model), std::move(textures));
     const int id    = find(path);
     if (id < 0) {
         assets().push_back(std::move(asset));
@@ -113,6 +119,62 @@ int add(const std::string& path, ImportedModel model) {
     ++currentGeneration;
     old           = std::move(asset);
     return id;
+}
+
+// Files that were read for their parts, so that asking for one after another, or for several at once, reads them once.
+struct ReadParts {
+    ImportedParts content;
+    bool          taken = false;  // the meshes were moved into the library
+};
+struct Reading {
+    std::mutex               busy;
+    std::weak_ptr<ReadParts> parts;
+};
+
+// Can run on any thread.
+std::shared_ptr<ReadParts> readParts(const std::string& path, bool again = false) {
+    static std::mutex                                                   mutex;
+    static std::unordered_map<std::string, std::shared_ptr<Reading>> files;
+    std::shared_ptr<Reading>                                            reading;
+    {
+        const std::lock_guard lock(mutex);
+        std::shared_ptr<Reading>& r = files[path];
+        if (!r) r = std::make_shared<Reading>();
+        reading = r;
+    }
+    const std::lock_guard lock(reading->busy);
+    if (auto known = reading->parts.lock(); known && !again) return known;
+    auto parts     = std::make_shared<ReadParts>();
+    parts->content = importParts(path);
+    if (!parts->content.prepared) {
+        std::vector<ImportedParts::Mesh>& meshes = parts->content.meshes;
+        jobs::parallelFor(meshes.size(), 1, [&](size_t begin, size_t end) { for (size_t i = begin; i < end; ++i) if (!meshes[i].model.data.indices.empty()) buildLods(meshes[i].model.data); });
+    }
+    reading->parts = parts;
+    return parts;
+}
+
+// Those that are not there yet, or only those that are, if the file has changed.
+void addParts(const std::string& path, std::shared_ptr<ReadParts> parts, bool changed = false) {
+    const auto wanted = [&](const ImportedParts::Mesh& m) {
+        const int id = find(path + "#" + m.name);
+        return (id >= 0 && get(id).loaded) == changed;
+    };
+    if (std::ranges::none_of(parts->content.meshes, wanted)) return;
+    if (parts->taken) parts = readParts(path, true);
+    parts->taken = true;
+    ImportedParts&         p   = parts->content;
+    const std::vector<int> ids = putTextures(path, p.textures);
+    for (ImportedParts::Mesh& m : p.meshes) {
+        if (!wanted(m) || m.model.data.indices.empty()) continue;
+        const glm::vec3 half = m.model.halfExtents;
+        const float     size = m.model.originalSize;
+        m.model.sources = p.sources;
+        add(path + "#" + m.name, std::move(m.model), ids);
+        m.model              = {};
+        m.model.halfExtents  = half;  // still needed for placing it
+        m.model.originalSize = size;
+    }
 }
 
 }  // namespace
@@ -127,13 +189,34 @@ int load(const BuildingBlock& block) {
     return known()[key] = add(key, std::move(model));
 }
 
+std::shared_ptr<const ImportedParts> loadParts(const std::string& requested) {
+    const std::string path  = files::normalized(requested);
+    const auto        parts = readParts(path);
+    addParts(path, parts);
+    return {parts, &parts->content};
+}
+
 void preload(const std::vector<std::string>& requested) {
-    std::vector<std::string> paths;
+    std::vector<std::string> paths, files;
     for (const std::string& r : requested) {
         const std::string path = files::normalized(r);
         const int         id   = find(path);
-        if ((id < 0 || !get(id).loaded) && std::find(paths.begin(), paths.end(), path) == paths.end()) paths.push_back(path);
+        if (id >= 0 && get(id).loaded) continue;
+        const PartPath            part = splitPart(path);
+        std::vector<std::string>& list = part.part.empty() ? paths : files;
+        if (std::find(list.begin(), list.end(), part.file) == list.end()) list.push_back(part.file);
     }
+    std::vector<std::shared_ptr<ReadParts>> parts(files.size());
+    jobs::parallelFor(files.size(), 1, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            try {
+                parts[i] = readParts(files[i]);
+            } catch (const std::exception&) {
+                // load() reports it.
+            }
+        }
+    });
+    for (size_t i = 0; i < files.size(); ++i) if (parts[i]) addParts(files[i], std::move(parts[i]));
     // In groups, so that not everything has to be in memory twice.
     const size_t group = static_cast<size_t>(jobs::threads());
     for (size_t first = 0; first < paths.size(); first += group) {
@@ -258,7 +341,15 @@ int load(const std::string& requested, std::string& error) {
     const std::string path = files::normalized(requested);
     try {
         int id = find(path);
-        if (id < 0 || !get(id).loaded) id = add(path, importWithLods(path));
+        if (id < 0 || !get(id).loaded) {
+            if (const PartPath part = splitPart(path); !part.part.empty()) {
+                addParts(part.file, readParts(part.file));
+                id = find(path);
+                if (id < 0 || !get(id).loaded) throw std::runtime_error(files::fileName(part.file) + " has no part \"" + part.part + "\"");
+            } else {
+                id = add(path, importWithLods(path));
+            }
+        }
         known()[requested] = id;
         return id;
     } catch (const std::exception& e) {
@@ -275,6 +366,16 @@ bool loaded(const std::string& requested) {
 
 std::function<size_t()> read(const std::string& requested) {
     const std::string path = files::normalized(requested);
+    if (const PartPath part = splitPart(path); !part.part.empty()) {
+        return [path, file = part.file, parts = readParts(part.file)]() -> size_t {
+            if (loaded(path)) return 0;
+            size_t bytes = 0;
+            for (const ImportedParts::Mesh& m : parts->content.meshes) bytes += m.model.data.vertices.size() * sizeof(Vertex) + m.model.data.indices.size() * sizeof(uint32_t);
+            for (const ImportedTexture& t : parts->content.textures) bytes += t.image.bytes().size();
+            addParts(file, parts);
+            return bytes;
+        };
+    }
     auto model = std::make_shared<ImportedModel>(importWithLods(path));
     return [path, model]() -> size_t {
         if (loaded(path)) return 0;
@@ -319,11 +420,30 @@ std::vector<std::string> reload(const std::vector<std::string>& changed, std::st
         ++currentGeneration;
         updated.push_back(files::fileName(path));
     }
+    std::set<std::string> done;  // files of which parts are used
     for (Asset& a : assets()) {
         const bool affected = std::any_of(a.sources.begin(), a.sources.end(), [&](const files::Stamp& s) {
             return std::find(changed.begin(), changed.end(), s.path) != changed.end() && !(files::stamp(s.path) == s);
         });
         if (!affected) continue;
+        if (const PartPath part = splitPart(a.path); !part.part.empty()) {
+            if (!done.insert(part.file).second) continue;
+            try {
+                const auto            parts = readParts(part.file, true);
+                std::set<std::string> there;
+                for (const ImportedParts::Mesh& m : parts->content.meshes) if (!m.model.data.indices.empty()) there.insert(part.file + "#" + m.name);
+                for (Asset& other : assets()) {
+                    if (!other.loaded || splitPart(other.path).file != part.file || splitPart(other.path).part.empty() || there.contains(other.path)) continue;
+                    error         = files::fileName(part.file) + " no longer has the part \"" + splitPart(other.path).part + "\"";
+                    other.sources = parts->content.sources;  // said once
+                }
+                addParts(part.file, parts, true);
+                if (std::find(updated.begin(), updated.end(), files::fileName(part.file)) == updated.end()) updated.push_back(files::fileName(part.file));
+            } catch (const std::exception& e) {
+                error = files::fileName(part.file) + ": " + e.what();
+            }
+            continue;
+        }
         try {
             Asset fresh   = build(a.path, importWithLods(a.path));
             fresh.version = a.version + 1;
