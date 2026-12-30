@@ -183,8 +183,8 @@ bool PostProcess::prepare(const Setup& s) {
         color       = target(s.scene, kColorFormat, kDraw | kRead | kCopy, VK_IMAGE_ASPECT_COLOR_BIT, s.samples);
         resolveSet_ = makeSet(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, color.view, scene.view);
     }
-    depth = target(s.scene, kDepthFormat, kDepth, VK_IMAGE_ASPECT_DEPTH_BIT, s.samples);
-    if (s.depth) early = target(s.scene, kDepthFormat, kDepth | kRead, VK_IMAGE_ASPECT_DEPTH_BIT);
+    depth = target(s.scene, kDepthFormat, kDepth | (multisampled ? 0 : VK_IMAGE_USAGE_TRANSFER_DST_BIT), VK_IMAGE_ASPECT_DEPTH_BIT, s.samples);
+    if (s.depth) early = target(s.scene, kDepthFormat, kDepth | kRead | (multisampled ? 0 : kCopy), VK_IMAGE_ASPECT_DEPTH_BIT);
     if (s.occlusion > 0) {
         const uint32_t part = s.fineOcclusion ? 1 : 2;
         occlusionSize_      = {std::max((s.scene.width + part - 1) / part, 1u), std::max((s.scene.height + part - 1) / part, 1u)};

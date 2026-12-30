@@ -35,6 +35,7 @@ layout(set = 1, binding = 0) uniform sampler2D textures[];
 layout(constant_id = 0) const bool CUTOUT = false;
 layout(constant_id = 1) const bool TERRAIN = false;
 layout(constant_id = 2) const bool GRASS = false;
+layout(constant_id = 3) const bool BLEND = false;  // only then can it be clear
 
 vec3 shadowAt;  // where this place is in the shadow maps: plants stand still there
 #include "terrain_surface.glsl"
@@ -473,7 +474,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
     vec3 fresnel = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
     vec3 R       = mix(reflect(-V, N), N, roughness);
     vec4 mirror  = !TERRAIN && !GRASS ? mirrored(N, V, roughness) : vec4(0.0);
-    if (!GRASS && mirror.a <= 0.0) mirror = reflected(N, V, roughness, min(max(fresnel.r, max(fresnel.g, fresnel.b)) * 12.0, 1.0), !TERRAIN && material.extra.w == CLEAR);
+    if (!GRASS && mirror.a <= 0.0) mirror = reflected(N, V, roughness, min(max(fresnel.r, max(fresnel.g, fresnel.b)) * 12.0, 1.0), BLEND && material.extra.w == CLEAR);
     albedo      *= covered;
     vec3 color   = (albedo * (1.0 - metallic) * sky(N, -1.0) + fresnel * mix(sky(R, roughness), mirror.rgb, mirror.a)) * occlusion;
     color       += through * (1.0 - fresnel);
@@ -550,7 +551,7 @@ void main() {
     vec3 mr   = map(material.maps.y).rgb;
     vec3 glow = material.emissive.rgb * map(material.emissiveMap & MAP_BITS).rgb;
     float occlusion = mix(1.0, map(material.maps.w & 0xffffu).r, material.extra.y);
-    bool  clear = material.extra.w == CLEAR;
+    bool  clear = BLEND && material.extra.w == CLEAR;
     if (clear && material.emissive.w > 0.0 && !gl_FrontFacing) discard;  // only its near side
     if (material.clear.z > 0.0 && abs(vNormal.y) > 0.7 * length(vNormal)) N = withWaves(N, vWorldPos.xz, pixel, material.clear.z);
     if (CUTOUT && base.a < material.emissive.w) discard;

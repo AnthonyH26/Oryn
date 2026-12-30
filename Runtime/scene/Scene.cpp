@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cmath>
 #include <string_view>
@@ -43,7 +44,27 @@ entt::entity Scene::findById(EntityId id) const {
     return it == byId_.end() ? entt::entity{entt::null} : it->second;
 }
 
-size_t Scene::indexOf(entt::entity e) const { return static_cast<size_t>(std::find(order_.begin(), order_.end(), e) - order_.begin()); }
+// Others that come and go only move it a little, so it is looked for around its last place. Several threads may do that at once.
+size_t Scene::indexOf(entt::entity e) const {
+    const size_t    count = order_.size();
+    const Identity* known = registry_.valid(e) ? registry_.try_get<Identity>(e) : nullptr;
+    if (!known) return count;
+    std::atomic_ref<uint32_t> place(known->place);
+    const size_t              from = std::min<size_t>(place.load(std::memory_order_relaxed), count - 1);
+    for (size_t away = 0; away < count; ++away) {
+        for (const size_t at : {from - away, from + away}) {  // below 0 is more than all
+            if (at >= count || order_[at] != e) continue;
+            if (away) place.store(static_cast<uint32_t>(at), std::memory_order_relaxed);
+            return at;
+        }
+    }
+    return count;
+}
+
+bool Scene::hasChildren(entt::entity e) const {
+    const size_t next = indexOf(e) + 1;
+    return next < order_.size() && depth(order_[next]) > depth(e);
+}
 
 // "Cube 1", "Cube 2", ...: for each the lowest number not used yet.
 std::vector<std::string> Scene::uniqueNames(const std::vector<std::string>& bases) const {
@@ -90,6 +111,7 @@ entt::entity Scene::create(EntityData data) {
 
 entt::entity Scene::append(EntityData data) {
     const entt::entity e = create(std::move(data));
+    registry_.get<Identity>(e).place = static_cast<uint32_t>(order_.size());
     order_.push_back(e);
     return e;
 }
@@ -476,6 +498,7 @@ std::vector<entt::entity> Scene::duplicate(std::span<const entt::entity> tops) {
                 copy.transform.position += glm::conjugate(base.rotation) * glm::vec3(1.0f, 0.0f, 0.0f) / base.scale;
             }
             made.push_back(create(std::move(copy)));
+            registry_.get<Identity>(made.back()).place = static_cast<uint32_t>(end + i);
         }
         order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(end), made.begin(), made.end());
         firsts.push_back(made[0]);
@@ -527,7 +550,10 @@ void Scene::addChildren(entt::entity e, std::span<const EntityData> all) {
     const size_t              end = indexOf(e) + subtree(e).size();
     std::vector<entt::entity> made;
     made.reserve(all.size());
-    for (const EntityData& d : all) made.push_back(create(d));
+    for (const EntityData& d : all) {
+        made.push_back(create(d));
+        registry_.get<Identity>(made.back()).place = static_cast<uint32_t>(end + made.size() - 1);
+    }
     order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(end), made.begin(), made.end());
 }
 

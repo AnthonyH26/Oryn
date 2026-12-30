@@ -994,6 +994,20 @@ PhysicsWorld::PhysicsWorld(const Scene& scene, const json* saved) {
     w.system->physics.OptimizeBroadPhase();
 }
 
+namespace {
+
+// Of a body in a saved game: its id, where it is and was (3 numbers and 4 of the rotation each), how fast it moves and turns, and whether it sleeps.
+constexpr size_t kBodyNumbers = 22;
+// The same with names, as those of characters are, and as all were in older saved games.
+json named(const json& n) {
+    if (n.size() != kBodyNumbers) throw std::runtime_error("a body in the saved game is damaged");
+    const auto some = [&](size_t first, size_t count) { return json(json::array_t(n.begin() + static_cast<std::ptrdiff_t>(first), n.begin() + static_cast<std::ptrdiff_t>(first + count))); };
+    const auto pose = [&](size_t first) { return json{{"position", some(first, 3)}, {"rotation", some(first + 3, 4)}}; };
+    return {{"id", n[0]}, {"now", pose(1)}, {"before", pose(8)}, {"velocity", some(15, 3)}, {"angular", some(18, 3)}, {"asleep", n[21]}};
+}
+
+}  // namespace
+
 json PhysicsWorld::save(const Scene& scene) const {
     const Impl& w     = *impl_;
     const auto& state = w.system->physics.GetBodyInterface();
@@ -1001,18 +1015,25 @@ json PhysicsWorld::save(const Scene& scene) const {
     const auto  pose = [](const Pose& p) { return json{{"position", SceneJson::toJson(p.position)}, {"rotation", SceneJson::toJson(p.rotation)}}; };
     std::vector<json> made(w.moving.size());
     const auto        describe = [&](const Impl::Body& b) {
-        json j = {{"id", scene.id(b.entity)}, {"now", pose(b.current)}, {"before", pose(b.previous)}};
-        if (b.character) {
-            const Character::State& s = b.character->state();
-            j["character"] = {{"velocity", SceneJson::toJson(s.velocity)}, {"grounded", s.grounded}, {"crouching", s.crouching}, {"airTime", std::min(s.airTime, 1e6f)},
-                              {"jumpLeft", s.jumpLeft}, {"step", s.step}, {"lowered", s.lowered}, {"crouchHeight", s.crouchHeight}};
-        } else {
+        // There can be very many of these: their numbers one after the other, see named().
+        if (!b.character) {
             JPH::Vec3 velocity, angular;
             state.GetLinearAndAngularVelocity(b.id, velocity, angular);
-            j["velocity"] = SceneJson::toJson(fromJolt(velocity));
-            j["angular"]  = SceneJson::toJson(fromJolt(angular));
-            if (!state.IsActive(b.id)) j["asleep"] = true;
+            json j = json::array();
+            j.get_ref<json::array_t&>().reserve(kBodyNumbers);
+            j.push_back(scene.id(b.entity));
+            for (const Pose* p : {&b.current, &b.previous}) {
+                for (int i = 0; i < 3; ++i) j.push_back(p->position[i]);
+                for (const float x : {p->rotation.w, p->rotation.x, p->rotation.y, p->rotation.z}) j.push_back(x);
+            }
+            for (const JPH::Vec3 v : {velocity, angular}) for (int i = 0; i < 3; ++i) j.push_back(v[i]);
+            j.push_back(!state.IsActive(b.id));
+            return j;
         }
+        json j = {{"id", scene.id(b.entity)}, {"now", pose(b.current)}, {"before", pose(b.previous)}};
+        const Character::State& s = b.character->state();
+        j["character"] = {{"velocity", SceneJson::toJson(s.velocity)}, {"grounded", s.grounded}, {"crouching", s.crouching}, {"airTime", std::min(s.airTime, 1e6f)},
+                              {"jumpLeft", s.jumpLeft}, {"step", s.step}, {"lowered", s.lowered}, {"crouchHeight", s.crouchHeight}};
         return j;
     };
     ::jobs::parallelFor(made.size(), 64, [&](size_t begin, size_t end) { for (size_t i = begin; i < end; ++i) if (w.moving[i].entity != entt::null) made[i] = describe(w.moving[i]); });
@@ -1039,7 +1060,9 @@ void PhysicsWorld::Impl::restore(const Scene& scene, const json& saved) {
     const auto find = [&](const json& id) { return scene.findById(id.get<EntityId>()); };
     std::unordered_map<entt::entity, Kept> kept;
     std::vector<entt::entity>              asleep;
-    for (const json& j : saved.at("bodies")) {
+    for (const json& body : saved.at("bodies")) {
+        const json  own = body.is_array() ? named(body) : json();
+        const json& j   = body.is_array() ? own : body;
         const entt::entity e = find(j.at("id"));
         if (e == entt::null) continue;
         glm::vec3 velocity(0.0f), angular(0.0f);

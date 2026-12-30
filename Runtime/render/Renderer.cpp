@@ -553,7 +553,7 @@ Renderer::~Renderer() {
 
 bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGarbage& garbage) {
     const auto     has  = static_cast<uint32_t>(m.layers.size());
-    const uint32_t want = std::bit_ceil(layers);  // 0 stays 0
+    const uint32_t step = std::max(std::bit_ceil(layers) / 4, 1u), want = (layers + step - 1) / step * step;  // some to spare, so that it needn't change often
     m.unused            = has > want ? m.unused + 1 : 0;
     if (layers == 0 ? !has || m.unused < kShadowPatience : m.size == size && has >= layers && m.unused < kShadowPatience) return false;
     garbage.images.push_back(m.image);
@@ -723,7 +723,7 @@ void Renderer::createPipelines() {
         {&shadowPipeline_, {.shadowMap = true}, Shadow},
         {&shadowCutoutPipeline_, {.shadowMap = true}, Shadow, ShadowCutout},
         {&shadowTerrainPipeline_, {.shadowMap = true, .terrain = true}, Shadow},
-        {&particlesPipeline_, {.blend = true, .particles = true}, Particles, ParticlesLook},
+        {&particlesPipeline_, {.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, .blend = true, .particles = true}, Particles, ParticlesLook},
         {&overlayPipeline_, {.blend = true, .overlay = true}, Ui, UiLook},
         {&linesPipeline_, {.blend = true, .lines = true}, Lines, LinesLook},
     };
@@ -770,9 +770,9 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     stages[1].stage  = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = frag;
     stages[1].pName  = "main";
-    const VkBool32                 choices[] = {desc.cutout, desc.terrain, desc.grass};
-    const VkSpecializationMapEntry entries[] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}, {2, 2 * sizeof(VkBool32), sizeof(VkBool32)}};
-    const VkSpecializationInfo     constants{3, entries, sizeof(choices), choices};
+    const VkBool32                 choices[] = {desc.cutout, desc.terrain, desc.grass, desc.blend};
+    const VkSpecializationMapEntry entries[] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}, {2, 2 * sizeof(VkBool32), sizeof(VkBool32)}, {3, 3 * sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkSpecializationInfo     constants{4, entries, sizeof(choices), choices};
     stages[0].pSpecializationInfo = stages[1].pSpecializationInfo = &constants;  // those without them ignore it
 
     VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
@@ -827,7 +827,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     }
 
     VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    multisample.rasterizationSamples = desc.shadowMap || desc.early || desc.overlay || desc.motion ? VK_SAMPLE_COUNT_1_BIT : samples_;
+    multisample.rasterizationSamples = desc.shadowMap || desc.overlay || desc.motion ? VK_SAMPLE_COUNT_1_BIT : samples_;
 
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depth.depthTestEnable  = desc.overlay ? VK_FALSE : VK_TRUE;
@@ -856,9 +856,11 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     blend.attachmentCount = desc.shadowMap || desc.early ? 0 : 1;
     blend.pAttachments    = &blendAttachment;
 
-    VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    // What is solid doesn't write its depth again if that is known already.
+    const bool                       solid = desc.topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST && desc.polygonMode == VK_POLYGON_MODE_FILL && depth.depthWriteEnable && !desc.early && !desc.shadowMap && !desc.grass && !desc.lines && !desc.overlay;
+    VkDynamicState                   dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_CULL_MODE};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = 2;
+    dynamic.dynamicStateCount = desc.early || solid ? 4 : 2;
     dynamic.pDynamicStates    = dynamicStates;
 
     VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
@@ -1638,6 +1640,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const size_t grain  = std::max(kEntitiesPerJob, entities / (static_cast<size_t>(jobs::threads()) * 4) + 1);
     struct Chunk {
         std::vector<uint32_t> counts;  // per drawable and level
+        std::vector<uint8_t>  open;    // the same: 1 if the inside of one can be seen
         uint32_t              first = 0, count = 0;
         std::vector<uint64_t> checksums;  // per reach
         std::vector<Instance> blended;
@@ -1645,10 +1648,18 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         std::vector<std::pair<entt::entity, WorldTransform>> moved;  // since the last picture, and how it was
     };
     std::vector<Chunk> chunks((entities + grain - 1) / grain);
+    // Whether the backs of the triangles of something closed can be seen: the camera may be in it, or what is mirrored is inside out.
+    const bool  anyInside = picture_ || flat || glm::dot(glm::vec3(clip_), glm::vec3(clip_)) > 0.0f;
+    const float closest   = 2.5f * std::max(camera.nearPlane, 0.01f) * std::max(1.0f, 1.0f / std::abs(proj[0][0]));  // the corners are further away than the middle
+    const auto  inside    = [&](const WorldTransform& t, float radius) {
+        const glm::vec3 to = t.position - eye;
+        return anyInside || t.scale.x * t.scale.y * t.scale.z < 0.0f || glm::dot(to, to) < (radius + closest) * (radius + closest);
+    };
     if (const auto* all = registry.storage<entt::entity>(); p.steadies && all && before_.size() < all->size()) before_.resize(all->size());
     jobs::parallelFor(entities, grain, [&](size_t begin, size_t end) {
         Chunk& c = chunks[begin / grain];
         c.counts.assign(levels, 0);
+        c.open.assign(levels, 0);
         for (size_t k = begin; k < end; ++k) {
             const entt::entity  e    = meshes->data()[k];
             if (veiled(e)) continue;
@@ -1665,16 +1676,19 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             }
             writer.drawables(mesh, surfaceOf(e), [&](uint32_t d) {
                 if (writer.blends(mesh, surfaceOf(e), d)) return;
-                ++c.counts[d * kMaxLods + writer.lod(d, t, r)];
+                const uint32_t level = d * kMaxLods + writer.lod(d, t, r);
+                ++c.counts[level];
+                if (pose || inside(t, r)) c.open[level] = 1;
                 ++c.count;
             });
         }
     });
     std::vector<uint32_t> counts(levels, 0);
+    std::vector<uint8_t>  open(levels, 0);
     for (Chunk& c : chunks) {
         c.first = p.culled;
         p.culled += c.count;
-        for (size_t i = 0; i < levels; ++i) counts[i] += c.counts[i];
+        for (size_t i = 0; i < levels; ++i) counts[i] += c.counts[i], open[i] |= c.open[i];
     }
 
     // Trees and the like, each part with its own mesh and level of detail.
@@ -1772,7 +1786,12 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     });
     const uint32_t firstPlant = p.culled;
     for (const auto& list : planted) {
-        for (const Planted& x : list) ++counts[x.level];
+        for (const Planted& x : list) {
+            ++counts[x.level];
+            const glm::vec3 to = x.instance.position - eye;
+            const float     r  = x.instance.radius + closest;
+            if (anyInside || glm::dot(to, to) < r * r) open[x.level] = 1;
+        }
         p.culled += static_cast<uint32_t>(list.size());
     }
 
@@ -1786,19 +1805,20 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const uint32_t firstPatch = p.culled;
     p.culled += static_cast<uint32_t>(patches.size());
 
-    // One command for each that is in use: opaque ones first, then those with cut-outs.
+    // One command for each that is in use: opaque ones first, of these what is closed, then those with cut-outs.
     std::vector<VkDrawIndexedIndirectCommand> commands;
     std::vector<uint32_t>                     commandOf(levels, 0);
     uint32_t                                  instanceOffset = 0;
-    for (const AlphaMode mode : {AlphaMode::Opaque, AlphaMode::Mask}) {
+    for (const auto& [mode, closed] : {std::pair{AlphaMode::Opaque, true}, {AlphaMode::Opaque, false}, {AlphaMode::Mask, false}}) {
         for (size_t i = 0; i < levels; ++i) {
             const GpuScene::Drawable& d = drawables[i / kMaxLods];
-            if (!counts[i] || d.alphaMode != mode) continue;
+            if (!counts[i] || d.alphaMode != mode || (mode == AlphaMode::Opaque && closed != (d.closed && !open[i]))) continue;
             const GpuScene::Drawable::Level& l = d.levels[i % kMaxLods];
             commandOf[i] = static_cast<uint32_t>(commands.size());
             commands.push_back({l.indexCount, 0, l.firstIndex, d.vertexOffset, instanceOffset});
             instanceOffset += counts[i];
         }
+        if (closed) p.closedCommands = static_cast<uint32_t>(commands.size());
         if (mode == AlphaMode::Opaque) p.opaqueCommands = static_cast<uint32_t>(commands.size());
     }
     p.cutoutCommands = static_cast<uint32_t>(commands.size()) - p.opaqueCommands;
@@ -2093,15 +2113,21 @@ void Renderer::readStats(Frame& frame) {
     frame.commandCount = 0;
 }
 
-void Renderer::drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout, VkPipeline terrain) {
+void Renderer::drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout, VkPipeline terrain, bool seen) {
     const PushData push{shadowLayer, 0, 0, 0, 0};
     vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
     constexpr uint32_t kStride = sizeof(VkDrawIndexedIndirectCommand);
     const VkDeviceSize first   = VkDeviceSize(view) * p.commandCount * kStride;
     if (p.opaqueCommands) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque);
-        vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first, p.opaqueCommands, kStride);
-    }
+        const uint32_t closed = seen ? p.closedCommands : 0;
+        if (closed) {
+            vkCmdSetCullMode(cmd, VK_CULL_MODE_BACK_BIT);
+            vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first, closed, kStride);
+        }
+        if (seen) vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
+        if (p.opaqueCommands > closed) vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first + VkDeviceSize(closed) * kStride, p.opaqueCommands - closed, kStride);
+    } else if (seen) vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
     if (p.cutoutCommands) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout);
         vkCmdDrawIndexedIndirect(cmd, frame.commands.buffer, first + VkDeviceSize(p.opaqueCommands) * kStride, p.cutoutCommands, kStride);
@@ -2186,7 +2212,7 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
         const VkViewport vp{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &area);
-        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, shadowPipeline_, shadowCutoutPipeline_, shadowTerrainPipeline_);
+        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, shadowPipeline_, shadowCutoutPipeline_, shadowTerrainPipeline_, false);
         vkCmdEndRendering(cmd);
     }
     addAll(false);
@@ -2320,7 +2346,7 @@ void Renderer::drawTransparent(VkCommandBuffer cmd, const Prepared& p, const std
         if (drawUntil(e.distance) || &e == p.particles.data()) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particlesPipeline_);
         const PushData push{static_cast<int32_t>(e.drawable), e.lod, 0, 0, 0};
         vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
-        vkCmdDraw(cmd, e.instance * 6, 1, 0, 0);
+        vkCmdDraw(cmd, 4, e.instance, 0, 0);
         stale = true;
     }
     drawUntil(-1.0f);
@@ -2342,10 +2368,27 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.imageMemoryBarrierCount = 1;
     dep.pImageMemoryBarriers    = &b;
+    // With several samples, it is drawn with all of them, which the picture then goes on with, and one of them is kept to be read.
+    const bool resolves = view_->post.setup().samples != VK_SAMPLE_COUNT_1_BIT;
+    if (resolves) {
+        b.dstStageMask  |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        b.dstAccessMask |= VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        VkImageMemoryBarrier2 all = b;
+        all.image                 = view_->post.depth.image;
+        dep.pImageMemoryBarriers  = &all;
+        vkCmdPipelineBarrier2(cmd, &dep);
+        dep.pImageMemoryBarriers = &b;
+    }
     vkCmdPipelineBarrier2(cmd, &dep);
 
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     depth.imageView               = view_->post.early.view;
+    if (resolves) {
+        depth.imageView          = view_->post.depth.view;
+        depth.resolveMode        = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+        depth.resolveImageView   = view_->post.early.view;
+        depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    }
     depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depth.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2358,12 +2401,13 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
     const VkViewport viewport{0.0f, 0.0f, float(pass.renderArea.extent.width), float(pass.renderArea.extent.height), 0.0f, 1.0f};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
+    vkCmdSetDepthWriteEnable(cmd, VK_TRUE);
     drawIndirect(cmd, frame, p, 0, 0, earlyPipeline_, earlyCutoutPipeline_, earlyTerrainPipeline_);
     vkCmdEndRendering(cmd);
     const VkImageMemoryBarrier2 toDraw = b;
 
-    b.srcStageMask  = kDepthStages;
-    b.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    b.srcStageMask  = kDepthStages | (resolves ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : 0);
+    b.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | (resolves ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0);
     b.dstStageMask  = kReaders;
     b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
     b.oldLayout     = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
@@ -2393,6 +2437,7 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
         b.oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         vkCmdPipelineBarrier2(cmd, &dep);
         depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (resolves) memoryBarrier(cmd, kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, kDepthStages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
         vkCmdBeginRendering(cmd, &pass);
         drawIndirect(cmd, frame, p, again.viewCount, 0, earlyPipeline_, earlyCutoutPipeline_, earlyTerrainPipeline_);
         vkCmdEndRendering(cmd);
@@ -2400,6 +2445,48 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
         vkCmdPipelineBarrier2(cmd, &dep);
     }
     if (env.occlusion > 0.0f && view_->post.setup().occlusion) view_->post.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach, p.flat);
+}
+
+// The picture goes on with the depth that is there already, while shaders read it. With several samples, it was drawn with them.
+void Renderer::copyEarlyDepth(VkCommandBuffer cmd) {
+    constexpr VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkPipelineStageFlags2 kReaders     = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    VkImageMemoryBarrier2 b[2]{{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2}, {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2}};
+    b[0].srcStageMask  = kReaders | kDepthStages;
+    b[0].srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    b[0].dstStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    b[0].oldLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    b[0].newLayout     = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b[0].image         = view_->post.early.image;
+    b[1].srcStageMask  = kDepthStages;
+    b[1].srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    b[1].dstStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b[1].oldLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
+    b[1].newLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b[1].image         = view_->post.depth.image;
+    for (VkImageMemoryBarrier2& x : b) x.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 2;
+    dep.pImageMemoryBarriers    = b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+    VkImageCopy all{};
+    all.srcSubresource = all.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+    all.extent         = {view_->post.setup().scene.width, view_->post.setup().scene.height, 1};
+    vkCmdCopyImage(cmd, b[0].image, b[0].newLayout, b[1].image, b[1].newLayout, 1, &all);
+    b[0].srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b[0].srcAccessMask = VK_ACCESS_2_NONE;
+    b[0].dstStageMask  = kReaders;
+    b[0].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    b[1].srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b[1].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b[1].dstStageMask  = kDepthStages;
+    b[1].dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    std::swap(b[0].oldLayout, b[0].newLayout);
+    b[1].oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b[1].newLayout     = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    vkCmdPipelineBarrier2(cmd, &dep);
 }
 
 // Where everything was in the last picture that has moved by itself. The rest only seems to move with the camera.
@@ -2533,6 +2620,8 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     }
     timestamp(3);
 
+    const bool known = view_->post.setup().depth;  // how far everything solid is: only what is seen of it has to be worked out now
+    if (known && view_->post.setup().samples == VK_SAMPLE_COUNT_1_BIT) copyEarlyDepth(cmd);
     // Transition attachments into rendering layouts.
     std::vector<VkImageMemoryBarrier2> barriers;
     barriers.push_back(colorBarrier(view_->post.colorImage(), VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT));
@@ -2544,7 +2633,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
         b.srcAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         b.dstStageMask     = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
         b.dstAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        b.oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.oldLayout        = known ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
         b.newLayout        = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         b.image            = view_->post.depth.image;
         b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
@@ -2566,7 +2655,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     depthAttachment.imageView               = view_->post.depth.view;
     depthAttachment.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-    depthAttachment.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depthAttachment.loadOp                  = known ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     depthAttachment.storeOp                 = view_->post.behind.image ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     depthAttachment.clearValue.depthStencil = {1.0f, 0};
 
@@ -2583,6 +2672,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
+    vkCmdSetDepthWriteEnable(cmd, !known);
     drawIndirect(cmd, frame, p, 0, 0, solidPipeline_, cutoutPipeline_, terrainPipeline_);
     if (p.hides) drawIndirect(cmd, frame, p, cull.viewCount, 0, solidPipeline_, cutoutPipeline_, terrainPipeline_);
     if (!p.grass.empty()) {

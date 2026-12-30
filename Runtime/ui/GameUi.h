@@ -8,6 +8,7 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -95,7 +96,7 @@ private:
     glm::vec2         sizeOf(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& parent) const;
     void              place(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& position, const glm::vec2& size, bool enabled, const glm::vec4& clip, EntityId scroller);
     const std::string& said(const UiElement& el) const { return language && el.kind != UiElement::Kind::Field ? (*language)(el.text) : el.text; }
-    std::vector<entt::entity> childrenOf(const Scene& scene, entt::entity e) const;
+    std::span<const entt::entity> childrenOf(const Scene& scene, entt::entity e) const;  // those shown, in their order; only within layout()
     static const std::vector<Line>& wrap(const std::string& text, int font, float size, float width);  // width 0: only where the text has new lines. Valid until the next call
     static std::vector<Line>  split(const std::string& text, int font, float size, float width);
     void              activate(Scene& scene, const Item& item, std::vector<Action>& actions);
@@ -110,6 +111,9 @@ private:
     std::unordered_map<EntityId, size_t> index_;
     std::vector<UiQuad>                  quads_;
     std::vector<entt::entity>            roots_;
+    // Each is asked for several times within a layout().
+    mutable std::vector<entt::entity>                                   children_;
+    mutable std::unordered_map<entt::entity, std::pair<size_t, size_t>> families_;  // first and count in children_
     glm::vec2                            units_{1920.0f, 1080.0f};
     float                                scale_       = 1.0f;
     bool                                 interactive_ = false;

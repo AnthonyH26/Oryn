@@ -62,6 +62,7 @@ void GpuPlants::update(VkCommandBuffer cmd, GpuGarbage& garbage, const Scene& sc
         Cell*  cell;
     };
     std::vector<Shown> shown;
+    std::vector<const void*> beneath;
     for (const auto [e, land] : scene.registry().view<const Terrain>().each()) {
         const TerrainData&    g  = *land.ground;
         const WorldTransform& at = world[e];
@@ -89,18 +90,22 @@ void GpuPlants::update(VkCommandBuffer cmd, GpuGarbage& garbage, const Scene& sc
                 c.unused = 0;
                 // Which parts of the ground are beneath it.
                 const glm::ivec2 s0 = glm::clamp(glm::ivec2(glm::floor(g.toSamples(from))) - 1, 0, g.side() - 1) / TerrainData::kTile, s1 = glm::clamp(glm::ivec2(glm::ceil(g.toSamples(to))) + 1, 0, g.side() - 1) / TerrainData::kTile;
-                std::vector<std::shared_ptr<const void>> beneath;
-                float                                    bottom = 1e30f, top = -1e30f;
+                beneath.clear();
+                float bottom = 1e30f, top = -1e30f;
                 for (int tz = s0.y; tz <= s1.y; ++tz) for (int tx = s0.x; tx <= s1.x; ++tx) {
                     const auto t = static_cast<size_t>(tz * g.tiles + tx);
-                    beneath.push_back(g.heights[t]), beneath.push_back(g.paint[t]);
+                    beneath.push_back(g.heights[t].get()), beneath.push_back(g.paint[t].get());
                     bottom = std::min(bottom, g.heights[t]->low), top = std::max(top, g.heights[t]->high);
                 }
-                if (!c.ready || c.from != beneath) {
+                if (!c.ready || !std::equal(c.from.begin(), c.from.end(), beneath.begin(), beneath.end(), [](const auto& was, const void* now) { return was.get() == now; })) {
                     // What was there is shown until there is something new.
                     const glm::vec3 middle((from.x + to.x) * 0.5f, (bottom + top) * 0.5f, (from.y + to.y) * 0.5f);
                     c.sphere = glm::vec4(at.position + at.rotation * (at.scale * middle), glm::length(glm::vec3(size, top - bottom, size) * 0.5f * at.scale) + plants::metresHigh(p) * 2.0f * std::abs(at.scale.y));
-                    c.from   = std::move(beneath);
+                    c.from.clear();
+                    for (int tz = s0.y; tz <= s1.y; ++tz) for (int tx = s0.x; tx <= s1.x; ++tx) {
+                        const auto t = static_cast<size_t>(tz * g.tiles + tx);
+                        c.from.push_back(g.heights[t]), c.from.push_back(g.paint[t]);
+                    }
                     jobs.push_back({&c, &land, &p, &at, from, to, away, {}});
                 }
                 shown.push_back({groups_.size() - 1, &c});

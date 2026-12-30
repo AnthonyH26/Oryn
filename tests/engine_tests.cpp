@@ -111,6 +111,26 @@ void testJobs() {
     MeshData cube = primitiveMesh(PrimitiveType::Cube);
     buildLods(cube);
     CHECK(cube.lods.empty() && cube.indices.size() == 36);
+
+    // What is closed, so that the backs of its triangles needn't be drawn. The first is the whole mesh.
+    const auto closed = [](MeshData m) {
+        buildLods(m);
+        CHECK(m.closed.size() == 1 + m.parts.size());
+        return m.closed[0] == 1;
+    };
+    for (int i = 0; i < kPrimitiveCount; ++i) CHECK(closed(primitiveMesh(static_cast<PrimitiveType>(i))) == (static_cast<PrimitiveType>(i) != PrimitiveType::Plane));
+    MeshData hole = cube, over = cube, two = cube;
+    hole.indices.resize(30);
+    for (size_t i = 0; i < 36; i += 3) std::swap(over.indices[i], over.indices[i + 1]);
+    CHECK(!closed(hole) && !closed(over));
+    // One of two cubes inside out, which the volume of both together wouldn't show.
+    for (Vertex v : over.vertices) {
+        v.position = v.position * 0.5f + glm::vec3(3.0f, 0.0f, 0.0f);
+        two.vertices.push_back(v);
+    }
+    MeshData fine = two;
+    for (size_t i = 0; i < 36; ++i) two.indices.push_back(over.indices[i] + 24), fine.indices.push_back(cube.indices[i] + 24);
+    CHECK(cube.vertices.size() == 24 && !closed(two) && closed(fine));
 }
 
 // Doing the same things again must not need more memory. Counts exactly in Debug builds.
@@ -422,6 +442,36 @@ void testEcs() {
     CHECK(scene.duplicate(entt::null) == entt::null);
     scene.remove(entt::null);
     CHECK(scene.entities().size() == 1);
+}
+
+// However entities come, go and move, each is found where it is.
+void testOrder() {
+    Scene    scene;
+    uint32_t random = 7;
+    const auto any  = [&](size_t n) { return (random = random * 1664525u + 1013904223u) / 65536u % n; };
+    const auto pick = [&] { return scene.entities().empty() ? entt::entity{entt::null} : scene.entities()[any(scene.entities().size())]; };
+    for (int i = 0; i < 1500; ++i) {
+        const entt::entity e = pick();
+        switch (scene.entities().size() < 40 ? 0 : any(6)) {
+            case 0: scene.add(PrimitiveType::Cube, glm::vec3(0.0f)); break;
+            case 1: scene.duplicate(e); break;
+            case 2: scene.setParent(e, pick()); break;
+            case 3: scene.setParent(e, entt::null, scene.parent(e) == entt::null ? pick() : entt::entity{entt::null}); break;
+            case 4: if (scene.subtree(e).size() < 10) scene.remove(e); break;
+            default: if (scene.subtree(e).size() < 10) scene.removeChildren(e); break;
+        }
+        if (i % 10) continue;
+        const auto& all = scene.entities();
+        for (size_t at = 0; at < all.size(); ++at) {
+            size_t end = at + 1;
+            while (end < all.size() && scene.depth(all[end]) > scene.depth(all[at])) ++end;
+            const auto found = scene.subtree(all[at]);
+            CHECK(found.data() == all.data() + at && found.size() == end - at && scene.hasChildren(all[at]) == (end - at > 1));
+        }
+    }
+    const entt::entity gone = pick();
+    scene.remove(gone);
+    CHECK(scene.subtree(gone).empty() && scene.subtree(entt::null).empty() && !scene.hasChildren(gone));
 }
 
 void testHierarchy() {
@@ -1090,7 +1140,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "history") testHistory(), testSelection(), testEditing();
         if (only.empty() || only == "recovery") testRecovery();
         if (only.empty() || only == "ecs") testEcs();
-        if (only.empty() || only == "hierarchy") testHierarchy();
+        if (only.empty() || only == "hierarchy") testHierarchy(), testOrder();
         if (only.empty() || only == "cameras") testCameras();
         if (only.empty() || only == "obj") testObj();
         if (only.empty() || only == "io") testIo();

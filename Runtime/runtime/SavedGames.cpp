@@ -1,6 +1,7 @@
 #include "runtime/SavedGames.h"
 
 #include "assets/Files.h"
+#include "core/Jobs.h"
 #include "project/Project.h"
 
 #include <algorithm>
@@ -12,7 +13,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr int         kVersion   = 1;
+constexpr int         kVersion   = 2;
 constexpr const char* kExtension = ".save";
 
 oryn::SavedGame readHeader(std::istream& in, const std::string& name) {
@@ -57,11 +58,38 @@ bool SavedGames::remove(const std::string& name) const {
     return fs::remove(files::toPath(path(name)), ec);
 }
 
+namespace {
+
+// Like dump(), but on all cores: what games keep is mostly a few very long lists.
+std::string textOf(const SavedGames::json& j) {
+    constexpr size_t kMany = 256;
+    const auto       plain = [](const SavedGames::json& x) { return x.dump(-1, ' ', false, SavedGames::json::error_handler_t::replace); };
+    std::string      out;
+    if (j.is_array() && j.size() > kMany) {
+        std::vector<std::string> parts((j.size() + kMany - 1) / kMany);
+        jobs::parallelFor(j.size(), kMany, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; ++i) parts[begin / kMany] += (i ? "," : "") + plain(j[i]);
+        });
+        size_t size = 2;
+        for (const std::string& p : parts) size += p.size();
+        out.reserve(size);
+        out += '[';
+        for (const std::string& p : parts) out += p;
+        return out += ']';
+    }
+    if (!j.is_object()) return plain(j);
+    out = "{";
+    for (const auto& [key, value] : j.items()) out += (out.size() > 1 ? "," : "") + plain(key) + ":" + textOf(value);
+    return out += '}';
+}
+
+}  // namespace
+
 void SavedGames::write(const oryn::SavedGame& about, const json& content) const {
     if (folder_.empty()) throw std::runtime_error("there is no folder for saved games");
     if (const std::string problem = nameProblem(about.name); !problem.empty()) throw std::runtime_error(problem);
     const json        header = {{"savedGame", kVersion}, {"scene", about.scene}, {"date", about.date}, {"time", about.time}};
-    const std::string text   = header.dump() + '\n' + content.dump(-1, ' ', false, json::error_handler_t::replace) + '\n';
+    const std::string text   = header.dump() + '\n' + textOf(content) + '\n';
     const fs::path    file   = files::toPath(path(about.name));
     fs::create_directories(file.parent_path());
     fs::path temp = file;
@@ -87,5 +115,5 @@ SavedGames::json SavedGames::read(const std::string& name, oryn::SavedGame& abou
     if (!exists(name)) throw std::runtime_error("there is no saved game \"" + name + "\"");
     std::ifstream in(files::toPath(path(name)), std::ios::binary);
     about = readHeader(in, name);
-    return json::parse(in);
+    return json::parse(files::rest(in));
 }

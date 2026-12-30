@@ -19,6 +19,7 @@ std::string           extension(const std::string& path);  // lower case, with t
 
 std::vector<uint8_t> read(const std::string& path);  // throws std::runtime_error
 // By way of a temporary file, so that failing cannot destroy the previous version. Throws std::runtime_error.
+std::string          rest(std::istream& in);          // all that is still to be read. JSON is read several times faster from this than from the file
 void                 write(const std::string& path, const std::string& contents);
 std::string          programFolder();  // where the running program is
 // The folder of an application for data of the current user, in %LOCALAPPDATA%. It is made if necessary.

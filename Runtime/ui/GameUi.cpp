@@ -75,14 +75,24 @@ std::vector<GameUi::Line> GameUi::split(const std::string& text, int font, float
     return lines;
 }
 
-std::vector<entt::entity> GameUi::childrenOf(const Scene& scene, entt::entity e) const {
-    std::vector<entt::entity> out;
-    const auto all = scene.subtree(e);
-    for (size_t i = 1; i < all.size(); i += scene.subtree(all[i]).size()) if (const UiElement* el = scene.find<UiElement>(all[i]); el && el->visible && !(veil && scene.has<Hidden>(all[i]))) out.push_back(all[i]);
-    const bool ordered = std::all_of(out.begin(), out.end(), [&](entt::entity c) { return scene.find<UiElement>(c)->order == 0; });
-    if (ordered) return out;
-    std::stable_sort(out.begin(), out.end(), [&](entt::entity a, entt::entity b) { return scene.find<UiElement>(a)->order < scene.find<UiElement>(b)->order; });
-    return out;
+std::span<const entt::entity> GameUi::childrenOf(const Scene& scene, entt::entity e) const {
+    const auto [it, fresh] = families_.try_emplace(e, children_.size(), 0);
+    auto& [first, count]   = it->second;
+    if (fresh) {
+        const auto all   = scene.subtree(e);
+        const int  level = scene.depth(e) + 1;
+        bool       ordered = true;
+        for (size_t i = 1; i < all.size(); ++i) {
+            if (scene.depth(all[i]) != level) continue;
+            const UiElement* el = scene.find<UiElement>(all[i]);
+            if (!el || !el->visible || (veil && scene.has<Hidden>(all[i]))) continue;
+            children_.push_back(all[i]);  // there is room for all, so that those handed out stay where they are
+            ordered = ordered && el->order == 0;
+        }
+        count = children_.size() - first;
+        if (!ordered) std::stable_sort(children_.begin() + static_cast<std::ptrdiff_t>(first), children_.end(), [&](entt::entity a, entt::entity b) { return scene.find<UiElement>(a)->order < scene.find<UiElement>(b)->order; });
+    }
+    return {children_.data() + first, count};
 }
 
 // What an element needs inside of its padding, if it may be `width` wide (0 = as it likes).
@@ -197,6 +207,9 @@ void GameUi::layout(const Scene& scene, const glm::vec2& pixels) {
     units_          = pixels / scale_;
     const auto view = scene.registry().view<const UiElement>();
     if (view.empty()) return;
+    families_.clear();
+    children_.clear();
+    children_.reserve(view.size());
     // Those that are not in another one belong to the screen.
     roots_.clear();
     for (const entt::entity e : view) {

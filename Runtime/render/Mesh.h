@@ -61,6 +61,7 @@ struct MeshData {
 
     std::vector<uint32_t> lodIndices;  // from buildLods()
     std::vector<MeshLod>  lods;        // from fine to coarse, without the original
+    std::vector<uint8_t>  closed;      // of the whole, then of each part: 1 if it has an inside, which is never seen from outside
 };
 
 enum class PrimitiveType : int { Cube, Sphere, Cylinder, Cone, Plane, Torus, Count };

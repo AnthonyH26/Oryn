@@ -105,6 +105,38 @@ void testWorld() {
     const auto list = a.game->game().savedGames();
     CHECK(list.size() == 1 && list[0].name == "Slot 1" && std::abs(list[0].time - a.game->game().time()) < 1e-3f && list[0].date > 1700000000);
 
+    // Games that were saved by version 1 had names for everything about a body. They must still load, to the same.
+    {
+        std::ifstream in(folder() / "games" / "Slot 1.save", std::ios::binary);
+        std::string   header;
+        std::getline(in, header);
+        auto   old  = SavedGames::json::parse(files::rest(in));
+        auto   head = SavedGames::json::parse(header);
+        size_t many = 0;
+        for (auto& n : old["game"]["physics"]["bodies"]) {
+            if (!n.is_array()) continue;
+            const auto pose = [&](int i) { return SavedGames::json{{"position", {n[i], n[i + 1], n[i + 2]}}, {"rotation", {n[i + 3], n[i + 4], n[i + 5], n[i + 6]}}}; };
+            SavedGames::json named = {{"id", n[0]}, {"now", pose(1)}, {"before", pose(8)}, {"velocity", {n[15], n[16], n[17]}}, {"angular", {n[18], n[19], n[20]}}};
+            if (n[21] == true) named["asleep"] = true;
+            n = std::move(named);
+            ++many;
+        }
+        CHECK(head["savedGame"] == 2 && many >= 4);
+        head["savedGame"] = 1;
+        std::ofstream(folder() / "games" / "Old.save", std::ios::binary) << head.dump() << '\n' << old.dump() << '\n';
+        Running now, then;
+        now.start(), then.start();
+        CHECK(now.game->loadGame("Slot 1", problem) && problem.empty() && then.game->loadGame("Old", problem) && problem.empty());
+        for (int i = 0; i < 3; ++i) {
+            for (const EntityId id : {resting, falling, door, lamp, player}) {
+                const WorldTransform x = now.scene.world(now.scene.findById(id)), y = then.scene.world(then.scene.findById(id));
+                CHECK(glm::distance(x.position, y.position) < 1e-4f && std::abs(glm::dot(x.rotation, y.rotation)) > 0.99999f);
+            }
+            now.game->step(0.3f), then.game->step(0.3f);
+        }
+        fs::remove(folder() / "games" / "Old.save");
+    }
+
     Running b;
     b.scene.addPlayer({0, 1, 0});
     b.start();

@@ -395,7 +395,8 @@ class Parity(Script):
             assert hasattr(oryn.Entity, key)
             setattr(self.entity, key, {})
             for n in names:
-                getattr(getattr(self.entity, key), n)
+                part = getattr(self.entity, key)
+                assert getattr(part, n) == part.to_dict().get(n), (key, n)
             if key != "scripts": setattr(self.entity, key, None)
         print("complete")
 )PY");
@@ -635,6 +636,7 @@ void benchScripts() {
     const char* const bodies[][2] = {{"an empty update", "pass"},
                                      {"rotate", "self.entity.rotate((0, 1, 0), 90 * dt)"},
                                      {"move and count", "self.t += dt; p = self.entity.position; self.entity.position = p + Vec3(0, 1, 0) * dt"},
+                                     {"read a light", "self.t += self.entity.light.intensity"},
                                      {"change a light", "self.entity.light.intensity = 5 + game.time"}};
     for (const auto& [name, body] : bodies) {
         const std::string path = write("bench.py", std::string("from oryn import *\nfrom oryn import Script, Vec3, game\nclass Bench(Script):\n    t = 0.0\n    def update(self, dt):\n        ") + body + "\n");

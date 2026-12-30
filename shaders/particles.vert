@@ -6,7 +6,7 @@
 #include "air.glsl"
 #include "fog.glsl"
 
-// Two triangles for each particle, facing the camera. pc.view is the emitter.
+// Two triangles for each particle, facing the camera: four corners, each worked out once. pc.view is the emitter.
 layout(location = 0) out vec2 vUv;               // -1 to 1
 layout(location = 1) out vec4 vColor;            // linear; a = opacity
 layout(location = 2) flat out vec4 vLook;        // age from 0 to 1, additive, detail, random number
@@ -23,12 +23,11 @@ vec3 lightAt(vec3 at, vec4 clip) {
 }
 
 void main() {
-    const vec2 CORNERS[6] = vec2[](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
     Emitter  e      = emitters[pc.view];
-    uint     which = uint(gl_VertexIndex) / 6u, number = e.ring.z + (pc.direct != 0u ? order[pc.direct - 1u + which] : which), seed = seedOf(e, number);
+    uint     which = uint(gl_InstanceIndex), number = e.ring.z + (pc.direct != 0u ? order[pc.direct - 1u + which] : which), seed = seedOf(e, number);
     Particle p      = particles[placeOf(e, number)];
     float    life   = lifeOf(e, seed), t = p.position.w / life;
-    vUv = CORNERS[gl_VertexIndex % 6];
+    vUv = vec2((gl_VertexIndex & 1) * 2 - 1, (gl_VertexIndex >> 1) * 2 - 1);
     vColor = vec4(0.0), vLook = vec4(0.0), vTexture = 0u, vSize = 0.0;
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);  // nothing
     gl_ClipDistance[0] = 1.0;

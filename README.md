@@ -171,6 +171,10 @@ used, but a build points them out, because they get lost when the folder is move
 - **What is hidden behind other things is not drawn.** The compute shader compares each object with the depth of the picture before. What seems hidden is checked again with the new depth, so that nothing
   appears too late. In a street of a test town with 22,000 objects, 585 are drawn instead of 5,608. With detailed models this took the GPU from about 4 to 3 ms; with simple shapes it makes no measurable difference
   outside of rooms. Used from 200 objects on; shadows and grass are not part of it.
+- **Only what is seen is worked out**: how far everything solid is gets drawn first, and the picture goes on from there, so colors and light are calculated once for each place, for what is in front. Of closed shapes
+  (`MeshData::closed`, found when a model is read), the backs are left out, unless the camera is inside, or it is mirrored. Together that saves the graphics card between 13 and about 40 % in the scenes of `tests/speed`, except
+  where people and smoke fill the picture (no difference).
+- **Saved games**: 5,000 moving bodies are saved in about 55 ms and loaded in 165 ms (`engine_tests benchSaves`).
 - **Particles** are moved and drawn by the GPU: 250,000 at once take about 2 ms on a laptop RTX 3070 Ti, and the CPU next to nothing (`engine_tests benchParticles`).
 - **All CPU cores** (`Runtime/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews
   (half of them) and physics. Use `jobs::parallelFor` for new work on many items.

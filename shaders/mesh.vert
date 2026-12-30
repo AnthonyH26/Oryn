@@ -15,6 +15,8 @@ layout(location = 2) in vec2 inUv;
 layout(location = 3) in vec4 inTangent;
 layout(location = 4) in vec4 inColor;
 
+invariant gl_Position;  // the same depth in each pass that uses this shader
+
 layout(location = 0) out vec3 vWorldPos;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec3 vObjectPos;

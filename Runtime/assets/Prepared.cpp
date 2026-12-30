@@ -24,7 +24,7 @@ namespace prepared {
 namespace {
 
 constexpr char     kMagic[8] = {'O', 'r', 'y', 'n', 'P', 'r', 'e', 'p'};
-constexpr uint32_t kVersion  = 2;  // increase it with any change here, or of the structures that are written as they are
+constexpr uint32_t kVersion  = 3;  // increase it with any change here, or of the structures that are written as they are
 
 enum class Kind : uint32_t { Image, Model };
 enum class Packing : uint32_t { None, Vertices, Triangles };
@@ -184,6 +184,7 @@ template <typename A> void mesh(A& a, MeshData& m) {
         if constexpr (kReads<A>) a.array(l.errors);
         else a.array(l.errors);
     });
+    a.array(m.closed);
 }
 
 template <typename A> void rig(A& a, Rig& r) {
@@ -281,6 +282,7 @@ void check(const Rig& r) {
 void check(const ImportedModel& m) {
     const MeshData& d         = m.data;
     const size_t    materials = std::max<size_t>(m.materials.size(), 1);
+    if (d.closed.size() != 1 + d.parts.size()) damaged();
     if (d.vertices.empty() || d.indices.empty() || (!d.skin.empty() && d.skin.size() != d.vertices.size())) damaged();
     for (const auto* indices : {&d.indices, &d.lodIndices}) if (!indices->empty() && *std::max_element(indices->begin(), indices->end()) >= d.vertices.size()) damaged();
     auto parts = [&](const std::vector<MeshPart>& list, size_t size) {

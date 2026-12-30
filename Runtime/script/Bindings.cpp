@@ -155,6 +155,13 @@ json read(const Component& c) {
     return j;
 }
 
+// One of its values, if that can be had without all the others.
+json quickly(const Component& c, const std::string& name, const std::string& property) {
+    if (snake(property) != name) return nullptr;  // misspelt
+    const Scene& scene = host().runtime().scene();
+    return c.entity.get().exists() ? SceneJson::quickly(scene, scene.findById(c.entity.id), c.key, property) : json();
+}
+
 json componentJson(const std::string& key, nb::handle value) {
     if (value.is_none()) return nullptr;
     if (nb::isinstance<Component>(value)) {
@@ -491,9 +498,11 @@ NB_MODULE(oryn, m) {
     nb::class_<Component> component(m, "Component");
     component
         .def("__getattr__", [](const Component& c, const std::string& name) -> nb::object {
+                const std::string property = camel(name);
+                if (const json j = quickly(c, name, property); !j.is_null()) return toPython(j);
                 checkProperty(c.key, name);
                 const json j  = read(c);
-                const auto it = j.find(camel(name));
+                const auto it = j.find(property);
                 return it == j.end() ? nb::none() : toPython(*it); })
         .def("__setattr__", [](const Component& c, const std::string& name, nb::handle value) {
                 checkProperty(c.key, name);

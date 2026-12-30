@@ -380,6 +380,7 @@ void testPrepared() {
         }
         CHECK(m.prepared && m.halfExtents == original.halfExtents && m.originalSize == original.originalSize && m.notes == original.notes);
         CHECK(same(m.data.vertices, original.data.vertices) && same(m.data.skin, original.data.skin) && same(m.data.morphs, original.data.morphs) && same(m.data.parts, original.data.parts));
+        CHECK(!m.data.closed.empty() && m.data.closed == original.data.closed);
         CHECK(m.data.indices.size() == original.data.indices.size() && m.data.lods.size() == original.data.lods.size() && m.data.lodIndices.size() == original.data.lodIndices.size());
         // Packing may turn a triangle around itself, but not over.
         auto triangles = [](std::vector<uint32_t> v) {

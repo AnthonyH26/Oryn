@@ -384,6 +384,7 @@ void GpuScene::listDrawables() {
             const MeshLod& lod = m.data->lods[l];
             d.levels[l + 1]    = {lodBase + lod.firstIndex, lod.indexCount, *std::max_element(lod.errors.begin(), lod.errors.end())};
         }
+        d.closed = !m.data->closed.empty() && m.data->closed[0];
         drawables_.push_back(d);
         if (i < builtIn_.size()) continue;
         const auto& materials = MeshLibrary::get(static_cast<int>(i - builtIn_.size())).materials;
@@ -394,6 +395,7 @@ void GpuScene::listDrawables() {
                 const MeshLod& lod = m.data->lods[l];
                 d.levels[l + 1]    = {lodBase + lod.parts[p].firstIndex, lod.parts[p].indexCount, lod.errors[p]};
             }
+            d.closed    = m.data->closed.size() > p + 1 && m.data->closed[p + 1];
             d.alphaMode = materials.empty() ? AlphaMode::Opaque : materials[static_cast<size_t>(part.material)].alphaMode;
             drawables_.push_back(d);
         }
@@ -484,13 +486,25 @@ void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const Te
     textures_.resize(static_cast<size_t>(TextureLibrary::count()));
     std::vector<int> fresh;
     VkDeviceSize     size    = 0;
+    // Only what goes to the GPU of it.
+    const auto smaller = [&](const TextureLibrary::Texture& t) { return t.image.blocks.empty() && std::max(t.image.width, t.image.height) > maxTexture && !t.path.starts_with(TextureLibrary::kOwn); };
+    const auto skipOf  = [&](int id) {  // without a file it could not become larger again
+        const Image& i = TextureLibrary::get(id).image;
+        return skipFor(i.width, i.height, i.file.empty() ? TextureSizes::kWhole : sizes.wanted(id));
+    };
+    const auto bytesOf = [&](int id) {
+        const Image& i = TextureLibrary::get(id).image;
+        if (i.blocks.empty()) return i.rgba.size();
+        const int skip = skipOf(id);
+        return Image::blockBytes(std::max(i.width >> skip, 1), std::max(i.height >> skip, 1));
+    };
     auto             aligned = [](size_t bytes) { return (static_cast<VkDeviceSize>(bytes) + 15) & ~VkDeviceSize(15); };
     for (int id = 0; id < TextureLibrary::count(); ++id) {
         const TextureLibrary::Texture& source  = TextureLibrary::get(id);
         Texture&                       texture = textures_[static_cast<size_t>(id)];
         if (texture.version == source.version) continue;
         if (source.loaded) {
-            const VkDeviceSize bytes = aligned(source.image.bytes().size());
+            const VkDeviceSize bytes = aligned(bytesOf(id));
             if (!everything && size && size + bytes > kTextureBudget) continue;  // next frame
             size += bytes;
             fresh.push_back(id);
@@ -504,12 +518,10 @@ void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const Te
         for (const int id : fresh) {
             const TextureLibrary::Texture& source  = TextureLibrary::get(id);
             Texture&                       texture = textures_[static_cast<size_t>(id)];
-            const int longest = std::max(source.image.width, source.image.height);
             texture.width     = source.image.width;
             texture.height    = source.image.height;
             if (!source.image.blocks.empty()) {  // they have all smaller sizes already
-                // Without a file it could not become larger again.
-                const int skip = skipFor(source.image.width, source.image.height, source.image.file.empty() ? TextureSizes::kWhole : sizes.wanted(id));
+                const int skip = skipOf(id);
                 const int    w = std::max(source.image.width >> skip, 1), h = std::max(source.image.height >> skip, 1);
                 const size_t rest = Image::blockBytes(w, h);
                 std::memcpy(staging.mapped + at, source.image.blocks.data() + (source.image.blocks.size() - rest), rest);
@@ -521,9 +533,9 @@ void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const Te
                 texture.bytes     = rest;
                 texture.whole     = source.image.blocks.size();
             } else {
-                const bool   large = longest > maxTexture && !source.path.starts_with(TextureLibrary::kOwn);
-                const Image  smaller = large ? shrinkImage(source.image, maxTexture) : Image{};
-                const Image& image   = large ? smaller : source.image;
+                const bool   large = smaller(source);
+                const Image  shrunk = large ? shrinkImage(source.image, maxTexture) : Image{};
+                const Image& image   = large ? shrunk : source.image;
                 std::memcpy(staging.mapped + at, image.rgba.data(), image.rgba.size());
                 texture.image = uploader_.record(cmd, image.width, image.height, source.srgb, staging.buffer, at);
                 texture.bytes = texture.whole = image.rgba.size() * 4 / 3;
@@ -531,7 +543,7 @@ void GpuScene::updateTextures(VkCommandBuffer cmd, GpuGarbage& garbage, const Te
             texture.slot  = addTexture(texture.image, source.sampler);
             textureBytes_ += texture.bytes;
             textureBytesWhole_ += texture.whole;
-            at += aligned(source.image.bytes().size());
+            at += aligned(bytesOf(id));
             TextureLibrary::releasePixels(id);
         }
     });

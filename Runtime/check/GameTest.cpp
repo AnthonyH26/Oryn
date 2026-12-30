@@ -350,7 +350,7 @@ private:
         const std::string key  = name.substr(0, dot);
         const auto        keys = SceneJson::keys();
         if (std::ranges::find(keys, key) == keys.end()) wrong("there is no property \"" + name + "\"; there are position, rotation, velocity, speed, animation, and those of components, such as ui.text");
-        json value = SceneJson::component(scene_, e, key, files::toPath(project_.folder));
+        json value = SceneJson::component(scene, e, key, files::toPath(project_.folder));
         for (size_t at = dot; at != std::string::npos && !value.is_null();) {
             const size_t      next = name.find('.', at + 1);
             const std::string part = name.substr(at + 1, next == std::string::npos ? next : next - at - 1);

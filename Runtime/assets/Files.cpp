@@ -46,6 +46,18 @@ std::vector<uint8_t> read(const std::string& path) {
     return data;
 }
 
+std::string rest(std::istream& in) {
+    const std::streamoff from = in.tellg();
+    in.seekg(0, std::ios::end);
+    const std::streamoff to = in.tellg();
+    if (!in || from < 0 || to < from) throw std::runtime_error("the file could not be read");
+    std::string text(static_cast<size_t>(to - from), '\0');
+    in.seekg(from);
+    in.read(text.data(), to - from);
+    text.resize(static_cast<size_t>(in.gcount()));
+    return text;
+}
+
 void write(const std::string& path, const std::string& contents) {
     const std::filesystem::path file = toPath(path);
     std::filesystem::path       temp = file;

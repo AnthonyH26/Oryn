@@ -175,7 +175,7 @@ public:
         return p && !p->here;
     }
     bool           isWithin(entt::entity e, entt::entity ancestor) const;  // also true for the entity itself
-    bool           hasChildren(entt::entity e) const { return subtree(e).size() > 1; }
+    bool           hasChildren(entt::entity e) const;
     // The entity, its children, their children and so on. Valid until the next change of the hierarchy.
     std::span<const entt::entity> subtree(entt::entity e) const;
     // Moves the entity with everything beneath it, in front of the sibling `before` or else to the end. It stays where it
@@ -242,6 +242,7 @@ private:
         entt::entity parent = entt::null;
         int          depth  = 0;
         std::string  name;
+        mutable uint32_t place = 0;  // in the order, when it was last looked for
     };
 
     entt::entity create(EntityData data);  // without a place in the order

@@ -1251,6 +1251,41 @@ json SceneJson::component(const Scene& scene, entt::entity e, const std::string&
     return j;
 }
 
+namespace {
+
+struct Quick {
+    std::string_view key, name;
+    json (*get)(const Scene&, entt::entity);
+};
+template <typename C, typename T> C ownerOf(T C::*);
+template <auto Member> constexpr Quick quick(std::string_view name) {
+    using C = decltype(ownerOf(Member));
+    return {kKey<C>, name, [](const Scene& scene, entt::entity e) -> json {
+                const C* c = scene.find<C>(e);
+                if (!c) return nullptr;
+                if constexpr (std::is_same_v<std::decay_t<decltype(c->*Member)>, glm::vec3>) return SceneJson::toJson(c->*Member);
+                else if constexpr (std::is_same_v<std::decay_t<decltype(c->*Member)>, glm::vec2>) return ::toJson(c->*Member);
+                else return c->*Member;
+            }};
+}
+// What scripts ask for in each frame. Only what toJson() always has, and just like that.
+constexpr Quick kQuick[] = {
+    quick<&Light::intensity>("intensity"), quick<&Light::color>("color"), quick<&Light::shadows>("shadows"), quick<&Light::size>("size"),
+    quick<&Surface::color>("color"), quick<&Surface::roughness>("roughness"), quick<&Surface::metallic>("metallic"), quick<&Surface::emissive>("emissive"), quick<&Surface::opacity>("opacity"),
+    quick<&RigidBody::mass>("mass"), quick<&RigidBody::friction>("friction"), quick<&RigidBody::bounciness>("bounciness"),
+    quick<&UiElement::visible>("visible"), quick<&UiElement::enabled>("enabled"), quick<&UiElement::text>("text"), quick<&UiElement::color>("color"), quick<&UiElement::textColor>("textColor"),
+    quick<&UiElement::opacity>("opacity"), quick<&UiElement::offset>("offset"), quick<&UiElement::size>("size"), quick<&UiElement::anchor>("anchor"), quick<&UiElement::fontSize>("fontSize"),
+    quick<&ParticleEmitter::active>("active"), quick<&ParticleEmitter::rate>("rate"), quick<&ParticleEmitter::speed>("speed"), quick<&ParticleEmitter::size>("size"), quick<&ParticleEmitter::opacity>("opacity"),
+    quick<&AudioSource::volume>("volume"), quick<&AudioSource::pitch>("pitch"), quick<&AudioSource::loop>("loop"),
+};
+
+}  // namespace
+
+json SceneJson::quickly(const Scene& scene, entt::entity e, std::string_view key, std::string_view name) {
+    for (const Quick& q : kQuick) if (q.name == name && q.key == key) return q.get(scene, e);
+    return nullptr;
+}
+
 void SceneJson::setComponent(oryn::Entity entity, const std::string& key, const json& j, const std::filesystem::path& dir, std::string& warning) {
     Components::forEach([&]<typename C>() {
         if (key != kKey<C>) return;
@@ -1724,7 +1759,7 @@ assets::Files sceneFiles(const std::string& path, bool areasLater) {
     try {
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
         std::ifstream               in(file, std::ios::binary);
-        json                        j = json::parse(in);
+        json                        j = json::parse(files::rest(in));
         if (const auto env = j.find("environment"); env != j.end() && env->is_object()) env->erase("sky");
         const assets::Later later;
         SceneState          state;
@@ -1744,7 +1779,7 @@ bool loadScene(const std::string& path, SceneState& state, Camera& camera, std::
         const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
         std::ifstream               in(file, std::ios::binary);
         if (!in) throw std::runtime_error("the file could not be opened");
-        json j = json::parse(in);
+        json j = json::parse(files::rest(in));
         SceneState  loaded;
         std::string warning;
         SceneJson::read(j, loaded, file.parent_path(), warning, areasLater);

@@ -28,11 +28,15 @@ std::unordered_map<std::string, int>& known() {
     return k;
 }
 
+// Path as the asset has it -> id. Nothing is ever taken out of assets().
+std::unordered_map<std::string, int>& idOf() {
+    static std::unordered_map<std::string, int> i;
+    return i;
+}
+
 int find(const std::string& path) {
-    for (size_t i = 0; i < assets().size(); ++i) {
-        if (assets()[i].path == path) return static_cast<int>(i);
-    }
-    return -1;
+    const auto it = idOf().find(path);
+    return it == idOf().end() ? -1 : it->second;
 }
 
 // Files with animations for other models.
@@ -112,7 +116,7 @@ int add(const std::string& path, ImportedModel model, std::vector<int> textures 
     const int id    = find(path);
     if (id < 0) {
         assets().push_back(std::move(asset));
-        return count() - 1;
+        return idOf()[path] = count() - 1;
     }
     Asset& old    = assets()[static_cast<size_t>(id)];
     asset.version = old.version + 1;
@@ -465,9 +469,11 @@ void moved(const Moved& m) {
         a.path = m.of(a.path);
         stamps(a.sources);
     }
-    std::unordered_map<std::string, int> ids;
-    for (const auto& [path, id] : known()) if (!get(id).path.empty()) ids[m.of(path)] = id;
-    known() = std::move(ids);
+    std::unordered_map<std::string, int> requested;
+    for (const auto& [path, id] : known()) if (!get(id).path.empty()) requested[m.of(path)] = id;
+    known() = std::move(requested);
+    idOf().clear();
+    for (int i = 0; i < count(); ++i) idOf().emplace(get(i).path, i);  // the first one, if there are several
 
     // Clips are called like their file.
     std::map<std::string, ClipFile> files;

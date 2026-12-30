@@ -9,21 +9,22 @@ layout(constant_id = 0) const int DIRECTIONS = 3;
 layout(set = 0, binding = 4, rg16f) uniform writeonly image2D result;  // open part of the sky, distance
 
 // a = projection: x and y scale, x and y offset; b = z of the projection, radius in metres, 1 without perspective; c = size of a pixel of the result and of the depth
-float depthAt(vec2 uv) {
-    float d = textureLod(source, uv, 0.0).r;
-    return pc.b.w > 0.5 ? (pc.b.y - d) / pc.b.x : pc.b.y / (d + pc.b.x);
-}
+float distanceOf(float d) { return pc.b.w > 0.5 ? (pc.b.y - d) / pc.b.x : pc.b.y / (d + pc.b.x); }
+// One pixel as it is: between two of them, at the edge of something, there is nothing at a distance in between.
+ivec2 pixelAt(vec2 uv) { return clamp(ivec2(floor(uv / pc.c.zw + 0.01)), ivec2(0), textureSize(source, 0) - 1); }
 vec3 placeOf(vec2 uv, float z) {
     return vec3((uv * 2.0 - 1.0 + pc.a.zw) / pc.a.xy * (pc.b.w > 0.5 ? 1.0 : z), z);
 }
-vec3 place(vec2 uv) { return placeOf(uv, depthAt(uv)); }
+vec3 place(vec2 uv) {
+    ivec2 p = pixelAt(uv);
+    return placeOf((vec2(p) + 0.5) * pc.c.zw, distanceOf(texelFetch(source, p, 0).r));
+}
 
 void main() {
     ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result);
     if (any(greaterThanEqual(id, size))) return;
-    vec2  uv = (vec2(id) + 0.5) * pc.c.xy;
-    float d  = textureLod(source, uv, 0.0).r;
-    if (d >= 1.0) {
+    vec2 uv = (vec2(pixelAt((vec2(id) + 0.5) * pc.c.xy)) + 0.5) * pc.c.zw;
+    if (texelFetch(source, pixelAt(uv), 0).r >= 1.0) {
         imageStore(result, id, vec4(1.0, 65000.0, 0.0, 0.0));
         return;
     }

@@ -7,8 +7,71 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <numeric>
+#include <unordered_map>
 
-void buildLods(MeshData& mesh) {
+namespace {
+
+// Whether these triangles enclose something, and all face outwards: then the back of none can be seen from outside. `same` gives vertices at the same
+// place the same number.
+bool isClosed(const MeshData& mesh, const std::vector<uint32_t>& same, const uint32_t* indices, size_t count) {
+    if (count < 12) return false;
+    std::vector<uint32_t>                         group(mesh.vertices.size());
+    std::vector<std::pair<uint64_t, int>>         edges;  // both directions of one have the same number, and cancel each other out
+    std::iota(group.begin(), group.end(), 0u);
+    const auto find = [&](uint32_t v) {
+        while (group[v] != v) v = group[v] = group[group[v]];
+        return v;
+    };
+    edges.reserve(count);
+    for (size_t i = 0; i + 2 < count; i += 3) {
+        const uint32_t t[3] = {same[indices[i]], same[indices[i + 1]], same[indices[i + 2]]};
+        if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0]) continue;
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t a = t[k], b = t[(k + 1) % 3];
+            edges.push_back({uint64_t(std::min(a, b)) << 32 | std::max(a, b), a < b ? 1 : -1});
+            group[find(a)] = find(b);
+        }
+    }
+    if (edges.empty()) return false;
+    std::sort(edges.begin(), edges.end());
+    for (size_t i = 0; i < edges.size();) {
+        const uint64_t edge = edges[i].first;
+        int            sum  = 0;
+        for (; i < edges.size() && edges[i].first == edge; ++i) sum += edges[i].second;
+        if (sum) return false;
+    }
+    // Each piece on its own, as one could be inside out.
+    std::unordered_map<uint32_t, double> volume;
+    for (size_t i = 0; i + 2 < count; i += 3) {
+        const glm::dvec3 a = mesh.vertices[indices[i]].position, b = mesh.vertices[indices[i + 1]].position, c = mesh.vertices[indices[i + 2]].position;
+        const uint32_t   t[3] = {same[indices[i]], same[indices[i + 1]], same[indices[i + 2]]};
+        if (t[0] != t[1] && t[1] != t[2] && t[2] != t[0]) volume[find(t[0])] += glm::dot(a, glm::cross(b, c));
+    }
+    return std::all_of(volume.begin(), volume.end(), [](const auto& v) { return v.second > 0.0; });
+}
+
+void findClosed(MeshData& mesh) {
+    mesh.closed.assign(1 + mesh.parts.size(), 0);
+    if (mesh.vertices.empty() || mesh.indices.empty()) return;
+    std::vector<uint32_t>  same(mesh.vertices.size());
+    std::vector<glm::vec3> places(mesh.vertices.size());
+    for (size_t i = 0; i < places.size(); ++i) for (int k = 0; k < 3; ++k) if (const float x = mesh.vertices[i].position[k]; x != 0.0f) places[i][k] = x;  // -0 is 0
+    meshopt_generateVertexRemap(same.data(), nullptr, places.size(), places.data(), places.size(), sizeof(glm::vec3));
+    jobs::parallelFor(mesh.closed.size(), 1, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            const uint32_t first = i ? mesh.parts[i - 1].firstIndex : 0, count = i ? mesh.parts[i - 1].indexCount : static_cast<uint32_t>(mesh.indices.size());
+            bool           all   = isClosed(mesh, same, mesh.indices.data() + first, count);
+            for (const MeshLod& l : mesh.lods) {
+                if (!all) break;
+                all = isClosed(mesh, same, mesh.lodIndices.data() + (i ? l.parts[i - 1].firstIndex : l.firstIndex), i ? l.parts[i - 1].indexCount : l.indexCount);
+            }
+            mesh.closed[i] = all;
+        }
+    });
+}
+
+void simplify(MeshData& mesh) {
     constexpr size_t kMinIndices = 128 * 3;  // not worth it below
     mesh.lodIndices.clear();
     mesh.lods.clear();
@@ -85,4 +148,11 @@ void buildLods(MeshData& mesh) {
         lod.indexCount = static_cast<uint32_t>(mesh.lodIndices.size()) - lod.firstIndex;
         mesh.lods.push_back(std::move(lod));
     }
+}
+
+}  // namespace
+
+void buildLods(MeshData& mesh) {
+    simplify(mesh);
+    findClosed(mesh);
 }

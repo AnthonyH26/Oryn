@@ -10,6 +10,7 @@
 #pragma warning(pop)
 #endif
 
+#include <array>
 #include <iostream>
 
 void VulkanContext::createAllocator() {
@@ -35,9 +36,18 @@ void VulkanContext::destroyAllocator() {
 }
 
 GpuMemoryUse VulkanContext::memoryUse() const {
-    VmaTotalStatistics s;
-    vmaCalculateStatistics(allocator, &s);
-    return {s.total.statistics.allocationCount, s.total.statistics.allocationBytes, s.total.statistics.blockBytes};
+    // What the allocator keeps count of anyway: this is asked for in every frame.
+    const VkPhysicalDeviceMemoryProperties* memory = nullptr;
+    vmaGetMemoryProperties(allocator, &memory);
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> heaps{};
+    vmaGetHeapBudgets(allocator, heaps.data());
+    GpuMemoryUse use;
+    for (uint32_t i = 0; i < memory->memoryHeapCount; ++i) {
+        use.allocations += heaps[i].statistics.allocationCount;
+        use.used += heaps[i].statistics.allocationBytes;
+        use.reserved += heaps[i].statistics.blockBytes;
+    }
+    return use;
 }
 
 GpuBuffer VulkanContext::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Memory memory) const {

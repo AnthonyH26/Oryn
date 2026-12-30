@@ -10,6 +10,9 @@ namespace {
 constexpr float kPi  = 3.14159265358979f;
 constexpr float kTau = 2.0f * kPi;
 
+// The last one is exactly the first one, so that round shapes are closed.
+float around(int i, int count) { return kTau * float(i % count) / float(count); }
+
 void addTri(MeshData& m, uint32_t a, uint32_t b, uint32_t c) {
     m.indices.insert(m.indices.end(), {a, b, c});
 }
@@ -35,10 +38,10 @@ MeshData makeCube() {
 MeshData makeSphere(int stacks = 32, int slices = 48) {
     MeshData m;
     for (int i = 0; i <= stacks; ++i) {
-        float phi = kPi * float(i) / float(stacks);
+        float phi = kPi * float(i) / float(stacks), wide = i == stacks ? 0.0f : std::sin(phi);
         for (int j = 0; j <= slices; ++j) {
-            float theta = kTau * float(j) / float(slices);
-            glm::vec3 n(std::sin(phi) * std::cos(theta), std::cos(phi), std::sin(phi) * std::sin(theta));
+            float theta = around(j, slices);
+            glm::vec3 n(wide * std::cos(theta), std::cos(phi), wide * std::sin(theta));
             m.vertices.push_back({n * 0.5f, n, {1.0f - float(j) / float(slices), float(i) / float(stacks)}});
         }
     }
@@ -58,7 +61,7 @@ void addCap(MeshData& m, float y, bool top, int slices) {
     auto center = static_cast<uint32_t>(m.vertices.size());
     m.vertices.push_back({{0, y, 0}, n, {0.5f, 0.5f}});
     for (int j = 0; j <= slices; ++j) {
-        float t = kTau * float(j) / float(slices);
+        float t = around(j, slices);
         const float x = 0.5f * std::cos(t), z = 0.5f * std::sin(t);
         m.vertices.push_back({{x, y, z}, n, {0.5f + x, top ? 0.5f + z : 0.5f - z}});
     }
@@ -72,7 +75,7 @@ void addCap(MeshData& m, float y, bool top, int slices) {
 MeshData makeCylinder(int slices = 48) {
     MeshData m;
     for (int j = 0; j <= slices; ++j) {
-        float t = kTau * float(j) / float(slices);
+        float t = around(j, slices);
         glm::vec3 n(std::cos(t), 0, std::sin(t));
         const float u = 1.0f - float(j) / float(slices);
         m.vertices.push_back({{0.5f * n.x, -0.5f, 0.5f * n.z}, n, {u, 1}});  // bottom ring: even
@@ -94,11 +97,11 @@ MeshData makeCone(int slices = 48) {
     auto sideNormal = [](float t) { return glm::normalize(glm::vec3(std::cos(t), 0.5f, std::sin(t))); };
     for (int j = 0; j < slices; ++j) {
         float t0 = kTau * float(j) / float(slices);
-        float t1 = kTau * float(j + 1) / float(slices);
+        float t1 = kTau * float(j + 1) / float(slices), end = around(j + 1, slices);
         auto base = static_cast<uint32_t>(m.vertices.size());
         m.vertices.push_back({{0.5f * std::cos(t0), -0.5f, 0.5f * std::sin(t0)}, sideNormal(t0), {1.0f - t0 / kTau, 1}});
         m.vertices.push_back({{0.0f, 0.5f, 0.0f}, sideNormal(0.5f * (t0 + t1)), {1.0f - 0.5f * (t0 + t1) / kTau, 0}});
-        m.vertices.push_back({{0.5f * std::cos(t1), -0.5f, 0.5f * std::sin(t1)}, sideNormal(t1), {1.0f - t1 / kTau, 1}});
+        m.vertices.push_back({{0.5f * std::cos(end), -0.5f, 0.5f * std::sin(end)}, sideNormal(end), {1.0f - t1 / kTau, 1}});
         addTri(m, base, base + 1, base + 2);
     }
     addCap(m, -0.5f, false, slices);
@@ -116,9 +119,9 @@ MeshData makePlane() {
 MeshData makeTorus(float majorR = 0.35f, float minorR = 0.15f, int segments = 64, int sides = 32) {
     MeshData m;
     for (int i = 0; i <= segments; ++i) {
-        float u = kTau * float(i) / float(segments);
+        float u = around(i, segments);
         for (int j = 0; j <= sides; ++j) {
-            float v = kTau * float(j) / float(sides);
+            float v = around(j, sides);
             glm::vec3 n(std::cos(v) * std::cos(u), std::sin(v), std::cos(v) * std::sin(u));
             glm::vec3 p((majorR + minorR * std::cos(v)) * std::cos(u), minorR * std::sin(v),
                         (majorR + minorR * std::cos(v)) * std::sin(u));

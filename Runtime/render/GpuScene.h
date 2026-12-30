@@ -60,6 +60,7 @@ public:
         uint32_t                    lods         = 1;
         int32_t                     vertexOffset = 0;
         AlphaMode                   alphaMode    = AlphaMode::Opaque;  // when drawn with the materials of the model
+        bool                        closed       = false;  // the backs of its triangles are never seen from outside
     };
     const std::vector<Drawable>& drawables() const { return drawables_; }
     uint32_t                     primitive(PrimitiveType type) const { return static_cast<uint32_t>(type); }

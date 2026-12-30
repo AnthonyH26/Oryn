@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 
 namespace oryn {
 class Entity;
@@ -59,6 +60,8 @@ bool has(const Scene& scene, entt::entity e, const std::string& key);
 std::vector<std::string> keys();                                   // of all components
 std::vector<std::string> keys(const Scene& scene, entt::entity e);  // of those that it has
 json component(const Scene& scene, entt::entity e, const std::string& key, const std::filesystem::path& baseDir);  // null if it has none. A material has all of its values, also if they are those of its file
+// One value of it, as component() has it, without describing all the others. Null if it has none, and for all that isn't always there: then component() knows.
+json quickly(const Scene& scene, entt::entity e, std::string_view key, std::string_view name);
 void setComponent(oryn::Entity entity, const std::string& key, const json& j, const std::filesystem::path& baseDir, std::string& warning);
 
 json toJson(const ScriptValue& value);  // a bool, number, text or list of 3 numbers; {"entity": id or null}

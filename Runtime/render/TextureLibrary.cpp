@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace TextureLibrary {
@@ -19,11 +20,15 @@ std::deque<Texture>& textures() {
     return t;
 }
 
+// Path -> id, for data and for colors.
+std::unordered_map<std::string, int>& known(bool srgb) {
+    static std::unordered_map<std::string, int> k[2];
+    return k[srgb];
+}
+
 int find(const std::string& path, bool srgb) {
-    for (size_t i = 0; i < textures().size(); ++i) {
-        if (textures()[i].srgb == srgb && textures()[i].path == path) return static_cast<int>(i);
-    }
-    return -1;
+    const auto it = known(srgb).find(path);
+    return it == known(srgb).end() ? -1 : it->second;
 }
 
 }  // namespace
@@ -50,7 +55,7 @@ int load(const std::string& requested, bool srgb, std::string& error) {
 int put(const std::string& path, Image image, bool srgb, const SamplerDesc& sampler) {
     int id = find(path, srgb);
     if (id < 0) {
-        id = count();
+        id = known(srgb)[path] = count();
         textures().push_back({path});
         textures().back().version = 0;
     }
@@ -144,6 +149,8 @@ void moved(const Moved& m) {
         if (!m.within(t.path) && Moved{m.to, m.to}.within(t.path)) t.path.clear();  // was there before, and is gone
         t.path = m.of(t.path);
     }
+    for (const bool srgb : {true, false}) known(srgb).clear();
+    for (size_t i = 0; i < textures().size(); ++i) known(textures()[i].srgb).emplace(textures()[i].path, static_cast<int>(i));  // the first one, if there are several
 }
 
 }  // namespace TextureLibrary

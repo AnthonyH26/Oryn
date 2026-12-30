@@ -212,7 +212,7 @@ private:
 
     struct Prepared {
         uint32_t                culled = 0;         // the first instances; the others are drawn directly
-        uint32_t                commandCount = 0, opaqueCommands = 0, cutoutCommands = 0;  // those of terrains come last
+        uint32_t                commandCount = 0, closedCommands = 0, opaqueCommands = 0, cutoutCommands = 0;  // those of terrains come last
         std::vector<ShadowView> shadows;
         std::vector<Direct>     blended, grid, outline;
         std::vector<Direct>     moving;  // since the last picture; each with a second instance for how it was
@@ -241,7 +241,7 @@ private:
         bool                overlay     = false;  // no vertices and no depth
         bool                sky         = false;  // behind everything, without vertices
         bool                motion      = false;  // the way since the last picture, where it is seen
-        bool                early       = false;  // only the depth, with one sample
+        bool                early       = false;  // only the depth
         bool                lines       = false;  // of DebugLines
         bool                behind      = false;  // only where something is in front of it
         bool                particles   = false;  // no vertices, and colours are already multiplied with the opacity
@@ -254,6 +254,7 @@ private:
     void           destroyPipelines();
     void           preparePictures(Frame& frame, const Environment& environment, Prepared& p);
     void           recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepared& p, const Environment& environment);
+    void           copyEarlyDepth(VkCommandBuffer cmd);
     void           recordMotion(VkCommandBuffer cmd, const Prepared& p);
     bool           steadies() const { return quality_.steady && settings.steady && !picture_; }
     PostProcess::Screen screen() const;
@@ -291,7 +292,7 @@ private:
     void     drawLines(VkCommandBuffer cmd, Frame& frame, VkExtent2D size);
     uint32_t prepareOverlay(Frame& frame, const Overlay& overlay);
     void     recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p);
-    void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout, VkPipeline terrain);
+    void     drawIndirect(VkCommandBuffer cmd, const Frame& frame, const Prepared& p, uint32_t view, int shadowLayer, VkPipeline opaque, VkPipeline cutout, VkPipeline terrain, bool seen = true);
     void     drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::vector<Direct>& draws);
     void     readStats(Frame& frame);
 
