@@ -107,6 +107,23 @@ struct Surface {
     float clarity    = 0.0f;   // so many metres one can see into it, as with water; 0 = any distance
     float waves      = 0.0f;   // on the upper side, moved by the wind: 0 = none, 1 = rough water
 
+    // Something on top that needs no texture, such as dirt, rust, moss, or the veins of marble. Also on the materials of a model.
+    enum class Pattern : int { None, Patches, Veins, Specks, Count };
+    Pattern   pattern = Pattern::None;
+    glm::vec3 patternColor{0.30f, 0.21f, 0.13f};  // sRGB
+    float patternAmount    = 0.5f;  // how much of the surface it covers
+    float patternSize      = 1.0f;  // metres
+    float patternSharpness = 0.6f;  // of its edges
+    float patternRoughness = 0.9f, patternMetallic = 0.0f;
+    float patternHeight    = 0.0f;  // metres that it seems to stand out; negative = it is deeper
+    float patternUpward    = 0.0f;  // 1 = only where the surface faces up, like snow and moss
+
+    // Light that passes through it, as with skin, wax, jade and leaves.
+    float     scatter = 0.0f;  // how strong it is
+    glm::vec3 scatterColor{1.0f, 0.38f, 0.22f};  // sRGB: skin; for wax and leaves, about their own
+    float     scatterDepth = 0.02f;  // metres that it gets
+
+    bool special() const { return pattern != Pattern::None || scatter > 0.0f; }
     bool clear() const { return !imported && (opacity < 1.0f || refraction > 1.0f || clarity > 0.0f); }
 
     std::string file;  // of a material that others share, see Materials.h: absolute, UTF-8; "" = its own values

@@ -115,6 +115,9 @@ uint64_t revision() { return changes; }
 bool same(const Surface& a, const Surface& b) {
     if (a.color != b.color || a.gradient != b.gradient || a.roughness != b.roughness || a.metallic != b.metallic || a.emissive != b.emissive || a.tiling != b.tiling || a.imported != b.imported) return false;
     if (a.mirror != b.mirror || a.opacity != b.opacity || a.refraction != b.refraction || a.clarity != b.clarity || a.waves != b.waves) return false;
+    if (a.pattern != b.pattern || a.patternColor != b.patternColor || a.patternAmount != b.patternAmount || a.patternSize != b.patternSize || a.patternSharpness != b.patternSharpness ||
+        a.patternRoughness != b.patternRoughness || a.patternMetallic != b.patternMetallic || a.patternHeight != b.patternHeight || a.patternUpward != b.patternUpward) return false;
+    if (a.scatter != b.scatter || a.scatterColor != b.scatterColor || a.scatterDepth != b.scatterDepth) return false;
     for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) if (textureRef(a, static_cast<TextureSlot>(i)).path != textureRef(b, static_cast<TextureSlot>(i)).path) return false;
     return true;
 }

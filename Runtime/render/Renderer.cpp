@@ -18,11 +18,14 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 // Compiled by CMake from shaders/, and part of the program, so that games need no files for them.
@@ -281,12 +284,51 @@ uint64_t shadowChecksum(const Instance& i, uint32_t command) {
     return h;
 }
 
+// What few materials have, once for all that have the same. Must match pattern.glsl.
+struct Look {
+    glm::vec4 scatter, pattern, color, more;
+    bool      operator==(const Look&) const = default;
+};
+class Looks {
+public:
+    static constexpr uint32_t kMost = 0xffff;  // see Instance::maps
+
+    Looks() : turn_(++turns()) {}
+
+    // Its number, from 1. From several threads at once.
+    uint32_t of(const Surface& s) {
+        const Look look{glm::vec4(toLinear(s.scatterColor), s.scatterDepth),
+                        {static_cast<float>(s.pattern), 1.0f / std::max(s.patternSize, 1e-4f), s.patternAmount, s.patternSharpness},
+                        glm::vec4(toLinear(s.patternColor), s.patternRoughness), {s.patternMetallic, s.patternHeight, s.patternUpward, s.scatter}};
+        thread_local struct { uint64_t turn = 0; Look look{}; uint32_t number = 0; } last;  // mostly the same again
+        if (last.turn == turn_ && last.look == look) return last.number;
+        uint64_t hash = 0, words[sizeof(Look) / 8];
+        std::memcpy(words, &look, sizeof(look));
+        for (const uint64_t w : words) hash = mix(hash, w);
+        const std::lock_guard lock(mutex_);
+        const auto [it, fresh] = known_.try_emplace(hash, static_cast<uint32_t>(all_.size() + 1));
+        if (fresh && all_.size() == kMost) return known_.erase(it), 0;
+        if (fresh) all_.push_back(look);
+        last = {turn_, look, it->second};
+        return it->second;
+    }
+    const std::vector<Look>& all() const { return all_; }
+
+private:
+    static std::atomic<uint64_t>& turns() { static std::atomic<uint64_t> t = 0; return t; }
+
+    const uint64_t                         turn_;
+    std::mutex                             mutex_;
+    std::vector<Look>                      all_;
+    std::unordered_map<uint64_t, uint32_t> known_;
+};
+
 // Turns the entities into instances.
 class InstanceWriter {
 public:
     // `movers`: null if nobody asks for what moves, as there are no decals.
-    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane, bool flat, const Scene* movers, const std::vector<std::pair<entt::entity, uint32_t>>* mirrors = nullptr)
-        : scene_(scene), movers_(movers), mirrors_(mirrors), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane), flat_(flat) {}
+    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane, bool flat, const Scene* movers, const std::vector<std::pair<entt::entity, uint32_t>>* mirrors, const Scene& all, Looks& looks)
+        : scene_(scene), all_(all), looks_(looks), movers_(movers), mirrors_(mirrors), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane), flat_(flat) {}
 
     // The simplest version that is off by less than a pixel in the picture.
     uint32_t lod(uint32_t drawable, const WorldTransform& t, float radius) const {
@@ -348,12 +390,14 @@ public:
         i.skinOffset = pose ? scene_.skinOffset(mesh.modelId) : 0;
         const uint32_t  moving = movers_ && decals::moves(*movers_, e) ? kMoving : 0u;
         const glm::vec4 color(toLinear(s.color), 1.0f);
+        const uint32_t  look = s.special() ? looks_.of(s) << 16 : 0u;
+        if (s.pattern != Surface::Pattern::None) i.clear.w = static_cast<float>(all_.id(e) % 997) * 3.7f;  // looks different on each, but always the same
         if (!s.imported || !mesh.hasMaterials()) {
             i.color       = color;
             i.params      = {float(s.gradient ? kLitGradient : kLit), s.roughness, s.metallic, s.normalMap.id >= 0 ? 1.0f : 0.0f};
             i.extra       = {s.tiling, 0.0f, s.emissive, 0.0f};
             i.maps        = {scene_.textureSlot(s.colorMap.id), scene_.textureSlot(s.metallicRoughnessMap.id),
-                             scene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), scene_.textureSlot(s.occlusionMap.id)};
+                             scene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), scene_.textureSlot(s.occlusionMap.id) | look};
             i.emissiveMap = scene_.textureSlot(s.emissiveMap.id) | moving;
             if (s.occlusionMap.id >= 0) i.extra.y = 1.0f;
             if (s.emissiveMap.id >= 0) i.emissive = glm::vec4(glm::vec3(s.emissive), 0.0f), i.extra.z = 0.0f;
@@ -379,7 +423,7 @@ public:
             i.emissive    = glm::vec4(m.emissive, m.alphaMode == AlphaMode::Mask ? std::max(m.alphaCutoff, 1e-4f) : 0.0f);
             i.extra       = {1.0f, m.occlusionMap >= 0 ? m.occlusionStrength : 0.0f, s.emissive, m.alphaMode == AlphaMode::Blend ? 1.0f : 0.0f};
             i.maps        = {scene_.textureSlot(m.baseColorMap), scene_.textureSlot(m.metallicRoughnessMap),
-                             scene_.textureSlot(m.normalMap, GpuScene::kFlatNormal), scene_.textureSlot(m.occlusionMap)};
+                             scene_.textureSlot(m.normalMap, GpuScene::kFlatNormal), scene_.textureSlot(m.occlusionMap) | look};
             i.emissiveMap = scene_.textureSlot(m.emissiveMap) | moving;
             f(i, drawable);
         });
@@ -387,6 +431,8 @@ public:
 
 private:
     const GpuScene& scene_;
+    const Scene&    all_;
+    Looks&          looks_;
     const Scene*    movers_;
     const std::vector<std::pair<entt::entity, uint32_t>>* mirrors_;  // null: they show none
     glm::vec3       eye_;
@@ -450,7 +496,7 @@ Renderer::Renderer(VulkanContext& ctx, Window& window)
 
 namespace {
 void destroyBuffers(VulkanContext& ctx, auto& f) {
-    for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.order, &f.commands, &f.visible, &f.cells, &f.decals, &f.decalCells, &f.later, &f.drawn}) ctx.destroy(*b);
+    for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.order, &f.looks, &f.commands, &f.visible, &f.cells, &f.decals, &f.decalCells, &f.later, &f.drawn}) ctx.destroy(*b);
 }
 }  // namespace
 
@@ -559,7 +605,7 @@ VkDescriptorPool Renderer::createPool() {
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9 * kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 21 * kFramesInFlight}};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 22 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
     pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
@@ -605,6 +651,7 @@ void Renderer::createDescriptors() {
         {29, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, kCompute, nullptr},                                  // light in fog
         {30, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, kAll, nullptr},
         {31, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},   // order of particles
+        {32, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},              // patterns of materials
     };
     // Pictures only exist while something needs them.
     std::array<VkDescriptorBindingFlags, std::size(bindings)> flags{};
@@ -1524,7 +1571,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
 
     // ---- Objects. First count what there is of each mesh and level of detail, then write the instances ----
     const float          pixels = 0.5f * static_cast<float>(ext.height) * std::abs(proj[1][1]);  // of something of size 1 at a distance of 1
-    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f), flat, decalJobs.empty() ? nullptr : &scene, picture_ ? nullptr : &mirrorOf_);
+    Looks                looks;
+    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f), flat, decalJobs.empty() ? nullptr : &scene, picture_ ? nullptr : &mirrorOf_, scene, looks);
     const auto&          drawables = gpuScene_.drawables();
     const auto&          registry  = scene.registry();
     const auto*          meshes    = registry.storage<MeshRenderer>();
@@ -1968,6 +2016,11 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             command.firstInstance += v * p.culled;
             std::memcpy(frame.commandTemplate.mapped + (size_t(v) * p.commandCount + c) * sizeof(command), &command, sizeof(command));
         }
+    }
+
+    if (const auto& all = looks.all(); !all.empty()) {
+        reserve(frame, frame.looks, 32, all.size() * sizeof(Look), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+        std::memcpy(frame.looks.mapped, all.data(), all.size() * sizeof(Look));
     }
 
     frame.stats.objects     = p.culled + static_cast<uint32_t>(blendedMax);

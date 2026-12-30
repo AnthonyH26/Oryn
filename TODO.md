@@ -5,23 +5,15 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Skin and wax, dirt and rust without textures |
-| 2 | [Editor](#2-editor) | Working faster, and visual tools |
-| 3 | [Automatic builds and tests](#3-automatic-builds-and-tests) | Comes last |
+| **1** | [Editor](#1-editor) | **Next.** Working faster, and visual tools |
+| 2 | [Automatic builds and tests](#2-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
 | ✓ | [Finished steps](#finished-steps) | Done: runtime, larger worlds, terrain, animation, audio, characters, Python, projects and builds, building blocks, editor camera and recovery, game settings, picture quality and HDR, agents that check their work, multiplayer. Refinements are listed there |
 
 **The engine can do it, the project decides**: settings, HDR and multiplayer are abilities of the engine. Each project chooses in its `.oryn` file which of
 them it uses, and a game without them neither shows nor pays for them.
 
-## 1. More for the picture
-
-What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
-
-- [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
-- [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. `Runtime/core/Noise.h` has it for landscapes already; scripts could use it, too.
-
-## 2. Editor
+## 1. Editor
 
 - [ ] **Selecting several entities**, to move, change and delete them together.
 - [ ] **Copy and paste**, also between scenes, and searching the hierarchy.
@@ -46,7 +38,7 @@ Later:
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
 
-## 3. Automatic builds and tests
+## 2. Automatic builds and tests
 
 The last thing to do, once everything else is in place.
 
@@ -202,8 +194,9 @@ Done: menus and displays, particles on the GPU, walkable ground with characters 
 ### Picture quality and HDR
 
 Done: light in full range with one last pass for tone mapping, contrast and colours; four levels of quality, and a resolution scale; shadow maps only as large and as many as
-needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; decals; cameras that draw into a picture, for screens and maps; views without perspective; shadows that get softer with the distance; beams of light in fog, and mist on the ground; flat mirrors; a sky by the time of day with clouds, stars and moon, which scripts can change; reflections of what is in the picture; glass and water that bend what is behind them; and pictures that are mixed with those before, so that nothing shimmers and smaller ones look larger.
+needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; decals; cameras that draw into a picture, for screens and maps; views without perspective; shadows that get softer with the distance; beams of light in fog, and mist on the ground; flat mirrors; a sky by the time of day with clouds, stars and moon, which scripts can change; reflections of what is in the picture; glass and water that bend what is behind them; and pictures that are mixed with those before, so that nothing shimmers and smaller ones look larger; particles that hit things; light that passes through skin, wax and leaves; and patterns such as dirt, rust and marble without a texture.
 
+- [ ] **Light through the leaves of terrain plants**: only objects with a material of their own have it.
 - [ ] **Steadier plants and water**: what sways or flows in a shader, smoke, and what is seen in mirrors and on screens is not followed from one picture to the next, only kept from leaving trails.
 - [ ] **Glass in imported models** (transmission and index of refraction of glTF); only materials of the engine can be clear.
 - [ ] **Fog only in some places**, such as in one room, and drifting wisps. In mirrors, the pictures of cameras and views without perspective, there are no beams.

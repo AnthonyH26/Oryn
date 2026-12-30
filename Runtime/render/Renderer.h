@@ -110,6 +110,7 @@ private:
 
         // Written by the CPU. The larger ones grow with the scene.
         GpuBuffer terrains, uniforms, instances, lights, commandTemplate, views, palettes, quads, lines, emitters, births, groups;
+        GpuBuffer looks;  // patterns of materials, and light that passes through them
         GpuBuffer order;  // of particles that cover each other, by the GPU
         // Written by the GPU: what to draw, and which lights reach which part of the view.
         GpuBuffer decals;  // by the CPU

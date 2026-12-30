@@ -84,6 +84,7 @@ private:
     template <typename C> bool componentSection(entt::entity e, const char* title);
     void drawMesh(entt::entity e);
     void drawMaterial(Surface& surface, const MeshRenderer* mesh);
+    void drawPattern(Surface& s);
     void drawLight(Light& light);
     void drawPhysics(RigidBody& body, bool player);
     void drawJoint(entt::entity e);

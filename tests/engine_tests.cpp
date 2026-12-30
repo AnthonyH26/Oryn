@@ -502,9 +502,10 @@ void testClearMaterials() {
     Surface&    s = *scene.find<Surface>(e);
     CHECK(!s.clear());
     auto j = SceneJson::toJson(scene.data(e), dir)["material"];
-    for (const char* key : {"mirror", "opacity", "refraction", "clarity", "waves"}) CHECK(!j.contains(key));  // files without them stay as they are
+    for (const char* key : {"mirror", "opacity", "refraction", "clarity", "waves", "pattern", "patternColor", "patternSize", "scatter", "scatterColor"}) CHECK(!j.contains(key));  // files without them stay as they are
     s.opacity = 0.2f, s.refraction = 1.5f, s.clarity = 3.0f, s.waves = 0.3f, s.mirror = true;
-    CHECK(s.clear());
+    s.pattern = Surface::Pattern::Veins, s.patternColor = {1.0f, 0.0f, 0.5f}, s.patternSize = 0.5f, s.patternUpward = 1.0f, s.scatter = 0.5f, s.scatterDepth = 0.125f;
+    CHECK(s.clear() && s.special() && !Surface{}.special());
     EntityData read;
     SceneJson::read(SceneJson::toJson(scene.data(e), dir), read, dir, warning);
     CHECK(warning.empty() && read.get<Surface>() == s);
@@ -515,13 +516,14 @@ void testClearMaterials() {
     CHECK(s.clear());
     s.refraction = 1.0f;
     CHECK(!s.clear());
-    SceneJson::read({{"material", {{"opacity", -3}, {"refraction", 0.2f}, {"clarity", -1}, {"waves", 9}}}}, read, dir, warning);
+    SceneJson::read({{"material", {{"opacity", -3}, {"refraction", 0.2f}, {"clarity", -1}, {"waves", 9}, {"patternAmount", 4}, {"patternSize", 0}, {"patternHeight", -7}}}}, read, dir, warning);
     const Surface& limited = *read.get<Surface>();
     CHECK(limited.opacity == 0.0f && limited.refraction == 1.0f && limited.clarity == 0.0f && limited.waves == 1.0f);
+    CHECK(limited.patternAmount == 1.0f && limited.patternSize > 0.0f && limited.patternHeight == -1.0f);
 
     // An entity can differ from its file, also back to what is usual.
     s = {};
-    s.opacity = 0.2f, s.mirror = true;
+    s.opacity = 0.2f, s.mirror = true, s.pattern = Surface::Pattern::Patches;
     const std::string file = files::toUtf8(dir / "glass.material");
     CHECK(materials::save(scene, file, s, warning) && materials::use(s, file, warning) && s.mirror && s.opacity == 0.2f);
     CHECK(SceneJson::toJson(scene.data(e), dir)["material"].size() == 1);

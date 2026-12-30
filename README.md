@@ -106,6 +106,9 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
   transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, HDR, KTX2 with Basis Universal).
   Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up. As a file, many objects share one material; see [below](#levels-prefabs-and-tests).
+- **Patterns without a texture**: dirt, rust, worn paint, snow, moss, marble and terrazzo, worked out for each pixel (`shaders/pattern.glsl`), also on top of the materials of a model. Each object looks a little different. Scripts can let
+  something rust or get covered with snow with `entity.material.pattern_amount`, and have the same kind of smooth random numbers with `game.noise()`. A floor that fills most of the view costs about 0.4 ms on a laptop RTX 3070 Ti.
+- **Light that passes through** skin, wax, jade and leaves: how much is left follows from the shadow maps, which know where the light gets in. Lights without shadows only soften the edge between light and dark.
 - **Decals**: dirt, signs and markings on the surfaces in a box, with all that a material has, also on landscapes. Drag a texture into the view with *Ctrl* held. Attached to something that moves, they cover only that.
 - **Assets panel**: finds all models, textures, sounds and scripts in the asset folder (`assets/`, or that of the project; change it with *Folder...*) and its
   subfolders, with thumbnails. Changes on disk show up within seconds, also in the scene. Thumbnails and details are

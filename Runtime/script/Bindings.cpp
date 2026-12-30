@@ -2,6 +2,7 @@
 #include "script/ScriptHost.h"
 
 #include "assets/Files.h"
+#include "core/Noise.h"
 #include "scene/Scene.h"
 #include "terrain/TerrainEdit.h"
 
@@ -100,7 +101,9 @@ std::string snake(const std::string& s) {
 // What each component has, so that misspelt names are noticed. Must be the same as in oryn.pyi, which a test checks.
 const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties = {
     {"mesh", {"shape", "model", "block"}},
-    {"material", {"color", "gradient", "roughness", "metallic", "emissive", "imported", "color_map", "normal_map", "metallic_roughness_map", "occlusion_map", "emissive_map", "tiling", "mirror", "opacity", "refraction", "clarity", "waves", "file"}},
+    {"material", {"color", "gradient", "roughness", "metallic", "emissive", "imported", "color_map", "normal_map", "metallic_roughness_map", "occlusion_map", "emissive_map", "tiling", "mirror", "opacity", "refraction", "clarity", "waves",
+                  "pattern", "pattern_color", "pattern_amount", "pattern_size", "pattern_sharpness", "pattern_roughness", "pattern_metallic", "pattern_height", "pattern_upward",
+                  "scatter", "scatter_color", "scatter_depth", "file"}},
     {"light", {"type", "color", "intensity", "range", "angle", "softness", "shadows", "size"}},
     {"rigidBody", {"type", "mass", "friction", "bounciness", "layer", "shape", "shape_size", "shape_offset", "shape_axis", "lock_move", "lock_turn"}},
     {"joint", {"type", "target", "anchor", "axis", "limited", "min", "max", "motor", "speed", "goal", "force", "friction", "stiffness", "damping", "target_anchor",
@@ -589,6 +592,7 @@ NB_MODULE(oryn, m) {
                 for (const oryn::Entity& e : game().entities()) list.push_back({e.id(), host().serial()});
                 return list; })
         .def("find", [](const PyGame&, const std::string& name) { return optional(game().find(name)); }, "name"_a)
+        .def("noise", [](const PyGame&, float x, float y, int seed, int octaves) { return noise::layered({x, y}, static_cast<uint32_t>(seed), std::clamp(octaves, 1, 12), 0.5f); }, "x"_a, "y"_a = 0.0f, "seed"_a = 0, "octaves"_a = 1)
         .def("entity", [](const PyGame&, EntityId id) { return optional(game().entity(id)); }, "id"_a)
         .def("spawn", [](const PyGame&, std::optional<std::string> shape, const glm::vec3& position, const glm::vec3& rotation, nb::handle scale, const std::string& name,
                          std::optional<PyEntity> parent, const nb::kwargs& components) { return spawn(std::move(shape), position, rotation, scale, name, parent, components); },

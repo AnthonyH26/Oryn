@@ -5,6 +5,7 @@
 #include "tone.glsl"
 #include "sky.glsl"
 #include "fog.glsl"
+#include "pattern.glsl"
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vNormal;
@@ -175,6 +176,61 @@ float lightVisibility(int i, vec3 N, vec3 fromLight, float NdotL) {
         for (int x = -1; x <= 1; ++x) sum += texture(lightShadowMaps, vec4(uv + vec2(x, y) * size, float(layer), p.z));
     }
     return sum / 9.0;
+}
+
+// Light that passes through skin, wax or leaves. What the light has to go through is known from the shadow maps, which show where it gets in.
+vec4 scatter = vec4(0.0);  // the colour, times its strength; w = how many metres it gets
+vec3 left(float way) { return exp(-way / (scatter.w * (0.25 + scatter.rgb / max(max(scatter.r, max(scatter.g, scatter.b)), 1e-3)))); }
+
+// `m` takes the world to a map of parallel light.
+vec3 leftInMap(sampler2DArray depths, mat4 m, vec3 p, int layer) {
+    vec2  pixels = vec2(textureSize(depths, 0).xy);
+    float metre  = length(vec3(m[0].z, m[1].z, m[2].z)), texel = 2.0 / (length(vec3(m[0].x, m[1].x, m[2].x)) * pixels.x), turn = turned();
+    vec3  sum    = vec3(0.0);
+    for (int i = 0; i < 6; ++i) {
+        float z = texelFetch(depths, ivec3(clamp((p.xy * 0.5 + 0.5) * pixels + onDisk(i, 6, turn) * 2.0, vec2(0.0), pixels - 1.0), layer), 0).r;
+        sum += left(max((p.z - z) / metre - texel, 0.0));
+    }
+    return sum / 6.0;
+}
+vec3 sunLeft(float NdotL) {
+    if (frame.toSun.w > 0.5) {
+        for (int i = 0; i < int(frame.params.z); ++i) {
+            vec3 p = (frame.sunViewProj[i] * vec4(shadowAt, 1.0)).xyz;
+            if (max(max(abs(p.x), abs(p.y)), p.z) < 0.97) return leftInMap(shadowDepths, frame.sunViewProj[i], p, i);
+        }
+    }
+    return left(max(-NdotL, 0.0) * scatter.w * 4.0);  // nobody knows
+}
+vec3 lightLeft(int i, vec3 fromLight, float NdotL) {
+    int layer = int(floor(lights[i].params.y + 0.5)), type = int(lights[i].color.w + 0.5);
+    if (layer >= 0) {
+        if (type == LIGHT_POINT) {
+            vec3 a = abs(fromLight);
+            if (a.x >= a.y && a.x >= a.z) layer += fromLight.x > 0.0 ? 0 : 1;
+            else if (a.y >= a.z) layer += fromLight.y > 0.0 ? 2 : 3;
+            else layer += fromLight.z > 0.0 ? 4 : 5;
+        }
+        vec4 clip = frame.shadowViewProj[layer] * vec4(shadowAt, 1.0);
+        vec3 p    = clip.xyz / max(clip.w, 1e-5);
+        if (clip.w > 0.0 && p.z <= 1.0 && all(lessThan(abs(p.xy), vec2(1.0)))) {
+            if (type == LIGHT_DIRECTIONAL) return leftInMap(lightShadowDepths, frame.shadowViewProj[layer], p, layer);
+            float range = lights[i].positionRange.w, first = min(0.05, range * 0.5), turn = turned();
+            vec2  pixels = vec2(textureSize(lightShadowDepths, 0).xy);
+            vec3  sum = vec3(0.0);
+            for (int k = 0; k < 6; ++k) {
+                float z = texelFetch(lightShadowDepths, ivec3(clamp((p.xy * 0.5 + 0.5) * pixels + onDisk(k, 6, turn) * 2.0, vec2(0.0), pixels - 1.0), layer), 0).r;
+                sum += left(max(clip.w * 0.995 - first * range / (range - z * (range - first)), 0.0));
+            }
+            return sum / 6.0;
+        }
+    }
+    return left(max(-NdotL, 0.0) * scatter.w * 4.0);
+}
+// What of it arrives at the camera: soft where the light turns away, and bright when one looks towards it.
+vec3 passed(vec3 N, vec3 V, vec3 L, vec3 albedo) {
+    float seen = max(dot(-V, L), 0.0), NdotL = dot(N, L), side = NdotL > 0.0 ? 0.3 * (1.0 - NdotL) * (1.0 - NdotL) : 0.3 - 0.2 * NdotL;
+    return scatter.rgb * mix(vec3(1.0), albedo, 0.5) * (side + 0.6 * seen * seen * seen);
 }
 
 // How much of the sky this place sees: from a smaller picture, without mixing in what is much nearer or farther away.
@@ -424,10 +480,12 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
 
     vec3 L = frame.toSun.xyz;
     color += shade(N, V, L, albedo, F0, metallic, alpha) * frame.sunColor.rgb * sunVisibility(N, dot(N, L));
+    if (scatter.w > 0.0 && frame.sunColor.r + frame.sunColor.g + frame.sunColor.b > 0.0) color += passed(N, V, L, albedo) * sunLeft(dot(N, L)) * frame.sunColor.rgb;
 
     for (int i = 0; i < int(frame.counts.x); ++i) {
         vec3 D = -lights[i].direction.xyz;
         color += shade(N, V, D, albedo, F0, metallic, alpha) * lights[i].color.rgb * lightVisibility(i, N, -D, dot(N, D));
+        if (scatter.w > 0.0) color += passed(N, V, D, albedo) * lightLeft(i, -D, dot(N, D)) * lights[i].color.rgb;
     }
 
     uint  cell  = cellAt(depth);
@@ -444,6 +502,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
         if (type == LIGHT_SPOT) falloff *= smoothstep(lights[i].direction.w, lights[i].params.x, dot(-dir, lights[i].direction.xyz));
         if (falloff > 0.0) {
             color += shade(N, V, dir, albedo, F0, metallic, alpha) * lights[i].color.rgb * falloff * lightVisibility(i, N, -toLight, dot(N, dir));
+            if (scatter.w > 0.0) color += passed(N, V, dir, albedo) * lightLeft(i, -toLight, dot(N, dir)) * lights[i].color.rgb * falloff;
         }
     }
 
@@ -490,7 +549,7 @@ void main() {
     float pixel = max(length(dFdx(vWorldPos.xz)), length(dFdy(vWorldPos.xz)));
     vec3 mr   = map(material.maps.y).rgb;
     vec3 glow = material.emissive.rgb * map(material.emissiveMap & MAP_BITS).rgb;
-    float occlusion = mix(1.0, map(material.maps.w).r, material.extra.y);
+    float occlusion = mix(1.0, map(material.maps.w & 0xffffu).r, material.extra.y);
     bool  clear = material.extra.w == CLEAR;
     if (clear && material.emissive.w > 0.0 && !gl_FrontFacing) discard;  // only its near side
     if (material.clear.z > 0.0 && abs(vNormal.y) > 0.7 * length(vNormal)) N = withWaves(N, vWorldPos.xz, pixel, material.clear.z);
@@ -504,6 +563,20 @@ void main() {
 
     glow += base.rgb * material.extra.z;
     float roughness = clamp(material.params.y * mr.g, 0.05, 1.0), metallic = clamp(material.params.z * mr.b, 0.0, 1.0);
+    uint look = TERRAIN || GRASS ? 0u : material.maps.w >> 16u;
+    if (look != 0u) {
+        Look k = looks[look - 1u];
+        if (k.pattern.x > 0.5) {
+            // In metres, but as part of the object, so that it moves along with it.
+            vec3  dx = dFdx(vWorldPos), dy = dFdy(vWorldPos), outside = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+            float some = patternAt(k, vObjectPos * material.scale + (clear ? 0.0 : material.clear.w), max(length(dx), length(dy)), outside.y);
+            N          = raised(N, dx, dy, some * k.more.y);
+            base.rgb   = mix(base.rgb, k.color.rgb, some);
+            roughness  = mix(roughness, clamp(k.color.w, 0.05, 1.0), some);
+            metallic   = mix(metallic, k.more.x, some);
+        }
+        scatter = vec4(k.scatter.rgb * k.more.w * (1.0 - metallic), k.more.w > 0.0 ? k.scatter.w : 0.0);
+    }
     if (frame.counts.y > 0u && material.extra.w < 0.5) cover(px, py, N, base.rgb, roughness, metallic, occlusion, glow);
     if (clear) seeThrough(gl_FrontFacing ? N : -N, normalize(toEye(vWorldPos)), base.rgb, roughness);
     outColor = vec4(lit(N, base.rgb, roughness, metallic, occlusion, material.extra.w > 0.5, glow), opacity);

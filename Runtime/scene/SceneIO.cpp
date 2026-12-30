@@ -253,7 +253,14 @@ void read(const json& j, MeshRenderer& c, Context& ctx) {
 }
 
 // Only written if they are not the usual ones.
-constexpr std::pair<const char*, float Surface::*> kSurfaceValues[] = {{"opacity", &Surface::opacity}, {"refraction", &Surface::refraction}, {"clarity", &Surface::clarity}, {"waves", &Surface::waves}};
+constexpr std::pair<const char*, float Surface::*> kSurfaceValues[] = {{"opacity", &Surface::opacity}, {"refraction", &Surface::refraction}, {"clarity", &Surface::clarity}, {"waves", &Surface::waves},
+    {"patternAmount", &Surface::patternAmount}, {"patternSize", &Surface::patternSize}, {"patternSharpness", &Surface::patternSharpness}, {"patternRoughness", &Surface::patternRoughness},
+    {"patternMetallic", &Surface::patternMetallic}, {"patternHeight", &Surface::patternHeight}, {"patternUpward", &Surface::patternUpward}, {"scatter", &Surface::scatter}, {"scatterDepth", &Surface::scatterDepth}};
+constexpr std::pair<const char*, glm::vec3 Surface::*> kSurfaceColors[] = {{"patternColor", &Surface::patternColor}, {"scatterColor", &Surface::scatterColor}};
+const char* patternName(int i) {
+    static const char* const kNames[] = {"none", "patches", "veins", "specks"};
+    return kNames[i];
+}
 
 json valuesOf(const Surface& c, const std::filesystem::path& dir) {
     json j = {{"color", SceneJson::toJson(c.color)}, {"gradient", c.gradient}, {"roughness", c.roughness}, {"metallic", c.metallic}, {"emissive", c.emissive}};
@@ -266,6 +273,8 @@ json valuesOf(const Surface& c, const std::filesystem::path& dir) {
     const Surface usual;
     if (c.mirror) j["mirror"] = true;
     for (const auto& [key, value] : kSurfaceValues) if (c.*value != usual.*value) j[key] = c.*value;
+    for (const auto& [key, value] : kSurfaceColors) if (c.*value != usual.*value) j[key] = SceneJson::toJson(c.*value);
+    if (c.pattern != usual.pattern) j["pattern"] = patternName(static_cast<int>(c.pattern));
     return j;
 }
 
@@ -280,6 +289,8 @@ json toJson(const Surface& c, const std::filesystem::path& dir) {
     if (c.tiling == 1.0f && base->tiling != 1.0f) j["tiling"] = 1.0f;
     if (!c.mirror && base->mirror) j["mirror"] = false;
     for (const auto& [key, value] : kSurfaceValues) if (c.*value != (*base).*value) j[key] = c.*value;
+    for (const auto& [key, value] : kSurfaceColors) if (c.*value != (*base).*value) j[key] = SceneJson::toJson(c.*value);
+    if (c.pattern != base->pattern) j["pattern"] = patternName(static_cast<int>(c.pattern));
     return j;
 }
 
@@ -315,6 +326,17 @@ void read(const json& j, Surface& c, Context& ctx) {
     SceneJson::read(j, "refraction", c.refraction, 1.0f, 3.0f);
     SceneJson::read(j, "clarity", c.clarity, 0.0f, 10000.0f);
     SceneJson::read(j, "waves", c.waves, 0.0f, 1.0f);
+    readEnum(j, "pattern", c.pattern, patternName);
+    for (const auto& [key, value] : kSurfaceColors) SceneJson::read(j, key, c.*value);
+    SceneJson::read(j, "patternAmount", c.patternAmount, 0.0f, 1.0f);
+    SceneJson::read(j, "patternSize", c.patternSize, 0.001f, 1000.0f);
+    SceneJson::read(j, "patternSharpness", c.patternSharpness, 0.0f, 1.0f);
+    SceneJson::read(j, "patternRoughness", c.patternRoughness, 0.0f, 1.0f);
+    SceneJson::read(j, "patternMetallic", c.patternMetallic, 0.0f, 1.0f);
+    SceneJson::read(j, "patternHeight", c.patternHeight, -1.0f, 1.0f);
+    SceneJson::read(j, "patternUpward", c.patternUpward, 0.0f, 1.0f);
+    SceneJson::read(j, "scatter", c.scatter, 0.0f, 1.0f);
+    SceneJson::read(j, "scatterDepth", c.scatterDepth, 0.0001f, 100.0f);
     if (c.imported) c.file.clear();
 }
 

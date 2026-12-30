@@ -1092,6 +1092,7 @@ void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
             ImGui::ColorEdit3("##color", &s.color.x);
             ui::propertyLabel("Glow");
             ImGui::SliderFloat("##emissive", &s.emissive, 0.0f, 3.0f, "%.2f");
+            drawPattern(s);
             return;
         }
     }
@@ -1140,6 +1141,64 @@ void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
     if (std::ranges::any_of(s.maps(), [](const auto* m) { return !m->path.empty(); })) {
         ui::propertyLabel("Tiling");
         ImGui::DragFloat("##tiling", &s.tiling, 0.02f, 0.01f, 1000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
+    drawPattern(s);
+}
+
+// What needs no texture, and also goes onto the materials of a model.
+void Editor::drawPattern(Surface& s) {
+    using Pattern = Surface::Pattern;
+    const auto slider = [](const char* label, const char* id, float& value, float from, float to, const char* format, const char* tip) {
+        ui::propertyLabel(label);
+        ImGui::SliderFloat(id, &value, from, to, format, ImGuiSliderFlags_AlwaysClamp);
+        if (tip) ImGui::SetItemTooltip("%s", tip);
+    };
+    ImGui::SeparatorText("Pattern");
+    ui::propertyLabel("Pattern");
+    int kind = static_cast<int>(s.pattern);
+    if (ImGui::Combo("##pattern", &kind, "None\0Patches\0Veins\0Specks\0")) s.pattern = static_cast<Pattern>(kind);
+    ImGui::SetItemTooltip("Dirt, rust, moss or marble without a texture. It is a little different on each object");
+    ui::propertyLabel("Start with");
+    if (ImGui::BeginCombo("##patternFrom", "Choose...")) {
+        struct Example { const char* name; Pattern pattern; glm::vec3 color; float amount, size, sharpness, roughness, metallic, height, upward; };
+        static const Example kExamples[] = {
+            {"Dirt", Pattern::Patches, {0.30f, 0.21f, 0.13f}, 0.35f, 0.8f, 0.2f, 0.95f, 0.0f, 0.0f, 0.0f},
+            {"Rust", Pattern::Patches, {0.42f, 0.20f, 0.10f}, 0.45f, 0.5f, 0.7f, 0.9f, 0.0f, 0.002f, 0.0f},
+            {"Worn paint", Pattern::Patches, {0.55f, 0.55f, 0.56f}, 0.2f, 0.35f, 0.95f, 0.4f, 1.0f, -0.002f, 0.0f},
+            {"Snow", Pattern::Patches, {0.93f, 0.95f, 1.0f}, 1.0f, 0.8f, 0.7f, 0.8f, 0.0f, 0.02f, 1.0f},
+            {"Moss", Pattern::Patches, {0.24f, 0.34f, 0.10f}, 0.7f, 0.4f, 0.6f, 1.0f, 0.0f, 0.01f, 0.8f},
+            {"Marble", Pattern::Veins, {0.35f, 0.36f, 0.40f}, 0.3f, 0.6f, 0.3f, 0.15f, 0.0f, 0.0f, 0.0f},
+            {"Terrazzo", Pattern::Specks, {0.55f, 0.38f, 0.30f}, 0.6f, 0.15f, 0.95f, 0.3f, 0.0f, 0.0f, 0.0f},
+            {"Large and soft", Pattern::Patches, s.color * 0.8f, 0.5f, 6.0f, 0.0f, s.roughness, s.metallic, 0.0f, 0.0f}};
+        for (const Example& x : kExamples) {
+            if (!ImGui::Selectable(x.name)) continue;
+            s.pattern = x.pattern, s.patternColor = x.color, s.patternAmount = x.amount, s.patternSize = x.size, s.patternSharpness = x.sharpness;
+            s.patternRoughness = x.roughness, s.patternMetallic = x.metallic, s.patternHeight = x.height, s.patternUpward = x.upward;
+        }
+        ImGui::EndCombo();
+    }
+    if (s.pattern != Pattern::None) {
+        ui::propertyLabel("Its color");
+        ImGui::ColorEdit3("##patternColor", &s.patternColor.x);
+        slider("Amount", "##patternAmount", s.patternAmount, 0.0f, 1.0f, "%.2f", "How much of the surface it covers. Scripts can change it: entity.material.pattern_amount");
+        ui::propertyLabel("Size");
+        ImGui::DragFloat("##patternSize", &s.patternSize, 0.005f * std::max(s.patternSize, 0.02f), 0.001f, 1000.0f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
+        slider("Sharpness", "##patternSharpness", s.patternSharpness, 0.0f, 1.0f, "%.2f", "Of its edges. 0: like clouds");
+        slider("Roughness ", "##patternRoughness", s.patternRoughness, 0.0f, 1.0f, "%.2f", nullptr);
+        slider("Metallic ", "##patternMetallic", s.patternMetallic, 0.0f, 1.0f, "%.2f", nullptr);
+        ui::propertyLabel("Height");
+        ImGui::DragFloat("##patternHeight", &s.patternHeight, 0.0002f, -1.0f, 1.0f, "%.4f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How far it seems to stand out. Negative: it is deeper, like paint that is gone");
+        slider("Upward", "##patternUpward", s.patternUpward, 0.0f, 1.0f, "%.2f", "1: only where the surface faces up, like snow and moss");
+    }
+    ImGui::SeparatorText("Light passes through");
+    slider("Strength", "##scatter", s.scatter, 0.0f, 1.0f, s.scatter > 0.0f ? "%.2f" : "None", "For skin, wax, jade and leaves. Best seen with a light behind it that has shadows");
+    if (s.scatter > 0.0f) {
+        ui::propertyLabel("Its color");
+        ImGui::ColorEdit3("##scatterColor", &s.scatterColor.x);
+        ui::propertyLabel("Depth");
+        ImGui::DragFloat("##scatterDepth", &s.scatterDepth, 0.0005f, 0.0001f, 100.0f, "%.3f m", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How far the light gets into it: 0.02 m for skin, 0.05 to 0.2 m for wax");
     }
 }
 

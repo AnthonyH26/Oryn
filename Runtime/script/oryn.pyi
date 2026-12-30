@@ -181,6 +181,18 @@ class Material(Component):
     refraction: float  # how much it bends what is behind: 1 = not, 1.33 = water, 1.5 = glass
     clarity: float  # metres that one can see into it, as with water; 0 = any
     waves: float  # 0 to 1, on the upper side
+    pattern: Literal["none", "patches", "veins", "specks"]  # on top, without a texture: dirt, rust, marble. Also on models
+    pattern_color: Vec3Like
+    pattern_amount: float  # 0 to 1: how much of the surface it covers. Raise it for something that rusts or gets covered with snow
+    pattern_size: float  # metres
+    pattern_sharpness: float  # 0 to 1, of its edges
+    pattern_roughness: float
+    pattern_metallic: float
+    pattern_height: float  # metres that it seems to stand out; negative = deeper
+    pattern_upward: float  # 1 = only where the surface faces up, like snow
+    scatter: float  # 0 to 1: light that passes through it, as with skin, wax and leaves
+    scatter_color: Vec3Like
+    scatter_depth: float  # metres that the light gets
     file: str | None  # a .material file, whose values it takes. Changes of other values are only about this entity
 
 class Light(Component):
@@ -761,6 +773,10 @@ class Game:
     def raycast(self, origin: Vec3Like, direction: Vec3Like, distance: float = 1000, ignored: Entity | None = None,
                 layers: list[str] | None = None) -> Hit | None:
         """The first body on the way. Only in the given collision layers, if any."""
+    def noise(self, x: float, y: float = 0, seed: int = 0, octaves: int = 1) -> float:
+        """A smooth random number, about -1 to 1, that is always the same at the same place: for lamps that flicker, hands that shake, and levels
+        that a script builds. It changes a lot over a distance of 1; more octaves add finer details:
+            self.entity.light.intensity = 4 + 2 * game.noise(game.time * 5)"""
     # The ground that characters can walk on: see View > Walkable Ground.
     def find_path(self, start: Vec3Like, end: Vec3Like) -> list[Vec3]:
         """The corners of the way; empty if there is none."""

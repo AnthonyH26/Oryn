@@ -202,6 +202,11 @@ class Interface(Script):
         assert me.material.opacity == 1 and me.material.clarity == 0 and me.material.mirror is False
         me.material.clarity += 2
         assert me.material.clarity == 2
+        me.material.set(pattern="patches", pattern_amount=0.25, scatter=0.5, scatter_color=(1, 0, 0))
+        assert me.material.pattern == "patches" and me.material.pattern_amount == 0.25 and me.material.pattern_size == 1 and me.material.scatter_color == (1, 0, 0)
+        raises(RuntimeError, lambda: setattr(me.material, "pattern", "stripes"))
+        some = [game.noise(i * 0.37, 2, seed=3, octaves=4) for i in range(200)]
+        assert -1.2 < min(some) < -0.2 and 0.2 < max(some) < 1.2 and some[7] == game.noise(7 * 0.37, 2, 3, 4) != game.noise(7 * 0.37, 2, 4, 4)
 
         # Making things.
         ball = game.spawn("Sphere", (0, 10, 0), scale=0.5, name="Ball", material={"emissive": 2}, light={"intensity": 5})
