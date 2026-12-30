@@ -950,7 +950,7 @@ void testBlockTools() {
     CHECK(call("change_game", {{"change", {{{"entity", "Wall"}, {"goTo", {0, 0, 0}}}}}}).is_string());
     // Particles, also in a running game.
     r = call("change_game", {{"create", {{{"particles", {{"effect", "sparks"}, {"rate", 0}}}, {"position", {0, 1, 0}}, {"burst", 50}}}}});
-    CHECK(r["created"][0]["name"] == "Sparks 1" && r["created"][0]["particles"]["stretch"].get<float>() > 0.0f && host.runtime()->particles().alive() == 50);
+    CHECK(r["created"][0]["name"] == "Sparks 1" && r["created"][0]["particles"]["stretch"].get<float>() > 0.0f && r["created"][0]["particles"]["hit"] == "bounce" && host.runtime()->particles().alive() == 50);
     CHECK(call("change_game", {{"change", {{{"entity", "Sparks 1"}, {"burst", 5}}}}}).is_object() && host.runtime()->particles().alive() == 55);
     CHECK(call("change_game", {{"change", {{{"entity", "Wall"}, {"burst", 5}}}}}).is_string());
     r = call("raycast", {{"from", {0, 1, 9}}, {"direction", {0, 0, -1}}, {"layers", {"Ghosts"}}});

@@ -621,11 +621,13 @@ void read(const json& j, UiElement& c, Context& ctx) {
 
 const char* const kEffects[] = {"fire", "smoke", "sparks"};
 const char*       effectName(int i) { return kEffects[i]; }
+const char* const kHits[] = {"nothing", "bounce", "stick", "vanish"};
+const char*       hitName(int i) { return kHits[i]; }
 
 json toJson(const ParticleEmitter& c, const std::filesystem::path& dir) {
     return {{"effect", effectName(static_cast<int>(c.effect))}, {"active", c.active}, {"rate", c.rate}, {"burst", c.burst}, {"duration", c.duration}, {"warm", c.warm},
             {"lifetime", c.lifetime}, {"variation", c.variation}, {"area", SceneJson::toJson(c.area)}, {"speed", c.speed}, {"spread", c.spread}, {"gravity", c.gravity},
-            {"drag", c.drag}, {"turbulence", c.turbulence}, {"size", c.size}, {"endSize", c.endSize}, {"stretch", c.stretch}, {"spin", c.spin},
+            {"drag", c.drag}, {"turbulence", c.turbulence}, {"hit", hitName(static_cast<int>(c.hit))}, {"bounce", c.bounce}, {"size", c.size}, {"endSize", c.endSize}, {"stretch", c.stretch}, {"spin", c.spin},
             {"color", SceneJson::toJson(c.color)}, {"endColor", SceneJson::toJson(c.endColor)}, {"opacity", c.opacity}, {"fadeIn", c.fadeIn}, {"brightness", c.brightness},
             {"additive", c.additive}, {"lit", c.lit}, {"detail", c.detail}, {"attached", c.attached}, {"texture", c.texture.empty() ? "" : relativePath(c.texture, dir)}};
 }
@@ -649,6 +651,8 @@ void read(const json& j, ParticleEmitter& c, Context& ctx) {
     SceneJson::read(j, "gravity", c.gravity, -100.0f, 100.0f);
     SceneJson::read(j, "drag", c.drag, 0.0f, 100.0f);
     SceneJson::read(j, "turbulence", c.turbulence, 0.0f, 1000.0f);
+    readEnum(j, "hit", c.hit, hitName);
+    SceneJson::read(j, "bounce", c.bounce, 0.0f, 1.0f);
     SceneJson::read(j, "size", c.size, 0.0f, 1000.0f);
     SceneJson::read(j, "endSize", c.endSize, 0.0f, 1000.0f);
     SceneJson::read(j, "stretch", c.stretch, 0.0f, 10.0f);

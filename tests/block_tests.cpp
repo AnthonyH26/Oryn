@@ -752,6 +752,10 @@ void testEmission() {
         x.particles.update(x.scene, 1.0f / 60.0f, true);
         const auto f = x.particles.take();
         CHECK(near1(float(x.check(f, 4.0f)), 200.0f, 3.0f) && near1(f.births.at(0).from.w, 4.0f, 0.1f) && f.moves);
+        CHECK(f.emitters[0].hit.x == 0.0f);
+        p.hit = ParticleEmitter::Hit::Vanish, p.bounce = 0.7f;
+        x.particles.update(x.scene, 1.0f / 60.0f, true);
+        CHECK(x.particles.take().emitters[0].hit == glm::vec4(3.0f, 0.7f, 0.0f, 0.0f));
         x.particles.update(x.scene, 0.0f, true);  // paused
         CHECK(!x.particles.take().moves && x.particles.alive() > 190);
     }

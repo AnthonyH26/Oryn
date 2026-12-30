@@ -5,7 +5,7 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Particles that hit something, skin and wax, dirt and rust without textures |
+| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Skin and wax, dirt and rust without textures |
 | 2 | [Editor](#2-editor) | Working faster, and visual tools |
 | 3 | [Automatic builds and tests](#3-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
@@ -18,7 +18,6 @@ them it uses, and a game without them neither shows nor pays for them.
 
 What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 
-- [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
 - [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
 - [ ] **Procedural noise** in materials: dirt, rust, clouds and variation without a texture. `Runtime/core/Noise.h` has it for landscapes already; scripts could use it, too.
 
@@ -101,6 +100,7 @@ scripts on the server, functions that run elsewhere, messages, players in window
 - [ ] **Vehicles and other bodies of a player** follow the server with the delay of the connection. Only characters move at once.
 - [ ] **Hits where the player saw them**: the server compares with where everybody is now, not with what a player with a slow connection had on the screen.
 - [ ] **Sounds for those who join later**: they don't hear music that a script has started before.
+- [ ] **Particles that hit what is not in the picture**: they fall through a floor that nobody sees at that moment.
 - [ ] **Particles in pictures of test players**: only the game of the user has them on the graphics card.
 - [ ] **Try it between two homes**: so far only tested on one computer, with delay and loss on purpose.
 

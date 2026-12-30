@@ -379,6 +379,8 @@ json makeEntityProperties() {
                  {"area", vector3("Metres: the box around the entity in which they start; multiplied by its scale")}, {"speed", number("m/s", 0, 1000)},
                  {"spread", number("Degrees: whole angle of the cone; 360 = in all directions", 0, 360)}, {"gravity", number("1 = falls like everything else, negative = rises", -100, 100)},
                  {"drag", number("How fast the air slows them down, per second", 0, 100)}, {"turbulence", number("m/s²: swirls them around", 0, 1000)},
+                 {"hit", choice("When they hit a surface that is in the picture: nothing = they go through it (default), bounce (default of sparks), stick = they stay there, such as snow, vanish, such as rain", {"nothing", "bounce", "stick", "vanish"})},
+                 {"bounce", number("How much of their speed they keep, default 0.4", 0, 1)},
                  {"size", number("Metres, at first", 0, 1000)}, {"endSize", number("Metres, at last", 0, 1000)},
                  {"stretch", number("Seconds: they are as long as the way they go in this time, such as 0.03 for sparks and rain", 0, 10)}, {"spin", number("Degrees per second, at most", 0, 10000)},
                  {"color", vector3("sRGB, 0 to 1, at first")}, {"endColor", vector3("sRGB, 0 to 1, at last")}, {"opacity", number("They always fade out at the end", 0, 1)},

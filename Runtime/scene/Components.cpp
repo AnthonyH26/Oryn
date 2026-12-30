@@ -88,7 +88,7 @@ void ParticleEmitter::setEffect(Effect e) {
     } else if (e == Effect::Sparks) {
         rate = 80.0f, warm = false, lifetime = 1.0f, variation = 0.6f, area = glm::vec3(0.0f), speed = 5.0f, spread = 80.0f, gravity = 1.0f, drag = 0.3f, turbulence = 0.0f;
         size = 0.03f, endSize = 0.015f, stretch = 0.03f, spin = 0.0f, color = {1.0f, 0.85f, 0.5f}, endColor = {1.0f, 0.35f, 0.05f}, opacity = 1.0f, fadeIn = 0.0f, brightness = 2.5f;
-        detail = 0.0f;
+        detail = 0.0f, hit = Hit::Bounce;
     }
 }
 

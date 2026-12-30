@@ -356,7 +356,8 @@ toggles, bars and text fields. One within another in the hierarchy also lies wit
 
 **Particles**: *Particles* in the Hierarchy adds fire (with a light), smoke or sparks. The effect only sets the values below it, so rain, snow, dust or an explosion are
 a matter of changing them. `entity.burst(50)` sends some out at once, also right before the entity is destroyed. Smoke is lit by the lights of the scene,
-and fades out where it touches the ground. Not there yet: particles that bounce off things.
+and fades out where it touches the ground. *When they hit* lets them bounce (as sparks do), stay (snow) or disappear (rain) at floors, walls, landscapes and characters. The graphics card finds
+them in the depth of the last picture, so it costs next to nothing, but only what is in the picture is hit. Up to 4,096 particles of smoke are drawn in the right order, for each view.
 
 **Finding the way**: a *Navigator* walks to where a script sends it with `entity.go_to(place)`, or follows another object. It climbs stairs, avoids others, and calls `on_arrive`.
 Walkable is what the size of a character under *Environment > Walkable Ground* allows, on the floor and on static bodies; *View > Walkable Ground* shows it in blue.

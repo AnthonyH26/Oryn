@@ -257,6 +257,7 @@ Particles::Frame Particles::take() {
             at = end;
         }
         out.extra = {birthsFrom, static_cast<uint32_t>(f.births.size()) - birthsFrom, static_cast<uint32_t>(p.textureId), p.attached ? 1u : 0u};
+        out.hit   = {static_cast<float>(p.hit), p.bounce, 0.0f, 0.0f};
         f.moves   = f.moves || s.since > 0.0f || out.extra.y > 0;
         s.since   = 0.0f;
         s.births.clear();

@@ -27,6 +27,7 @@ public:
         glm::vec4  misc;       // life in seconds, additive, detail, lit
         glm::uvec4 ring;       // first place, number of places (a power of two), number of the oldest particle, how many
         glm::uvec4 extra;      // first birth, births, texture, 1 = the particles move with the entity
+        glm::vec4  hit;        // what happens when they hit something (ParticleEmitter::Hit), how high they bounce
     };
     // Particles that were born since the last frame, one after the other.
     struct Birth {

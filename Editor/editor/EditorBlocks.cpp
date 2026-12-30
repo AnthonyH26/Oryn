@@ -246,6 +246,8 @@ void Editor::drawParticles(entt::entity e) {
     drag("Gravity", &p.gravity, 0.005f, -100.0f, 100.0f, "%.2f", "1: they fall like everything else. Negative: they rise");
     drag("Air drag", &p.drag, 0.01f, 0.0f, 100.0f, "%.2f");
     drag("Turbulence", &p.turbulence, 0.02f, 0.0f, 1000.0f, "%.2f", "Swirls them around");
+    combo("When they hit", p.hit, "Nothing\0Bounce\0Stay\0Disappear\0", "What happens to them at a floor, wall or character. They only hit what is in the picture");
+    if (p.hit == ParticleEmitter::Hit::Bounce) drag("Bounciness", &p.bounce, 0.005f, 0.0f, 1.0f, "%.2f", "How much of their speed they keep");
     drag("Spin", &p.spin, 1.0f, 0.0f, 10000.0f, "%.0f°/s");
     ui::propertyLabel("Move along");
     checkbox("##attached", &p.attached);

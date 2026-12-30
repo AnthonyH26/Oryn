@@ -14,6 +14,7 @@ layout(location = 3) flat out uint vTexture;
 layout(location = 4) flat out float vSize;
 
 layout(std430, set = 0, binding = 16) readonly buffer Everyone { Particle particles[]; };
+layout(std430, set = 0, binding = 31) readonly buffer Order { uint order[]; };
 
 // The light that arrives at a place, from all sides: smoke has no surface.
 vec3 lightAt(vec3 at, vec4 clip) {
@@ -24,7 +25,7 @@ vec3 lightAt(vec3 at, vec4 clip) {
 void main() {
     const vec2 CORNERS[6] = vec2[](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
     Emitter  e      = emitters[pc.view];
-    uint     number = e.ring.z + uint(gl_VertexIndex) / 6u, seed = seedOf(e, number);
+    uint     which = uint(gl_VertexIndex) / 6u, number = e.ring.z + (pc.direct != 0u ? order[pc.direct - 1u + which] : which), seed = seedOf(e, number);
     Particle p      = particles[placeOf(e, number)];
     float    life   = lifeOf(e, seed), t = p.position.w / life;
     vUv = CORNERS[gl_VertexIndex % 6];

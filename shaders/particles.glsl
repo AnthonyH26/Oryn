@@ -12,12 +12,13 @@ struct Emitter {
     vec4  misc;       // life in seconds, additive, detail, lit
     uvec4 ring;       // first place, number of places (a power of two), number of the oldest particle, how many
     uvec4 extra;      // first birth, births, texture, 1 = the particles move with the entity
+    vec4  hit;        // what happens when they hit something: 0 = nothing, 1 = they bounce, 2 = they stay, 3 = they are gone; how high they bounce
 };
 
 // Everything else about a particle follows from its number.
 struct Particle {
     vec4 position;  // w = age in seconds
-    vec4 velocity;
+    vec4 velocity;  // w = 1 if it stays where it is
 };
 
 layout(std430, set = 0, binding = 13) readonly buffer Emitters { Emitter emitters[]; };

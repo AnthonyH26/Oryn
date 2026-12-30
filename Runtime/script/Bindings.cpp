@@ -116,7 +116,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"listener", {}},
     {"ui", {"kind", "visible", "enabled", "order", "anchor", "offset", "size", "stretch", "layout", "gap", "padding", "color", "opacity", "radius", "text",
             "text_color", "font_size", "align", "image", "value", "min", "max", "step", "fill_color", "setting"}},
-    {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "size",
+    {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "hit", "bounce", "size",
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
     {"terrain", {"tiles", "spacing", "layers", "plants"}},
     {"area", {"distance"}},

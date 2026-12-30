@@ -84,6 +84,9 @@ constexpr uint32_t linesFrag[] = {
 constexpr uint32_t particlesComp[] = {
 #include "shaders/particles.comp.inc"
 };
+constexpr uint32_t particlesortComp[] = {
+#include "shaders/particlesort.comp.inc"
+};
 constexpr uint32_t particlesVert[] = {
 #include "shaders/particles.vert.inc"
 };
@@ -152,7 +155,7 @@ struct FrameUBO {
     glm::vec4  daySun;    // clouds
     glm::vec4  dayDrift;  // of the clouds, cosine and sine of how it is turned
     glm::vec4  steady;    // shifts what is random, level of textures
-    glm::mat4  stillViewProj, lastStillViewProj;
+    glm::mat4  stillViewProj, lastStillViewProj, lastInverse;
     glm::uvec4 behind;  // its texture, its levels, those of mirrors
 };
 
@@ -447,7 +450,7 @@ Renderer::Renderer(VulkanContext& ctx, Window& window)
 
 namespace {
 void destroyBuffers(VulkanContext& ctx, auto& f) {
-    for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.decals, &f.decalCells, &f.later, &f.drawn}) ctx.destroy(*b);
+    for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.order, &f.commands, &f.visible, &f.cells, &f.decals, &f.decalCells, &f.later, &f.drawn}) ctx.destroy(*b);
 }
 }  // namespace
 
@@ -556,7 +559,7 @@ VkDescriptorPool Renderer::createPool() {
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9 * kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 20 * kFramesInFlight}};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 21 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
     pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
@@ -601,6 +604,7 @@ void Renderer::createDescriptors() {
         {28, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {29, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, kCompute, nullptr},                                  // light in fog
         {30, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, kAll, nullptr},
+        {31, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | kCompute, nullptr},   // order of particles
     };
     // Pictures only exist while something needs them.
     std::array<VkDescriptorBindingFlags, std::size(bindings)> flags{};
@@ -637,7 +641,7 @@ VkShaderModule Renderer::loadShader(std::span<const uint32_t> code) {
 
 void Renderer::destroyPipelines() {
     for (VkPipeline* p : {&motionPipeline_, &solidPipeline_, &cutoutPipeline_, &grassPipeline_, &terrainPipeline_, &earlyTerrainPipeline_, &shadowTerrainPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_,
-                          &cullPipeline_, &pyramidPipeline_, &lightsPipeline_, &fogPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &particlesPipeline_}) {
+                          &cullPipeline_, &pyramidPipeline_, &lightsPipeline_, &fogPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &sortParticlesPipeline_, &particlesPipeline_}) {
         vkDestroyPipeline(ctx_.device, *p, nullptr);
         *p = VK_NULL_HANDLE;
     }
@@ -680,6 +684,7 @@ void Renderer::createPipelines() {
     linesPipeline_           = createPipeline({.blend = true, .lines = true}, linesVert, linesFrag);
     hiddenLinesPipeline_     = createPipeline({.blend = true, .lines = true, .behind = true}, linesVert, linesFrag);
     moveParticlesPipeline_     = createComputePipeline(shaders::particlesComp);
+    sortParticlesPipeline_     = createComputePipeline(shaders::particlesortComp);
     VkShaderModule particleVert = loadShader(shaders::particlesVert);
     VkShaderModule particleFrag = loadShader(shaders::particlesFrag);
     particlesPipeline_          = createPipeline({.blend = true, .particles = true}, particleVert, particleFrag);
@@ -778,6 +783,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     VkPipelineColorBlendAttachmentState blendAttachment{};
     blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                      VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    if (!desc.blend && !desc.overlay && !desc.motion) blendAttachment.colorWriteMask &= ~VK_COLOR_COMPONENT_A_BIT;  // stays 1, see below
     if (desc.blend) {
         blendAttachment.blendEnable         = VK_TRUE;
         blendAttachment.srcColorBlendFactor = desc.particles ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA;
@@ -786,6 +792,11 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
         blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blendAttachment.alphaBlendOp        = VK_BLEND_OP_ADD;
+        if (desc.particles && ctx_.dualBlendSupported) {  // the opacity of the scene tells where particles are, for steady.comp
+            blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+            blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+        }
     }
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blend.attachmentCount = desc.shadowMap || desc.early ? 0 : 1;
@@ -938,11 +949,11 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     const bool reflects = env.reflections > 0.0f && quality_.reflections > 0;
     s.behind |= reflects;
     s.steady  = p.steadies;
-    s.depth  |= s.behind || s.steady;
+    s.depth  |= s.behind || s.steady || p.hits;
     if (p.culled >= (view_->post.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
     s.bloom   = env.bloom > 0.0f && !(picture_ && picture_->mirror);
     s.overlay = !picture_ && hdr();
-    if (view_->post.prepare(s)) ++pictures_, view_->mixed = 0;
+    if (view_->post.prepare(s)) ++pictures_, view_->mixed = 0, view_->depthMade = false;
     p.steady.before = view_->mixed;
     view_->mixed    = p.steadies ? view_->mixed + 1 : 0;
     if (view_->behind != view_->post.behind.view) {
@@ -991,6 +1002,7 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     }
     auto& ubo        = *reinterpret_cast<FrameUBO*>(frame.uniforms.mapped);
     ubo.lastViewProj = view_->lastViewProj;
+    ubo.lastInverse  = glm::mat4(glm::inverse(glm::dmat4(view_->lastViewProj)));
     ubo.pyramid      = p.hides ? glm::uvec4(view_->pyramidSize, view_->pyramidLevels, view_->pyramidMade ? 1 : 0) : glm::uvec4(0);
     view_->lastViewProj    = ubo.viewProj;
     view_->pyramidMade     = p.hides;
@@ -2159,11 +2171,12 @@ void Renderer::prepareParticles(Frame& frame, Particles::Frame& now, Prepared& p
         }
     }
     if (frame.particles != particleBuffer_.buffer) bind(frame, frame.particles = particleBuffer_.buffer, 16);
+    p.hits           = std::ranges::any_of(now.emitters, [](const Particles::Emitter& e) { return e.hit.x > 0.5f; });
     p.particleGroups = now.moves ? static_cast<uint32_t>(now.groups.size()) : 0;
 }
 
 // Finds out which emitters are in the picture.
-void Renderer::seeParticles(const Particles::Frame& now, const Camera& camera, Prepared& p) {
+void Renderer::seeParticles(Frame& frame, const Particles::Frame& now, const Camera& camera, Prepared& p) {
     const VkExtent2D ext = viewExtent();
     const Frustum    view(glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * camera.projection(float(ext.width) / float(ext.height)) * camera.view());
     const glm::vec3  eye = camera.position();
@@ -2171,6 +2184,30 @@ void Renderer::seeParticles(const Particles::Frame& now, const Camera& camera, P
         if (view.contains(d.center, d.radius)) p.particles.push_back({d.emitter, 0, now.emitters[d.emitter].ring.w, glm::distance(d.position, eye)});
     }
     std::stable_sort(p.particles.begin(), p.particles.end(), [](const Direct& a, const Direct& b) { return a.distance > b.distance; });
+    // Those that shine only add up, in any order.
+    constexpr uint32_t kMostSorted = 4096;  // of an emitter; must match particlesort.comp
+    uint32_t           places      = 0;
+    for (Direct& d : p.particles) {
+        const uint32_t count = now.emitters[d.drawable].ring.w;
+        if (now.emitters[d.drawable].misc.y > 0.5f || count < 2 || count > kMostSorted) continue;
+        p.sorted.push_back({d.drawable, places});
+        d.lod = places + 1;
+        places += count;
+    }
+    if (places) reserve(frame, frame.order, 31, places * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+}
+
+void Renderer::sortParticles(Frame& frame, const Prepared& p) {
+    if (p.sorted.empty()) return;
+    const VkDescriptorSet sets[] = {frame.descriptorSet, gpuScene_.textureSet()};
+    vkCmdBindDescriptorSets(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 2, sets, 0, nullptr);
+    vkCmdBindPipeline(frame.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sortParticlesPipeline_);
+    for (const glm::uvec2& s : p.sorted) {
+        const PushData push{static_cast<int32_t>(s.x), s.y, 0, 0, 0};
+        vkCmdPushConstants(frame.cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
+        vkCmdDispatch(frame.cmd, 1, 1, 1);
+    }
+    memoryBarrier(frame.cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 }
 
 // Transparent objects and particles, from back to front.
@@ -2200,7 +2237,7 @@ void Renderer::drawTransparent(VkCommandBuffer cmd, const Prepared& p, const std
     };
     for (const Direct& e : p.particles) {
         if (drawUntil(e.distance) || &e == p.particles.data()) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particlesPipeline_);
-        const PushData push{static_cast<int32_t>(e.drawable), 0, 0, 0, 0};
+        const PushData push{static_cast<int32_t>(e.drawable), e.lod, 0, 0, 0};
         vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
         vkCmdDraw(cmd, e.instance * 6, 1, 0, 0);
         stale = true;
@@ -2708,9 +2745,10 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
     if (!particles.emitters.empty()) {
         bind(own, frame.emitters.buffer, 13);
         bind(own, particleBuffer_.buffer, 16);
-        seeParticles(particles, shot.camera, p);
+        seeParticles(own, particles, shot.camera, p);
     }
     preparePictures(own, env, p);
+    sortParticles(own, p);
     drawView(own, p, env);
     const auto done = [&] {
         own.stats = {};
@@ -2779,7 +2817,7 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     const uint32_t   quads = prepareOverlay(frame, overlay);
     Particles::Frame now   = particles.take();
     prepareParticles(frame, now, p);
-    seeParticles(now, camera, p);
+    seeParticles(frame, now, camera, p);
     frame.stats.drawCalls += static_cast<uint32_t>(p.particles.size());
     preparePictures(frame, env, p);
 
@@ -2791,9 +2829,13 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
                       VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                       VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, moveParticlesPipeline_);
+        const PushData push{0, view_->depthMade ? 1u : 0u, 0, 0, 0};
+        vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
         vkCmdDispatch(cmd, p.particleGroups, 1, 1);
-        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     }
+    view_->depthMade = view_->post.setup().depth;
+    sortParticles(frame, p);
     for (const Shot& s : shots) if (s.due) draw(frame, s, scene, now), frame.stats.pictures += s.texture >= 0;
     timestamp(6);
     drawView(frame, p, env);

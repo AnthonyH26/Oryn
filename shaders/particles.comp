@@ -15,6 +15,33 @@ layout(std430, set = 0, binding = 14) readonly buffer Births { Birth births[]; }
 layout(std430, set = 0, binding = 15) readonly buffer Groups { uvec2 groups[]; };  // emitter, first particle counted from the oldest
 layout(std430, set = 0, binding = 16) buffer Everyone { Particle particles[]; };
 
+layout(set = 0, binding = 18) uniform sampler2D sceneDepth;  // of the last picture, if pc.direct is 1
+
+vec3 seenAt(ivec2 pixel, vec2 size) {
+    vec4 at = frame.lastInverse * vec4((vec2(pixel) + 0.5) / size * 2.0 - 1.0, texelFetch(sceneDepth, pixel, 0).r, 1.0);
+    return at.xyz / at.w;
+}
+
+// Whether there is a surface at this place, as far as the last picture shows it: the nearest point of it, and which way it faces.
+bool surfaceAt(vec3 at, float radius, float reach, out vec3 point, out vec3 normal) {
+    vec4 clip = frame.lastViewProj * vec4(at, 1.0);
+    if (clip.w <= 0.0 || any(greaterThanEqual(abs(clip.xy), clip.ww))) return false;
+    vec3  size = vec3(textureSize(sceneDepth, 0), 0.0);
+    ivec2 p    = clamp(ivec2((clip.xy / clip.w * 0.5 + 0.5) * size.xy), ivec2(1), ivec2(size.xy) - 2);
+    float seen = texelFetch(sceneDepth, p, 0).r;
+    if (seen >= 1.0 || distanceOf(clip.z / clip.w) < distanceOf(seen) - radius * 4.0 - reach) return false;  // far in front of it
+    point = seenAt(p, size.xy);
+    // Along the surface: to the neighbour on the side where it goes on.
+    vec3 l = point - seenAt(p - ivec2(1, 0), size.xy), r = seenAt(p + ivec2(1, 0), size.xy) - point;
+    vec3 d = point - seenAt(p - ivec2(0, 1), size.xy), u = seenAt(p + ivec2(0, 1), size.xy) - point;
+    normal = cross(dot(l, l) < dot(r, r) ? l : r, dot(d, d) < dot(u, u) ? d : u);
+    if (dot(normal, normal) < 1e-20) return false;
+    normal = normalize(normal);
+    if (dot(normal, toEye(point)) < 0.0) normal = -normal;
+    float off = dot(at - point, normal);
+    return off < radius && off > -max(reach, 0.25);  // further behind it, it may be somewhere else
+}
+
 // A field that swirls without gathering particles anywhere.
 vec3 swirl(vec3 p) {
     vec3 a = p * 1.7, b = p.yzx * 4.1 + 5.0;
@@ -51,7 +78,9 @@ void main() {
     }
     if (!born) p = particles[at];
 
-    if (p.position.w < life && time > 0.0) {
+    if (p.position.w < life && time > 0.0 && p.velocity.w > 0.5) {
+        p.position.w += time;
+    } else if (p.position.w < life && time > 0.0) {
         time = min(time, life - p.position.w + 1e-3);
         int   steps = clamp(int(ceil(time * 30.0)), 1, 240);
         float h     = time / float(steps), slower = exp(-e.gravity.w * h);
@@ -60,6 +89,22 @@ void main() {
             if (e.motion.z > 0.0) pull += swirl(p.position.xyz / max(e.position.w, 1e-3) + float(at & 7u) * 0.21) * e.motion.z;
             p.velocity.xyz = p.velocity.xyz * slower + pull * h;
             p.position.xyz += p.velocity.xyz * h;
+            if (e.hit.x < 0.5 || pc.direct == 0u) continue;
+            bool  own    = e.extra.w != 0u;
+            vec3  place  = own ? e.position.xyz + rotate(e.rotation, p.position.xyz) : p.position.xyz;
+            vec3  speed  = own ? rotate(e.rotation, p.velocity.xyz) : p.velocity.xyz, point, normal;
+            float radius = mix(e.look.x, e.look.y, clamp(p.position.w / life, 0.0, 1.0)) * 0.25;
+            if (!surfaceAt(place, radius, length(speed) * h * 2.0, point, normal)) continue;
+            float into = dot(speed, normal);
+            place += normal * (radius - dot(place - point, normal));
+            if (into < 0.0) {
+                if (e.hit.x > 2.5) p.position.w = life;
+                speed = e.hit.x > 1.5 ? vec3(0.0) : (speed - normal * into) * 0.8 - normal * into * e.hit.y;
+                if (e.hit.x > 1.5) p.velocity.w = 1.0;
+            }
+            p.position.xyz = own ? rotate(vec4(-e.rotation.xyz, e.rotation.w), place - e.position.xyz) : place;
+            p.velocity.xyz = own ? rotate(vec4(-e.rotation.xyz, e.rotation.w), speed) : speed;
+            if (p.velocity.w > 0.5) break;
         }
         p.position.w += time;
     }

@@ -302,6 +302,8 @@ class Particles(Component):
     gravity: float  # 1 = falls like everything else, negative = rises
     drag: float
     turbulence: float
+    hit: Literal["nothing", "bounce", "stick", "vanish"]  # when they hit something that is in the picture
+    bounce: float  # 0 to 1: how much of their speed they keep
     size: float
     end_size: float
     stretch: float  # seconds: as long as the way they go in this time

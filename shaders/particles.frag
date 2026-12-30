@@ -9,7 +9,8 @@ layout(location = 2) flat in vec4 vLook;
 layout(location = 3) flat in uint vTexture;
 layout(location = 4) flat in float vSize;
 
-layout(location = 0) out vec4 outColor;  // multiplied with its opacity
+layout(location = 0, index = 0) out vec4 outColor;  // multiplied with its opacity
+layout(location = 0, index = 1) out vec4 outOver;   // how much of what is behind it is covered; a = how little pictures from before say about it, see steady.comp
 
 layout(set = 0, binding = 18) uniform sampler2D sceneDepth;
 layout(set = 1, binding = 0) uniform sampler2D textures[];
@@ -26,6 +27,7 @@ float noise(vec2 p) {
 }
 
 void main() {
+    float wide  = 2.0 / max(fwidth(vUv.x) + fwidth(vUv.y), 1e-4);  // in pixels, about
     vec3  color = vColor.rgb;
     float alpha = vColor.a;
     if (vTexture != 0u) {
@@ -45,6 +47,8 @@ void main() {
     // Fades where it comes close to what is behind it, instead of being cut off there.
     if (frame.screen.y > 0.5) alpha *= clamp((distanceOf(texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r) - distanceOf(gl_FragCoord.z)) / (vSize * 0.6 + 0.02), 0.0, 1.0);
     color = max(color, vec3(0.0));
+    float seen = clamp(alpha, 0.0, 1.0);
     if (vLook.y > 0.5) outColor = vec4(color * pow(alpha, 1.5) * 2.0, 0.0);  // shining: adds up where it is dense
     else outColor = vec4(color * alpha, alpha);
+    outOver = vec4(outColor.aaa, seen * mix(1.0, 0.25, smoothstep(4.0, 40.0, wide)));
 }

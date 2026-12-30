@@ -64,6 +64,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 steady;          // for pictures that are mixed out of several: x = shifts what is random from one to the next, y = level of textures, 0 if they are not
     mat4 stillViewProj;   // without the shift of the picture by less than a pixel
     mat4 lastStillViewProj;
+    mat4 lastInverse;     // of lastViewProj
     uvec4 behind;         // x = texture with what has been drawn already, y = its levels, z = those of mirrors, w = steps for reflections; before anything is copied, it is the last picture
 } frame;
 

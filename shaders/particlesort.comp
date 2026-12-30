@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "frame.glsl"
+#include "particles.glsl"
+
+// Puts the particles of one emitter in order, from back to front, for those that cover each other. pc.view is the emitter, pc.direct where its list starts.
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 16) readonly buffer Everyone { Particle particles[]; };
+layout(std430, set = 0, binding = 31) writeonly buffer Order { uint order[]; };
+
+const uint MOST = 4096u;  // must match Renderer::seeParticles
+shared uint keys[MOST];   // distance, then which one it is, so that those that are equally far away don't take turns
+
+void main() {
+    Emitter e     = emitters[pc.view];
+    uint    count = min(e.ring.w, MOST), size = 1u, me = gl_LocalInvocationID.x;
+    while (size < count) size *= 2u;
+    for (uint i = me; i < size; i += 128u) {
+        uint key = 0xffffffffu;
+        if (i < count) {
+            vec3 at = particles[placeOf(e, e.ring.z + i)].position.xyz;
+            if (e.extra.w != 0u) at = e.position.xyz + rotate(e.rotation, at);
+            float far = max(dot(at - frame.cameraPos.xyz, frame.cameraForward.xyz), 0.0);
+            key       = ((0xfffffu - (floatBitsToUint(far) >> 11u)) << 12u) | i;
+        }
+        keys[i] = key;
+    }
+    for (uint k = 2u; k <= size; k *= 2u) {
+        for (uint j = k / 2u; j > 0u; j /= 2u) {
+            memoryBarrierShared();
+            barrier();
+            for (uint i = me; i < size / 2u; i += 128u) {
+                uint a = (i / j) * j * 2u + i % j, b = j == k / 2u ? a - i % j + 2u * j - 1u - i % j : a + j;
+                if (keys[a] > keys[b]) {
+                    uint other = keys[a];
+                    keys[a] = keys[b], keys[b] = other;
+                }
+            }
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    for (uint i = me; i < count; i += 128u) order[pc.direct + i] = keys[i] & 0xfffu;
+}

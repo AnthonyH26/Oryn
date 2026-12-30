@@ -463,6 +463,7 @@ struct UiElement {
 // Sends out particles such as smoke, along its +Y. The GPU moves and draws them; see Particles.
 struct ParticleEmitter {
     enum class Effect : int { Fire, Smoke, Sparks, Count };
+    enum class Hit : int { Nothing, Bounce, Stick, Vanish, Count };
 
     Effect    effect   = Effect::Fire;  // which looks it started from
     bool      active   = true;     // sends some out; those that are there live on
@@ -478,6 +479,8 @@ struct ParticleEmitter {
     float     gravity  = -0.05f;   // 1 = falls like everything else, negative = rises
     float     drag     = 0.6f;     // how fast the air slows them down, per second
     float     turbulence = 0.9f;   // m/s²: swirls them around
+    Hit       hit      = Hit::Nothing;  // what happens when they hit something that is in the picture
+    float     bounce   = 0.4f;     // 0 to 1: how much of their speed they keep
     float     size     = 0.45f, endSize = 0.2f;  // metres
     float     stretch  = 0.0f;     // seconds: as long as the way they go in this time
     float     spin     = 60.0f;    // degrees per second, at most, in both directions

@@ -196,6 +196,7 @@ void VulkanContext::pickPhysicalDevice() {
     vkGetPhysicalDeviceFeatures(physicalDevice, &features);
     wireframeSupported = features.fillModeNonSolid == VK_TRUE;
     bc7Supported       = features.textureCompressionBC == VK_TRUE;
+    dualBlendSupported = features.dualSrcBlend == VK_TRUE;
     if (features.samplerAnisotropy) {
         VkPhysicalDeviceProperties limits;
         vkGetPhysicalDeviceProperties(physicalDevice, &limits);
@@ -245,6 +246,7 @@ void VulkanContext::createDevice() {
     f2.features.shaderClipDistance        = VK_TRUE;  // what is behind a mirror isn't in it
     f2.features.fillModeNonSolid  = wireframeSupported ? VK_TRUE : VK_FALSE;
     f2.features.textureCompressionBC = bc7Supported ? VK_TRUE : VK_FALSE;
+    f2.features.dualSrcBlend         = dualBlendSupported ? VK_TRUE : VK_FALSE;
     f2.features.samplerAnisotropy = maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;
 
     std::vector<const char*> extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};

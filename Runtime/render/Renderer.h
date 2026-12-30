@@ -110,6 +110,7 @@ private:
 
         // Written by the CPU. The larger ones grow with the scene.
         GpuBuffer terrains, uniforms, instances, lights, commandTemplate, views, palettes, quads, lines, emitters, births, groups;
+        GpuBuffer order;  // of particles that cover each other, by the GPU
         // Written by the GPU: what to draw, and which lights reach which part of the view.
         GpuBuffer decals;  // by the CPU
         GpuBuffer commands, visible, cells, decalCells, later;
@@ -164,6 +165,7 @@ private:
         uint32_t    behindSlot = 0;
         GpuImage    fog;            // light in it, as far as it is worked out
         uint32_t    fogSteps = 0;   // its layers
+        bool        depthMade = false;   // there is the depth of the last picture
         bool        behindMade = false;  // it still has the last picture
         uint32_t    mixed = 0;           // so many pictures belong together, see PostProcess::Steady
         glm::mat4   lastStill{1.0f};     // like lastViewProj, but without the shift
@@ -217,6 +219,8 @@ private:
         std::vector<Tufts>      grass;
         std::vector<Direct>     particles;           // drawable = emitter, instance = how many
         uint32_t                particleGroups = 0;  // to be moved
+        bool                    hits = false;        // some of them hit things
+        std::vector<glm::uvec2> sorted;              // emitters whose particles are put in order, and where their lists start
         glm::vec4               lens{0.0f};
         bool                    hides = false;  // what is behind other things is left out, see cull.comp
         glm::vec2               depthLens{0.0f};
@@ -273,7 +277,8 @@ private:
     void     bind(Frame& frame, VkBuffer buffer, uint32_t binding);
     Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
     void     prepareParticles(Frame& frame, Particles::Frame& now, Prepared& p);
-    void     seeParticles(const Particles::Frame& now, const Camera& camera, Prepared& p);
+    void     seeParticles(Frame& frame, const Particles::Frame& now, const Camera& camera, Prepared& p);
+    void     sortParticles(Frame& frame, const Prepared& p);
     void     drawTransparent(VkCommandBuffer cmd, const Prepared& p, const std::function<void()>& copyBehind);
     struct Target {
         VkImage     image = VK_NULL_HANDLE;
@@ -356,7 +361,7 @@ private:
     VkPipeline            fogPipeline_          = VK_NULL_HANDLE;
     VkPipeline            overlayPipeline_      = VK_NULL_HANDLE;
     VkPipeline            linesPipeline_        = VK_NULL_HANDLE, hiddenLinesPipeline_ = VK_NULL_HANDLE;
-    VkPipeline            moveParticlesPipeline_ = VK_NULL_HANDLE, particlesPipeline_ = VK_NULL_HANDLE;
+    VkPipeline            moveParticlesPipeline_ = VK_NULL_HANDLE, sortParticlesPipeline_ = VK_NULL_HANDLE, particlesPipeline_ = VK_NULL_HANDLE;
 
     VkSampler                              shadowSampler_ = VK_NULL_HANDLE;
 
