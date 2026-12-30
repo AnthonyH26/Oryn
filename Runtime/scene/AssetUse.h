@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include "scene/Components.h"
 
 #include <set>
@@ -28,5 +29,8 @@ Files wanted(std::span<const EntityData> entities);
 
 // Loads what is missing, on all cores, and gives the entities its ids.
 void resolve(std::span<EntityData> entities, std::string& warning);
+
+// Corrects its paths, and the names of clips, which are called like their file. False if there was nothing to do.
+bool moved(EntityData& e, const Moved& m);
 
 }  // namespace assets

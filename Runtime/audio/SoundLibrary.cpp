@@ -101,4 +101,13 @@ bool reload(const std::string& requested, std::string& error) {
     }
 }
 
+void moved(const Moved& m) {
+    Library& l = library();
+    std::unordered_map<std::string, int> byPath;
+    for (const auto& [path, id] : l.byPath) if (!m.within(path)) byPath.emplace(path, id);
+    for (const auto& [path, id] : l.byPath) if (m.within(path)) byPath[m.of(path)] = id;
+    for (Sound& s : l.sounds) s.path = m.of(s.path);
+    l.byPath = std::move(byPath);
+}
+
 }  // namespace SoundLibrary

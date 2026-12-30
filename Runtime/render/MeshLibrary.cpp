@@ -337,4 +337,36 @@ std::vector<std::string> reload(const std::vector<std::string>& changed, std::st
     return updated;
 }
 
+void moved(const Moved& m) {
+    const auto stamps = [&](std::vector<files::Stamp>& sources) { for (files::Stamp& s : sources) s.path = m.of(s.path); };
+    for (Asset& a : assets()) {
+        // What was there before, and is gone.
+        if (!m.within(a.path) && Moved{m.to, m.to}.within(a.path)) a.path.clear();
+        a.path = m.of(a.path);
+        stamps(a.sources);
+    }
+    std::unordered_map<std::string, int> ids;
+    for (const auto& [path, id] : known()) if (!get(id).path.empty()) ids[m.of(path)] = id;
+    known() = std::move(ids);
+
+    // Clips are called like their file.
+    std::map<std::string, ClipFile> files;
+    for (auto& [path, file] : clipFiles()) if (!m.within(path)) stamps(file.content.sources), files.emplace(path, std::move(file));
+    for (auto& [path, file] : clipFiles()) {
+        if (!m.within(path)) continue;
+        stamps(file.content.sources);
+        ++file.version;
+        files.insert_or_assign(m.of(path), std::move(file));
+    }
+    clipFiles() = std::move(files);
+    std::map<std::pair<int, std::vector<std::string>>, std::unique_ptr<Combined>> sets;
+    for (auto& [key, set] : combined()) {
+        auto now = key;
+        for (std::string& path : now.second) path = m.of(path);
+        sets.insert_or_assign(std::move(now), std::move(set));
+    }
+    combined() = std::move(sets);
+    ++currentGeneration;
+}
+
 }  // namespace MeshLibrary

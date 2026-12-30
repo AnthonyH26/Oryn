@@ -26,6 +26,7 @@ Debug builds enable the validation layer automatically.
 |---|---|
 | Hierarchy buttons / **Add** menu | Add shapes, lights, cameras, a player, sounds, menus (*UI*) and particles |
 | Drag from **Assets** | Models into the viewport; textures and scripts onto an object or an Inspector slot |
+| Right-click in **Assets** | *Rename or move*, for files and their folders: everything in the project that uses them is corrected, and scripts that name them are pointed out |
 | Drag from Windows Explorer | The same, for files anywhere on disk |
 | LMB in viewport | Select object (ray picking) |
 | Hold RMB | Fly: the mouse looks around, W A S D move, E and Q go up and down, Shift is faster, the wheel changes the speed |
@@ -540,6 +541,7 @@ a project run before anything is played. What you lock, agents cannot change.
 
 | Tools | |
 |---|---|
+| `move_asset` | Renames or moves an asset or a folder, and corrects everything that refers to it |
 | `get_scene`, `screenshot`, `list_assets`, `preview_asset`, `get_performance` | Look at the scene, the assets and the speed. `get_scene` returns 500 entities at a time. These are available in *Read-only* mode, like `check_scene`. `screenshot` can look from any place without moving your view, also while the window is minimized, and draw in names, boxes, collision shapes, walkable ground and lights |
 | `check_scene` | Finds mistakes in the scene |
 | `get_script_api`, `read_script`, `write_script` | Game code in Python. Writing needs the permission *Can edit and write scripts* |
@@ -588,6 +590,7 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/physics/Placement.*` | Where things are in the world, and putting them on or beside each other |
 | `Editor/CommandLine.*` | Building and testing from a terminal |
 | `Editor/editor/Explain.*`, `EditorTests.cpp` | What is drawn into pictures to explain them; the window for tests |
+| `Runtime/project/Moves.*` | Moving files with everything that refers to them |
 | `Runtime/project/Project.*` | Project folders and their settings |
 | `Runtime/player/main.cpp` | `OrynPlayer`, which finished games are a copy of |
 | `Runtime/assets/Prepared.*` | Models and textures as they are in finished games |

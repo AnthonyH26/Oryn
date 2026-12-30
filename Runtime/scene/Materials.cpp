@@ -289,4 +289,28 @@ int users(const Scene& scene, const std::string& path) {
     return n;
 }
 
+void moved(const Moved& m) {
+    const auto correct = [&](Surface& s) { for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) if (auto& ref = textureRef(s, static_cast<TextureSlot>(i)); !ref.path.empty()) ref.path = m.of(ref.path); };
+    const std::lock_guard       lock(mutex());
+    std::map<std::string, File> now;
+    for (const bool inside : {false, true}) {
+        for (auto& [path, f] : known()) {
+            if (m.within(path) != inside) continue;
+            Surface content = *f.content;
+            correct(content);
+            f.content = std::make_shared<const Surface>(std::move(content));
+            for (Surface& s : f.old) correct(s);
+            const std::string at = m.of(path);
+            try {
+                f.text = textOf(at);
+            } catch (const std::exception&) {
+                // It is missing, as before.
+            }
+            now.insert_or_assign(at, std::move(f));
+        }
+    }
+    known() = std::move(now);
+    ++changes;
+}
+
 }  // namespace materials

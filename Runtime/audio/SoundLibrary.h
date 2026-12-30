@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include "assets/Sound.h"
 
 #include <functional>
@@ -24,5 +25,7 @@ std::function<size_t()> read(const std::string& path);  // for loading while a g
 void         releaseUnused(const std::set<int>& used);
 // Reloads a changed file if it is in use, and returns whether it was. What already plays goes on as it was.
 bool         reload(const std::string& path, std::string& error);
+// It has another place or name now; see Moves.h.
+void moved(const Moved& m);
 
 }  // namespace SoundLibrary

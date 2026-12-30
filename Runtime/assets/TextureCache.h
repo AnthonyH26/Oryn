@@ -16,6 +16,19 @@ bool isOpen();
 Image decode(const uint8_t* data, size_t size, bool srgb);
 Image load(const std::string& path, bool srgb);
 
+// While one exists on a thread, pictures come from the originals there, as pixels.
+class Pixels {
+public:
+    explicit Pixels(bool wanted = true);
+    ~Pixels();
+    Pixels(const Pixels&)            = delete;
+    Pixels& operator=(const Pixels&) = delete;
+    static bool now();
+
+private:
+    bool before_;
+};
+
 void store(const std::string& key, Image& image);  // with Image::blocks; sets Image::file. Nothing happens if that fails
 void tidy(uint64_t mostBytes);                           // removes those that were not used for the longest time
 

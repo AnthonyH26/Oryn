@@ -12,6 +12,7 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -42,6 +43,7 @@ struct AssetDatabase::Shared {
     bool                    stop = false;
     uint64_t                generation = 0;  // increases with the folder
     std::string             folder, cacheFolder;
+    std::vector<Moved>      moves;  // since the last look at the folder
 
     // Results, taken by update().
     std::optional<std::vector<files::Stamp>> listing;
@@ -80,6 +82,14 @@ void AssetDatabase::setFolder(const std::string& folder) {
         shared_->listing.reset();
         shared_->changedFiles.clear();
         shared_->finished.clear();
+    }
+    shared_->changed.notify_all();
+}
+
+void AssetDatabase::moved(const Moved& m) {
+    {
+        std::lock_guard lock(shared_->mutex);
+        shared_->moves.push_back(m);
     }
     shared_->changed.notify_all();
 }
@@ -162,12 +172,13 @@ void AssetDatabase::work(Shared& shared) {
     uint64_t                                        generation = 0;
     bool                                            first      = true;
     Clock::time_point                               nextScan   = Clock::now();
+    std::set<std::string>                           renamed;  // have no preview under this name
     std::string                                     folder, cacheFolder;
 
     while (true) {
         {
             std::unique_lock lock(shared.mutex);
-            if (todo.empty()) shared.changed.wait_until(lock, nextScan, [&] { return shared.stop || shared.generation != generation; });
+            if (todo.empty()) shared.changed.wait_until(lock, nextScan, [&] { return shared.stop || shared.generation != generation || !shared.moves.empty(); });
             if (shared.stop) return;
             if (first || shared.generation != generation) {
                 known.clear();
@@ -177,6 +188,16 @@ void AssetDatabase::work(Shared& shared) {
                 generation = shared.generation;
                 nextScan   = Clock::now();
                 first      = true;
+            }
+            if (!shared.moves.empty()) nextScan = Clock::now();
+            for (const Moved& m : std::exchange(shared.moves, {})) {
+                std::map<std::string, files::Stamp> there;
+                for (auto& [path, stamp] : known) {
+                    stamp.path = m.of(path);
+                    if (m.within(path)) renamed.insert(stamp.path);
+                    there[stamp.path] = stamp;
+                }
+                known = std::move(there);
             }
             folder      = shared.folder;
             cacheFolder = shared.cacheFolder;
@@ -204,9 +225,10 @@ void AssetDatabase::work(Shared& shared) {
             bool                     different = first || now.size() != known.size();
             for (const auto& [path, stamp] : now) {
                 const auto it = known.find(path);
-                if (it != known.end() && it->second == stamp) continue;
+                const bool same = it != known.end() && it->second == stamp;
+                if (same && !renamed.contains(path)) continue;
                 different = true;
-                if (!first) changed.push_back(path);
+                if (!first && !same) changed.push_back(path);
                 if (!isCompanion(path) && !isScriptFile(path) && files::extension(path) != ".prefab") todo.insert(path);
                 if (const auto u = users.find(path); u != users.end()) todo.insert(u->second.begin(), u->second.end());
             }
@@ -227,6 +249,7 @@ void AssetDatabase::work(Shared& shared) {
                 shared.changedFiles.insert(shared.changedFiles.end(), changed.begin(), changed.end());
             }
             known    = std::move(now);
+            renamed.clear();
             first    = false;
             nextScan = Clock::now() + kScanInterval;
         }

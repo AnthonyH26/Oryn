@@ -64,7 +64,7 @@ Image loadImage(const std::string& path) {
 
 Image shrinkImage(const Image& in, int maxSize) {
     const int longest = std::max(in.width, in.height);
-    if (longest <= maxSize) return in;
+    if (longest <= maxSize || in.rgba.empty()) return in;
     Image out;
     out.width  = std::max(1, static_cast<int>(int64_t(in.width) * maxSize / longest));
     out.height = std::max(1, static_cast<int>(int64_t(in.height) * maxSize / longest));

@@ -179,6 +179,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawRepeat();
     drawSplit();
     drawUndoList();
+    drawMoving();
     drawMultiplayer();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
 

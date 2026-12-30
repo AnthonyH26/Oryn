@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include "scene/Scene.h"
 
 #include <memory>
@@ -40,5 +41,7 @@ bool reload(Scene& scene, const std::string& path, std::string& problem);
 
 int      users(const Scene& scene, const std::string& path);
 uint64_t revision();  // changes with any content
+// It has another place or name now; see Moves.h.
+void moved(const Moved& m);
 
 }  // namespace materials

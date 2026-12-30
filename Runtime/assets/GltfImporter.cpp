@@ -413,7 +413,9 @@ private:
             }
         }
         std::map<size_t, Image> images;
+        const bool pixels = texturecache::Pixels::now();
         jobs::parallelFor(encoded.size(), 1, [&](size_t begin, size_t end) {
+            const texturecache::Pixels same(pixels);
             for (size_t i = begin; i < end; ++i) {
                 try {
                     encoded[i].decoded = texturecache::decode(encoded[i].bytes, encoded[i].size, encoded[i].srgb);

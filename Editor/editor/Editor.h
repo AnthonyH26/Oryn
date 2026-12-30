@@ -124,6 +124,8 @@ private:
     void clickRow(entt::entity e);
     void moveDragged(entt::entity parent, entt::entity before);
     void drawUndoList();
+    void askWhereTo(const std::string& path);
+    void drawMoving();
     void inspect();
     void drawAgentChanges(std::vector<DebugLine>& lines);  // what agents have just changed
     float agentGlow(EntityId id) const;  // 1 at once, 0 after a few seconds and for everything else
@@ -242,6 +244,7 @@ private:
     GameBuild      gameBuild() const override;
     AssetDatabase& assets() override { return *assets_; }
     bool           setAssetFolder(const std::string& path, std::string& message) override;
+    bool           moveAsset(const std::string& from, const std::string& to, bool onlyLook, moves::Plan& plan, std::string& message) override;
     Scene&      scene() override { return scene_; }
     Camera&     camera() override { return camera_; }
     void        commitEdit() override;
@@ -501,6 +504,7 @@ private:
     std::unique_ptr<ThumbnailAtlas> thumbnails_;
     std::unique_ptr<TextureCompressor> compressor_;  // null if the graphics card cannot show compressed textures
     std::string                     assetSearch_;
+    std::string                     moving_, movingTo_, movingProblem_;  // names of an asset, while asking where to; "" = not asking
     int                             assetFilter_ = 0;  // all, models, textures, sounds, scripts
     bool                            showAssets_  = true;
 

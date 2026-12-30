@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include "assets/Files.h"
 #include "assets/Rig.h"
 #include "render/Material.h"
@@ -67,5 +68,7 @@ uint64_t       generation();  // changes when any model or clip file is read aga
 
 using files::toPath;
 using files::toUtf8;
+// It has another place or name now; see Moves.h.
+void moved(const Moved& m);
 
 }  // namespace MeshLibrary

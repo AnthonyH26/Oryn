@@ -68,6 +68,17 @@ public:
         scene.selectIds(current_.selected);
         ++steps_;
     }
+    // A file has another place now, in all steps and in the scene. Undo doesn't move it back. `other` is a snapshot that shares with them.
+    void moved(Scene& scene, const Moved& m, SceneSnapshot* other = nullptr) {
+        commit(scene);
+        SceneSnapshot::Done done;
+        for (std::vector<Snapshot>* list : {&undo_, &redo_}) for (Snapshot& s : *list) s.state.moved(m, done);
+        current_.state.moved(m, done);
+        if (other) other->moved(m, done);
+        if (current_.state.matches(scene)) return;
+        current_.state.restore(scene, 0);
+        scene.selectIds(current_.selected);
+    }
     uint64_t steps() const { return steps_; }  // how often the scene was replaced by undo or redo
     const SceneSnapshot& current() const { return current_.state; }  // as of the last commit, undo or redo
     bool canUndo() const { return !undo_.empty(); }

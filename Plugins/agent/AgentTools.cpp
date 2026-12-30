@@ -7,6 +7,7 @@
 #include "check/GameTest.h"
 #include "check/SceneCheck.h"
 #include "physics/Placement.h"
+#include "project/Moves.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
 #include "scene/Materials.h"
@@ -542,6 +543,12 @@ json makeDefinitions() {
              {{"file", text("Relative to the asset folder, such as scripts/door.py")}, {"source", text("The whole file")}, {"overwrite", flag("Required to replace a file that exists; read it first")}}, {"file", "source"}),
         tool("set_asset_folder", "Set asset folder", "Changes the folder that list_assets and the editor's asset browser show. Remembered for the next start.",
              {{"path", text("Existing folder; in a project, one inside of it")}}, {"path"}),
+        tool("move_asset", "Move asset",
+             "Renames or moves a file or folder in the asset folder of the project. Everything that refers to it is corrected: all scenes, prefabs, materials, models, the project file and the open scene, also what undo brings back. "
+             "Scripts are not changed: `byHand` says which lines name it. Not covered by undo; moving it back is possible. Never move assets in any other way, as references to them would break.",
+             {{"asset", text("Name or path from list_assets, or a folder such as \"textures/old\"")}, {"to", text("The new name in the asset folder with its folder, such as \"textures/wall.png\", or a folder with / at the end")},
+              {"only_look", flag("Only says what would change")}},
+             {"asset", "to"}),
         tool("get_project", "Get project", "Returns the settings of the open project, its scenes, and the finished game that was made last or is being made.", {}, none, true),
         tool("create_project", "Create project",
              "Makes a folder for a new game, with the project file <name>.oryn, assets/, scenes/ and a first scene that has a floor, light and a player, and opens it. Before scripts in it can run, the user has to allow them in the editor.",
@@ -890,6 +897,14 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         if (!host_.setAssetFolder(args.at("path").get<std::string>(), message)) throw std::runtime_error(message);
         summary = "changed the asset folder";
         return {{"folder", host_.assets().folder()}};
+    }
+    if (name == "move_asset") {
+        moves::Plan plan;
+        std::string message;
+        const bool  look = args.value("only_look", false);
+        if (!host_.moveAsset(args.at("asset").get<std::string>(), args.at("to").get<std::string>(), look, plan, message)) throw std::runtime_error(message);
+        summary = (look ? "looked at what uses " : "moved ") + files::fileName(plan.moved.from);
+        return {{look ? "wouldMoveTo" : "movedTo", plan.project.relative(plan.moved.to)}, {"path", plan.moved.to}, {"corrected", plan.corrected}, {"byHand", plan.notes}};
     }
     if (name == "get_project") {
         summary = "read the project";

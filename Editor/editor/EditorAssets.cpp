@@ -9,8 +9,10 @@
 #include "build/TextureCompressor.h"
 #include "core/FileDialog.h"
 #include "core/Window.h"
+#include "editor/EditorLog.h"
 #include "editor/Theme.h"
 #include "editor/ThumbnailAtlas.h"
+#include "project/Moves.h"
 #include "render/MeshLibrary.h"
 #include "scene/Materials.h"
 #include "scene/Decals.h"
@@ -120,6 +122,76 @@ bool Editor::setAssetFolder(const std::string& path, std::string& message) {
     out << nlohmann::json{{"folder", full}}.dump(2) << '\n';
     if (!out.flush()) notify("The asset folder could not be remembered", true);
     return true;
+}
+
+bool Editor::moveAsset(const std::string& from, const std::string& to, bool onlyLook, moves::Plan& plan, std::string& message) {
+    if (playing()) return message = "stop the game first", false;
+    commitEdit();
+    try {
+        plan = moves::plan(project_, from, to);
+        if (!scenePath_.empty() && plan.moved.within(files::normalized(scenePath_))) throw std::runtime_error("the open scene is in this folder");
+        if (onlyLook) return true;
+        moves::perform(plan);
+    } catch (const std::exception& e) {
+        message = e.what();
+        return false;
+    }
+    assets_->moved(plan.moved);
+    moves::inMemory(plan.moved);
+    history_.moved(scene_, plan.moved, &savedState_);
+    listenPath_ = plan.moved.of(listenPath_);
+    std::string problem;
+    if (!(plan.project == project_) && !changeProject(plan.project, problem)) plan.notes.push_back("the project file could not be saved: " + problem);
+    return true;
+}
+
+void Editor::askWhereTo(const std::string& path) {
+    moving_ = files::toUtf8(files::toPath(path).lexically_relative(files::toPath(assets_->folder())));
+    std::ranges::replace(moving_, '\\', '/');
+    movingTo_ = moving_;
+    movingProblem_.clear();
+}
+
+void Editor::drawMoving() {
+    if (moving_.empty()) return;
+    constexpr const char* kTitle = "Rename or Move";
+    if (!ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(ui::px(460), 0));
+    bool open = true;
+    if (ImGui::BeginPopupModal(kTitle, &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::TextWrapped("Everything in the project that uses %s will use it under its new name. Put a folder and / in front of the name to move it there.", moving_.c_str());
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(-1);
+        bool go = ImGui::InputText("##to", &movingTo_, ImGuiInputTextFlags_EnterReturnsTrue);
+        if (!movingProblem_.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color::kDanger);
+            ImGui::TextWrapped("%s", movingProblem_.c_str());
+            ImGui::PopStyleColor();
+        }
+        const float width = (ImGui::GetContentRegionAvail().x - ui::px(8)) * 0.5f;
+        go |= ImGui::Button("Move", ImVec2(width, ui::px(30)));
+        ImGui::SameLine(0.0f, ui::px(8));
+        if (ImGui::Button("Cancel", ImVec2(width, ui::px(30))) || ImGui::IsKeyPressed(ImGuiKey_Escape)) open = false;
+        if (go && open) {
+            moves::Plan plan;
+            movingProblem_.clear();
+            if (moveAsset(moving_, movingTo_, false, plan, movingProblem_)) {
+                open = false;
+                const size_t n = plan.corrected.size();
+                std::string  said = "Moved " + files::fileName(plan.moved.to) + (n ? "; " + std::to_string(n) + (n == 1 ? " file that uses it was corrected" : " files that use it were corrected") : "");
+                if (!plan.notes.empty()) said += ". " + plan.notes[0];
+                if (plan.notes.size() > 1) {
+                    said += ". " + std::to_string(plan.notes.size() - 1) + " more in View > Error Log";
+                    for (const std::string& note : plan.notes) editorLog::write(note);
+                }
+                notify(said, !plan.notes.empty());
+            }
+        }
+        if (!open) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (!open) moving_.clear();
 }
 
 std::string Editor::playerModel() const {
@@ -721,6 +793,10 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
                 if (ImGui::MenuItem((std::string("Use as ") + textureSlotName(slot) + " texture").c_str(), nullptr, false, canApply)) changeSelected([&] { applyTexture(scene_.selected, slot, a.path); });
             }
         }
+        ImGui::Separator();
+        const bool canMove = !playing() && project_;
+        if (ImGui::MenuItem("Rename or move...", nullptr, false, canMove)) askWhereTo(a.path);
+        if (const size_t slash = a.name.rfind('/'); slash != std::string::npos && ImGui::MenuItem(("Rename or move the folder " + a.name.substr(0, slash) + "...").c_str(), nullptr, false, canMove)) askWhereTo(assets_->folder() + "/" + a.name.substr(0, slash));
         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(a.path.c_str());
         ImGui::EndPopup();
     }

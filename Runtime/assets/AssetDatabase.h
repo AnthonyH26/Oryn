@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include "assets/Preview.h"
 
 #include <cstdint>
@@ -49,6 +50,7 @@ public:
 
     const std::string& folder() const { return folder_; }
     void               setFolder(const std::string& folder);
+    void               moved(const Moved& m);  // so that it is not taken for a changed file, and is listed at once
 
 private:
     struct Shared;

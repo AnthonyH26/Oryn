@@ -15,7 +15,6 @@ them it uses, and a game without them neither shows nor pays for them.
 
 ## 1. Editor
 
-- [ ] **Moved and renamed files**: scenes refer to paths, so what used a file has to be corrected by hand. Moving it in the Assets panel could do that.
 - [ ] Keep the parts of a glTF file as child entities, as an option when importing.
 - [ ] WebP textures.
 - [ ] **Animation editor**: state machines, blend spaces, events and a timeline.
@@ -163,7 +162,9 @@ used, prepared for fast loading; going from scene to scene.
 ### Working with many things
 
 Done: several entities selected, moved and changed together, copy and paste between scenes, groups, search in the hierarchy, hiding, lining up, and a list of the undo steps
-that says what was done and whether an agent did it.
+that says what was done and whether an agent did it. Files that are renamed or moved in the Assets panel, with everything in the project that uses them.
+
+- [ ] **Scripts that name a moved file** are only pointed out. Scenes cannot be renamed like this yet.
 
 ### Editor camera, recovery
 

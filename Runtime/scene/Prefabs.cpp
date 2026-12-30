@@ -556,4 +556,15 @@ void bringUpToDate(std::vector<EntityData>& all, const std::filesystem::path& di
     });
 }
 
+void moved(const Moved& m) {
+    std::vector<std::string> paths;
+    {
+        const std::lock_guard lock(mutex());
+        for (const auto& [path, f] : known()) paths.push_back(m.of(path));
+        known().clear();
+    }
+    std::string ignored;
+    for (const std::string& path : paths) load(path, ignored);
+}
+
 }  // namespace prefabs

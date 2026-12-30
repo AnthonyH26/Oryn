@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include "scene/Scene.h"
 
 #include <nlohmann/json_fwd.hpp>
@@ -48,5 +49,7 @@ bool reload(Scene& scene, const std::string& path, std::string& problem);
 // For scene files: notes in the JSON of each part what differs from the file (on any thread), and brings the copies up to date after reading.
 void describe(const std::vector<EntityData>& entities, nlohmann::ordered_json& list, const std::filesystem::path& dir);
 void bringUpToDate(std::vector<EntityData>& entities, const std::filesystem::path& dir, std::string& warning);
+// It has another place or name now; see Moves.h.
+void moved(const Moved& m);
 
 }  // namespace prefabs

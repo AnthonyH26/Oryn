@@ -1,6 +1,7 @@
 #include "assets/Preview.h"
 
 #include "assets/ModelImporter.h"
+#include "assets/TextureCache.h"
 #include "assets/Prepared.h"
 #include "assets/Sound.h"
 #include "render/Mesh.h"
@@ -15,7 +16,7 @@
 
 namespace {
 
-constexpr int kCacheVersion = 5;  // increase when thumbnails should look different
+constexpr int kCacheVersion = 6;  // increase when thumbnails should look different
 
 // The image centred in a transparent square.
 Image squareThumbnail(const Image& source) {
@@ -213,7 +214,8 @@ AssetPreview makePreview(const std::string& path) {
         p.thumbnail       = squareThumbnail(image);
         return p;
     }
-    ImportedModel model;
+    const texturecache::Pixels original;
+    ImportedModel              model;
     try {
         model = importModel(path);
     } catch (const std::exception&) {

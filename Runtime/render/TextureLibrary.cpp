@@ -139,4 +139,11 @@ bool reload(const std::string& path, std::string& error) {
     return true;
 }
 
+void moved(const Moved& m) {
+    for (Texture& t : textures()) {
+        if (!m.within(t.path) && Moved{m.to, m.to}.within(t.path)) t.path.clear();  // was there before, and is gone
+        t.path = m.of(t.path);
+    }
+}
+
 }  // namespace TextureLibrary

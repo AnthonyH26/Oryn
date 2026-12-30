@@ -1,8 +1,12 @@
 #include "scene/AssetUse.h"
 
+#include "assets/Files.h"
 #include "audio/SoundLibrary.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
+
+#include <filesystem>
+#include <variant>
 
 namespace assets {
 namespace {
@@ -61,6 +65,54 @@ void resolve(std::span<EntityData> entities, std::string& warning) {
         if (auto& m = e.get<MeshRenderer>(); m && m->block) m->modelId = MeshLibrary::load(*m->block);
         if (const auto& a = e.get<Animator>()) for (const std::string& path : a->clipFiles) if (!MeshLibrary::loadClips(path, error)) missing("Animation", path);
     }
+}
+
+bool moved(EntityData& e, const Moved& m) {
+    bool       any     = false;
+    const auto correct = [&](std::string& path) {
+        if (path.empty() || !m.within(path)) return;
+        path = m.of(path);
+        any  = true;
+    };
+    forEach(e, [&](std::string& path, int) { correct(path); }, [&](std::string& path, bool, int) { correct(path); }, [&](std::string& path, int) { correct(path); });
+    if (auto& s = e.get<Surface>()) correct(s->file);
+    if (auto& p = e.get<PrefabPart>()) correct(p->file);
+    if (auto& a = e.get<Animator>()) {
+        const auto        stem = [](const std::string& path) { return files::toUtf8(files::toPath(files::fileName(path)).stem()); };
+        const std::string from = stem(m.from), to = stem(m.to);
+        for (std::string& path : a->clipFiles) {
+            correct(path);
+            if (path != m.to || from == to) continue;
+            const auto rename = [&](std::string& clip) { if (clip == from || clip.starts_with(from + "/")) clip = to + clip.substr(from.size()); };
+            for (AnimationLayer& l : a->layers) {
+                for (AnimationState& s : l.states) {
+                    rename(s.clip);
+                    for (auto& p : s.points) rename(p.clip);
+                }
+            }
+            for (AnimationMark& mark : a->marks) rename(mark.clip);
+        }
+    }
+    if (auto& s = e.get<Scripts>()) {
+        for (auto& file : s->files) {
+            const std::filesystem::path before = files::toPath(file.path).parent_path();
+            correct(file.path);
+            const std::filesystem::path now = files::toPath(file.path).parent_path();
+            for (auto& [name, value] : file.values) {  // paths in them are relative to the script
+                std::string* text = std::get_if<std::string>(&value);
+                if (!text || text->size() > 500 || files::extension(*text).empty() || files::toPath(*text).is_absolute()) continue;
+                const std::string was = files::normalized(files::toUtf8(before / files::toPath(*text))), is = m.of(was);
+                std::error_code   ec;
+                if ((is == was && before == now) || !std::filesystem::exists(files::toPath(is), ec)) continue;
+                const std::filesystem::path relative = files::toPath(is).lexically_relative(now);
+                if (relative.empty()) continue;
+                const std::u8string written = relative.generic_u8string();
+                *text = {written.begin(), written.end()};
+                any   = true;
+            }
+        }
+    }
+    return any;
 }
 
 }  // namespace assets

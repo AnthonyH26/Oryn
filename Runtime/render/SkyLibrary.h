@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include <glm/glm.hpp>
 
 #include <array>
@@ -32,5 +33,7 @@ bool       reload(const std::string& path, std::string& error);  // if it is in 
 
 // The light that arrives at a surface with this normal, as the shaders work it out. For tests.
 glm::vec3 diffuse(const Sky& sky, const glm::vec3& normal);
+// It has another place or name now; see Moves.h.
+void moved(const Moved& m);
 
 }  // namespace SkyLibrary

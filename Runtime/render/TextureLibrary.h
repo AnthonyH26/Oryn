@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/Moved.h"
 #include "assets/Image.h"
 #include "render/Material.h"
 
@@ -47,5 +48,7 @@ void           releasePixels(int id);  // once they are on the GPU
 extern std::function<void(int id, Image&& image)> uploaded;
 // Reloads a changed file if it is in use. Returns false with `error` set if that failed (the old image stays).
 bool           reload(const std::string& path, std::string& error);
+// It has another place or name now; see Moves.h.
+void moved(const Moved& m);
 
 }  // namespace TextureLibrary

@@ -4,6 +4,7 @@
 #include "assets/Prepared.h"
 
 #include <algorithm>
+#include <utility>
 #include <bit>
 #include <cstdio>
 #include <cstring>
@@ -52,8 +53,13 @@ void open(const std::string& where) {
 
 bool isOpen() { return !folder().empty(); }
 
+namespace { thread_local bool pixels = false; }
+Pixels::Pixels(bool wanted) : before_(std::exchange(pixels, wanted)) {}
+Pixels::~Pixels() { pixels = before_; }
+bool Pixels::now() { return pixels; }
+
 Image decode(const uint8_t* data, size_t size, bool srgb) {
-    if (!isOpen()) return decodeImage(data, size);
+    if (!isOpen() || pixels) return decodeImage(data, size);
     const std::string key  = keyOf(data, size, srgb);
     const fs::path    file = fileOf(key);
     std::error_code   ec;
@@ -73,7 +79,7 @@ Image decode(const uint8_t* data, size_t size, bool srgb) {
 }
 
 Image load(const std::string& path, bool srgb) {
-    if (!isOpen()) return loadImage(path);
+    if (!isOpen() || pixels) return loadImage(path);
     const std::vector<uint8_t> bytes = files::read(path);
     if (!prepared::is(bytes.data(), bytes.size())) return decode(bytes.data(), bytes.size(), srgb);
     Image image = prepared::readImage(bytes);

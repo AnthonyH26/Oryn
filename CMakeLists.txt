@@ -367,6 +367,7 @@ add_library(runtime STATIC
     Runtime/scene/SplitAreas.cpp
     Runtime/runtime/TestPlayers.cpp
     Runtime/runtime/SavedGames.cpp
+    Runtime/project/Moves.cpp
     Runtime/project/Project.cpp
     Runtime/render/MeshLibrary.cpp
     Runtime/render/TextureLibrary.cpp

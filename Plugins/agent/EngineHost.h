@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+namespace moves { struct Plan; }
 struct Project;
 class AssetDatabase;
 class Runtime;
@@ -94,6 +95,8 @@ public:
 
     virtual AssetDatabase& assets() = 0;
     virtual bool           setAssetFolder(const std::string& path, std::string& message) = 0;
+    // Moves or renames a file or folder in it, with everything that refers to it; see Moves.h.
+    virtual bool           moveAsset(const std::string& /*from*/, const std::string& /*to*/, bool /*onlyLook*/, moves::Plan& /*plan*/, std::string& message) { message = "not possible here"; return false; }
 
     // The project that is open, or null. The functions that open one discard unsaved changes of the scene.
     virtual const Project* project() const = 0;

@@ -158,4 +158,11 @@ glm::vec3 diffuse(const Sky& sky, const glm::vec3& d) {
     return glm::max(l[0] + l[1] * d.y + l[2] * d.z + l[3] * d.x + l[4] * d.x * d.y + l[5] * d.y * d.z + l[6] * (3.0f * d.z * d.z - 1.0f) + l[7] * d.x * d.z + l[8] * (d.x * d.x - d.y * d.y), glm::vec3(0.0f));
 }
 
+void moved(const Moved& m) {
+    for (Sky& s : skies()) {
+        if (!m.within(s.path) && Moved{m.to, m.to}.within(s.path)) s.path.clear();  // was there before, and is gone
+        s.path = m.of(s.path);
+    }
+}
+
 }  // namespace SkyLibrary

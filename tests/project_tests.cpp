@@ -1,4 +1,5 @@
 // Tests of projects: their settings, going from scene to scene, prepared assets, finished games, and the tools for all that.
+#include "project/Moves.h"
 #include "project/Project.h"
 
 #include "agent/AgentTools.h"
@@ -14,6 +15,9 @@
 #include "render/TextureSizes.h"
 #include "render/MeshLibrary.h"
 #include "runtime/Runtime.h"
+#include "scene/History.h"
+#include "scene/Materials.h"
+#include "scene/Prefabs.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
 #include "scene/SceneJson.h"
@@ -318,7 +322,15 @@ void testTextureCache() {
     for (const auto& f : fs::directory_iterator(files::toPath(cache))) fs::resize_file(f, 1000);
     CHECK(!texturecache::load(color, true).rgba.empty() && count() == 1);
     // The images in models, too, where one can be a colour and data.
-    CHECK(!importModel(shipped("models/crate.glb")).textures.at(0).image.key.empty());
+    const std::string crate  = shipped("models/crate.glb");
+    ImportedModel     model  = importModel(crate);
+    const Image       before = makePreview(crate).thumbnail;
+    CHECK(!model.textures.at(0).image.key.empty());
+    for (ImportedTexture& t : model.textures) {
+        t.image.blocks.resize(Image::blockBytes(t.image.width, t.image.height));
+        texturecache::store(t.image.key, t.image);
+    }
+    CHECK(importModel(crate).textures.at(0).image.rgba.empty() && makePreview(crate).thumbnail.rgba == before.rgba);  // previews need its pixels
     texturecache::tidy(0);
     CHECK(count() == 0);
     texturecache::open("");
@@ -634,6 +646,9 @@ struct ProjectHost final : EngineHost {
     bool openProject(const std::string& p, std::string& m) override { return attempt(m, [&] { open = loadProject(p); }); }
     bool createProject(const std::string& f, const std::string& n, std::string& m) override { return attempt(m, [&] { open = ::createProject(f, n); }); }
     bool changeProject(const Project& p, std::string& m) override { return attempt(m, [&] { saveProject(p); open = p; }); }
+    bool moveAsset(const std::string& from, const std::string& to, bool look, moves::Plan& plan, std::string& m) override {
+        return attempt(m, [&] { plan = moves::plan(open, from, to); if (!look) moves::perform(plan); });
+    }
     bool buildGame(const std::string& output, bool server, std::string& m) override {
         if (made.running) { m = "busy"; return false; }
         into         = output;
@@ -693,6 +708,12 @@ void testProjectTools() {
     CHECK(call("create_project", {{"folder", files::toUtf8(dir)}, {"name", "Agent Game"}, {"discard_changes", true}}) && last["name"] == "Agent Game");
     host.unsaved = false;
     CHECK(!call("create_project", {{"folder", files::toUtf8(dir)}, {"name", "Agent Game"}}));
+    writeFile(files::toPath(host.open.path("assets/red.material")), std::string("{\"material\": 1}"));
+    writeFile(files::toPath(host.open.path("assets/red.prefab")), std::string("{\"prefab\": 1, \"entities\": [{\"id\": 1, \"material\": {\"file\": \"red.material\"}}]}"));
+    CHECK(call("move_asset", {{"asset", "red.material"}, {"to", "materials/"}, {"only_look", true}}) && last["wouldMoveTo"] == "assets/materials/red.material" && last["corrected"] == json{"assets/red.prefab"});
+    CHECK(call("move_asset", {{"asset", "red.material"}, {"to", "materials/"}}) && last["movedTo"] == "assets/materials/red.material" && last["byHand"].empty());
+    CHECK(textOf(files::toPath(host.open.path("assets/red.prefab"))).find("materials/red.material") != std::string::npos && !call("move_asset", {{"asset", "red.material"}, {"to", "x.material"}}));
+    fs::remove(files::toPath(host.open.path("assets/red.prefab"))), fs::remove_all(files::toPath(host.open.path("assets/materials")));
     writeFile(files::toPath(host.open.path("scenes/a.scene")), std::string("{}"));
     CHECK(call("set_project", {{"startScene", "scenes/a.scene"}, {"window", {{"width", 640}}}, {"include", {"assets"}}, {"input", "scene"}}));
     CHECK(last["window"]["width"] == 640 && last["window"]["height"] == 720);
@@ -744,6 +765,124 @@ void testProjectTools() {
 
 // ---- Double-clicking project files, in a place of the registry that Windows does not look at ----
 
+// Everything that refers to a file still finds it after it was moved, on the disk and in memory.
+void testMoving() {
+    const fs::path dir = freshDir("moving");
+    Project        p   = createProject(files::toUtf8(dir), "Move Game");
+    const auto     put = [&](const char* file, const json& j) { writeFile(files::toPath(p.path(file)), j.dump(2) + "\n"); };
+    const auto     read = [&](const char* file) { return json::parse(textOf(files::toPath(p.path(file)))); };
+    const auto     has  = [&](const char* file) { return fs::exists(files::toPath(p.path(file))); };
+    for (const char* folder : {"assets/textures/old", "assets/models", "assets/scripts", "assets/moves", "scenes"}) fs::create_directories(files::toPath(p.path(folder)));
+    fs::copy_file(files::toPath(shipped("textures/bricks_color.png")), files::toPath(p.path("assets/textures/old/wall one.png")));
+    fs::copy_file(files::toPath(shipped("characters/mannequin.glb")), files::toPath(p.path("assets/moves/moves.glb")));
+    fs::copy_file(files::toPath(shipped("characters/mannequin.glb")), files::toPath(p.path("assets/models/person.glb")));
+    put("assets/wall.material", {{"material", 1}, {"roughness", 0.25}, {"colorMap", "textures/old/wall one.png"}});
+    put("assets/lamp.prefab", {{"prefab", 1}, {"version", 6}, {"next", 2}, {"entities", {{{"id", 1}, {"name", "Lamp"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"colorMap", "textures/old/wall one.png"}}}}}}});
+    put("assets/models/house.gltf", {{"asset", {{"version", "2.0"}}}, {"images", {{{"uri", "../textures/old/wall%20one.png"}}, {{"uri", "data:image/png;base64,AA=="}}}}});
+    writeFile(files::toPath(p.path("assets/models/hut.obj")), std::string("mtllib hut.mtl\r\nv 0 0 0\r\n"));
+    writeFile(files::toPath(p.path("assets/models/hut.mtl")), std::string("newmtl a\nmap_Kd -s 2 2 ../textures/old/wall one.png\n"));
+    writeFile(files::toPath(p.path("assets/scripts/tools.py")), std::string("def f(): pass\n"));
+    writeFile(files::toPath(p.path("assets/scripts/build.py")), std::string("from oryn import Script\nfrom tools import f\n\nWALL = '../textures/old/wall one.png'\n"));
+    const std::string untouched = "{ \"version\": 6,   \"entities\": [] }";
+    writeFile(files::toPath(p.path("scenes/Empty.scene")), untouched);
+    put("scenes/Main.scene", {{"version", 6}, {"entities", {
+        {{"id", 1}, {"name", "Wall"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"file", "../assets/wall.material"}}}},
+        {{"id", 2}, {"name", "Own"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"colorMap", "../assets/textures/old/wall one.png"}}}, {"scripts", {{"files", {{{"file", "../assets/scripts/build.py"}, {"values", {{"what", "../textures/old/wall one.png"}, {"say", "wall one"}}}}}}}}},
+        {{"id", 3}, {"name", "Person"}, {"mesh", {{"model", "../assets/models/person.glb"}}}, {"animation", {{"clip", "moves/Walk_Loop"}, {"clipFiles", {"../assets/moves/moves.glb"}}}}},
+        {{"id", 4}, {"name", "Lamp"}, {"mesh", {{"shape", "Cube"}}}, {"material", {{"colorMap", "../assets/textures/old/wall one.png"}}},
+         {"prefab", {{"file", "../assets/lamp.prefab"}, {"part", 1}, {"changes", {{"material", {{"normalMap", "../assets/textures/old/wall one.png"}}}}}}}}}}});
+    p.startScene = "scenes/Main.scene";
+    p.include    = {"assets/textures/old"};
+    saveProject(p);
+
+    Scene       scene;
+    Camera      camera;
+    std::string message;
+    const auto  open = [&](Scene& into) {
+        SceneState state;
+        const bool good = loadScene(p.path("scenes/Main.scene"), state, camera, message) && message.empty();
+        if (!message.empty()) std::cerr << message << "\n";
+        into.load(std::move(state));
+        return good;
+    };
+    CHECK(open(scene));
+    History history;
+    history.reset(scene);
+    SceneSnapshot saved = history.current();
+    const auto    find  = [&](const char* name) { for (const entt::entity e : scene.entities()) if (scene.name(e) == name) return e; return entt::entity{entt::null}; };
+    scene.registry().get<Transform>(find("Own")).position.x = 5.0f;
+    history.commit(scene);
+    CHECK(history.count() == 2);
+    const auto move = [&](const std::string& from, const std::string& to) {
+        moves::Plan plan = moves::plan(p, from, to);
+        moves::perform(plan);
+        moves::inMemory(plan.moved);
+        history.moved(scene, plan.moved, &saved);
+        p = plan.project;
+        saveProject(p);
+        return plan;
+    };
+
+    const int  textures = TextureLibrary::count(), models = MeshLibrary::count(), id = scene.registry().get<Surface>(find("Own")).colorMap.id;
+    const auto look = moves::plan(p, "textures/old", "pictures/new");
+    CHECK(look.corrected.size() == 5 && look.notes.size() == 1 && look.notes[0].find("build.py") != std::string::npos && look.notes[0].ends_with("line 4") && has("assets/textures/old/wall one.png"));
+    move("textures/old", "pictures/new");
+    CHECK(has("assets/pictures/new/wall one.png") && !has("assets/textures/old") && p.include[0] == "assets/pictures/new" && loadProject(p.filePath()) == p);
+    CHECK(read("assets/wall.material")["colorMap"] == "pictures/new/wall one.png" && read("assets/lamp.prefab")["entities"][0]["material"]["colorMap"] == "pictures/new/wall one.png");
+    CHECK(read("assets/models/house.gltf")["images"][0]["uri"] == "../pictures/new/wall%20one.png" && read("assets/models/house.gltf")["images"][1]["uri"] == "data:image/png;base64,AA==");
+    CHECK(textOf(files::toPath(p.path("assets/models/hut.mtl"))) == "newmtl a\nmap_Kd -s 2 2 ../pictures/new/wall one.png\n");
+    CHECK(textOf(files::toPath(p.path("scenes/Empty.scene"))) == untouched);
+    json main = read("scenes/Main.scene");
+    CHECK(main["entities"][1]["material"]["colorMap"] == "../assets/pictures/new/wall one.png" && main["entities"][3]["prefab"]["changes"]["material"]["normalMap"] == "../assets/pictures/new/wall one.png");
+    CHECK(main["entities"][1]["scripts"]["files"][0]["values"]["what"] == "../pictures/new/wall one.png" && main["entities"][1]["scripts"]["files"][0]["values"]["say"] == "wall one");
+    // In memory, too, without reading anything again.
+    const std::string now = files::normalized(p.path("assets/pictures/new/wall one.png"));
+    CHECK(TextureLibrary::count() == textures && MeshLibrary::count() == models && TextureLibrary::get(id).path == now);
+    CHECK(scene.registry().get<Surface>(find("Own")).colorMap.path == now && scene.registry().get<Surface>(find("Own")).colorMap.id == id && scene.registry().get<Surface>(find("Wall")).colorMap.path == now);
+    CHECK(std::get<std::string>(scene.registry().get<Scripts>(find("Own")).files[0].values["what"]) == "../pictures/new/wall one.png");
+    history.commit(scene);
+    CHECK(history.count() == 2);  // moving is no step of its own
+    history.undo(scene);
+    CHECK(scene.registry().get<Transform>(find("Own")).position.x == 0.0f && scene.registry().get<Surface>(find("Own")).colorMap.path == now && saved.matches(scene));
+
+    move("wall.material", "materials/stone.material");  // to another folder: its own texture is elsewhere from there
+    CHECK(read("assets/materials/stone.material")["colorMap"] == "../pictures/new/wall one.png" && read("scenes/Main.scene")["entities"][0]["material"]["file"] == "../assets/materials/stone.material");
+    const Surface& wall = scene.registry().get<Surface>(find("Wall"));
+    CHECK(wall.file == files::normalized(p.path("assets/materials/stone.material")) && materials::find(wall.file) && materials::same(wall, *materials::find(wall.file)));
+    CHECK(!materials::reload(scene, wall.file, message));  // nothing new in it
+
+    move("moves/moves.glb", "moves/steps.glb");  // and so its clips have other names
+    CHECK(read("scenes/Main.scene")["entities"][2]["animation"]["clip"] == "steps/Walk_Loop");
+    const Animator& a = scene.registry().get<Animator>(find("Person"));
+    CHECK(a.layers[0].states[0].clip == "steps/Walk_Loop");
+    const auto* clips = MeshLibrary::withClips(scene.registry().get<MeshRenderer>(find("Person")).modelId, a.clipFiles);
+    CHECK(clips && std::ranges::any_of(clips->rig.clips, [](const AnimationClip& c) { return c.name == "steps/Walk_Loop"; }));
+
+    CHECK(move("models/hut.obj", "hut.obj").corrected.size() == 1 && textOf(files::toPath(p.path("assets/hut.obj"))).starts_with("mtllib models/hut.mtl\r\n"));
+    const auto script = move("scripts/tools.py", "scripts/helpers.py");
+    CHECK(script.notes.size() == 1 && script.notes[0].ends_with("line 2"));
+    move("lamp.prefab", "Lamp.prefab");
+    CHECK(fs::canonical(files::toPath(p.path("assets/lamp.prefab"))).filename() == "Lamp.prefab" && read("scenes/Main.scene")["entities"][3]["prefab"]["file"] == "../assets/Lamp.prefab");
+
+    // What was opened again is the same as what is in memory.
+    Scene again;
+    CHECK(open(again) && saved.matches(again));
+
+    const auto wrong = [&](const char* from, const char* to) { return errorOf([&] { moves::plan(p, from, to); }); };
+    CHECK(!wrong("none.png", "a.png").empty() && !wrong("Lamp.prefab", "Lamp.png").empty() && !wrong("Lamp.prefab", "../Lamp.prefab").empty() && !wrong("../scenes/Main.scene", "Main.scene").empty());
+    CHECK(!wrong("models", "models/more/").empty() && !wrong("moves/steps.glb", "models/person.glb").empty() && !wrong("Lamp.prefab", "a?b.prefab").empty() && !wrong("Lamp.prefab", "Lamp.prefab").empty() && !wrong(".", "x").empty());
+    CHECK(moves::plan(p, "moves/steps.glb", "models").moved.to == files::normalized(p.path("assets/models/steps.glb")));
+#ifdef _WIN32
+    // If something cannot be written, nothing has changed.
+    const std::string before = textOf(files::toPath(p.path("assets/materials/stone.material")));
+    const moves::Plan plan   = moves::plan(p, "pictures/new/wall one.png", "wall.png");
+    const HANDLE      held   = CreateFileW(files::toPath(p.path("scenes/Main.scene")).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(!errorOf([&] { moves::perform(plan); }).empty());
+    CloseHandle(held);
+    CHECK(has("assets/pictures/new/wall one.png") && !has("assets/wall.png") && textOf(files::toPath(p.path("assets/materials/stone.material"))) == before);
+#endif
+}
+
 void testFileType() {
 #ifdef _WIN32
     const std::string  root = "Software\\OrynTest" + std::to_string(GetCurrentProcessId()), classes = root + "\\Classes";
@@ -761,6 +900,7 @@ void testFileType() {
 }  // namespace
 
 void testProject() {
+    testMoving();
     testFileType();
     scripting::install();
     testSettings();

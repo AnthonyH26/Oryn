@@ -1,5 +1,7 @@
 #include "scene/Snapshot.h"
 
+#include "scene/AssetUse.h"
+
 #include "core/Jobs.h"
 
 #include <atomic>
@@ -45,6 +47,29 @@ bool SceneSnapshot::matches(const Scene& scene) const {
 
 void SceneSnapshot::restore(Scene& scene, EntityId selection) const {
     scene.rebuild(environment_, size_, [this](size_t i) -> const EntityData& { return entity(i); }, selection);
+}
+
+void SceneSnapshot::moved(const Moved& m, Done& done) {
+    if (!environment_.sky.empty()) environment_.sky = m.of(environment_.sky);
+    for (std::shared_ptr<const Block>& block : blocks_) {
+        std::shared_ptr<const Block>& now = done.blocks[block];
+        if (!now) {
+            auto copy = std::make_shared<Block>(*block);
+            bool any  = false;
+            for (Entity& e : *copy) {
+                if (!e) continue;
+                Entity& fresh = done.entities[e];
+                if (!fresh) {
+                    auto data = std::make_shared<EntityData>(*e);
+                    fresh     = assets::moved(*data, m) ? Entity(std::move(data)) : e;
+                }
+                any |= fresh != e;
+                e = fresh;
+            }
+            now = any ? std::shared_ptr<const Block>(std::move(copy)) : block;
+        }
+        block = now;
+    }
 }
 
 SceneState SceneSnapshot::state() const {
