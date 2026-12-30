@@ -24,6 +24,8 @@ GameSetting toggle(const char* name, const char* label, bool start) { return {na
 GameSetting amount(const std::string& name, const std::string& label, double start, double min, double max) { return {name, label, Kind::Number, start, min, max}; }
 
 std::string bindingOf(const InputAction& a, const InputBinding& b) { return a.name + "/" + inputSourceName(b.source); }
+bool        isSecond(const std::string& binding) { return binding.ends_with(GameSettings::kSecond); }
+std::string firstOf(const std::string& binding) { return isSecond(binding) ? binding.substr(0, binding.size() - std::string_view(GameSettings::kSecond).size()) : binding; }
 
 }  // namespace
 
@@ -45,6 +47,7 @@ std::vector<GameSetting> GameSettings::builtIn() {
             toggle(kInvertX, "Invert left and right", false),
             toggle(kInvertY, "Invert up and down", false),
             toggle(kVibration, "Vibration", true),
+            {kLanguage, "Language", Kind::Choice, std::string(kAutomatic), 0.0, 1.0, {kAutomatic}},
             {kKeys, "Keys", Kind::Keys}};
 }
 
@@ -71,7 +74,7 @@ std::vector<GameSetting> GameSettings::complete(const std::vector<GameSetting>& 
 std::string GameSettings::problem(const GameSetting& s) {
     const std::string what = "the setting \"" + s.name + "\" ";
     if (s.name.empty()) return "a setting needs a name";
-    if (s.name.find('/') != std::string::npos || s.name.starts_with("key:") || s.name == "defaults" || s.name == "close") return what + "needs another name";
+    if (s.name.find('/') != std::string::npos || s.name.starts_with("key:") || s.name == "defaults" || s.name == "close" || s.name == "loading") return what + "needs another name";
     if (const auto known = builtIn(s.name); known ? known->kind != s.kind : s.kind == Kind::Keys) return what + "is of another kind";
     switch (s.kind) {
         case Kind::Toggle: return std::holds_alternative<bool>(s.start) ? "" : what + "starts with true or false";
@@ -223,39 +226,60 @@ bool GameSettings::sameDevice(InputSource a, InputSource b) {
 InputMap GameSettings::applied(const InputMap& map) const {
     InputMap m = map;
     if (keys_.empty()) return m;
-    for (InputAction& a : m.actions) for (InputBinding& b : a.bindings) if (const auto it = keys_.find(bindingOf(a, b)); it != keys_.end() && sameDevice(b.source, it->second)) b.source = it->second;
+    for (InputAction& a : m.actions) {
+        std::vector<InputBinding> more;
+        for (InputBinding& b : a.bindings) {
+            const std::string name = bindingOf(a, b);
+            const InputSource was  = b.source;
+            if (const auto it = keys_.find(name); it != keys_.end() && sameDevice(was, it->second)) b.source = it->second;
+            if (const auto it = keys_.find(name + kSecond); it != keys_.end() && sameDevice(was, it->second)) more.push_back(b), more.back().source = it->second;
+        }
+        a.bindings.insert(a.bindings.end(), more.begin(), more.end());
+    }
     return m;
 }
 
-std::optional<InputSource> GameSettings::key(const std::string& binding, const InputMap& map) const {
-    for (const InputAction& a : map.actions) for (const InputBinding& b : a.bindings) {
-        if (bindingOf(a, b) != binding) continue;
-        const auto it = keys_.find(binding);
-        return it != keys_.end() && sameDevice(b.source, it->second) ? it->second : b.source;
-    }
+std::optional<InputSource> GameSettings::original(const std::string& binding, const InputMap& map) {
+    const std::string first = firstOf(binding);
+    for (const InputAction& a : map.actions) for (const InputBinding& b : a.bindings) if (bindingOf(a, b) == first) return b.source;
     return std::nullopt;
+}
+
+std::optional<InputSource> GameSettings::key(const std::string& binding, const InputMap& map) const {
+    const auto was = original(binding, map);
+    if (!was) return std::nullopt;
+    const auto it = keys_.find(binding);
+    if (it != keys_.end() && sameDevice(*was, it->second)) return it->second;
+    return isSecond(binding) ? std::nullopt : was;
+}
+
+bool GameSettings::clearKey(const std::string& binding) {
+    if (!isSecond(binding) || keys_.erase(binding) == 0) return false;
+    changed(kKeys);
+    return true;
 }
 
 bool GameSettings::setKey(const std::string& binding, InputSource wanted, const InputMap& map, std::string& problem) {
     const GameSetting* keys = find(kKeys);
     if (!keys || !keys->players) return problem = "players cannot change the keys in this project", false;
-    const auto now = key(binding, map);
-    if (!now) return problem = "there is no key \"" + binding + "\" in the input mapping", false;
-    if (!sameDevice(*now, wanted)) return problem = std::string(inputSourceName(wanted)) + " cannot take the place of " + inputSourceName(*now), false;
-    if (*now == wanted) return true;
-    const auto assign = [&](const std::string& name, InputSource original, InputSource key) {
-        if (key == original) keys_.erase(name);
-        else keys_[name] = key;
+    const auto was = original(binding, map), now = key(binding, map);
+    if (!was) return problem = "there is no key \"" + binding + "\" in the input mapping", false;
+    if (!sameDevice(*was, wanted)) return problem = std::string(inputSourceName(wanted)) + " cannot take the place of " + inputSourceName(now.value_or(*was)), false;
+    if (now == wanted) return true;
+    const auto assign = [&](const std::string& name, InputSource first, std::optional<InputSource> key) {
+        if (!key || (*key == first && !isSecond(name))) keys_.erase(name);
+        else keys_[name] = *key;
     };
     std::vector<std::pair<std::string, InputSource>> others;  // that use it already
-    InputSource                                      original = *now;
-    for (const InputAction& a : map.actions) for (const InputBinding& b : a.bindings) {
-        const std::string name = bindingOf(a, b);
-        if (name == binding) original = b.source;
-        else if (*key(name, map) == wanted) others.emplace_back(name, b.source);
+    for (const InputAction& a : map.actions) for (const InputBinding& b : a.bindings) for (const char* which : {"", kSecond}) {
+        const std::string name = bindingOf(a, b) + which;
+        if (name == binding || key(name, map) != wanted) continue;
+        // A new second key has nothing to give for it.
+        if (!now && !isSecond(name)) return problem = inputSourceLabel(wanted) + " is used for " + a.name + " already", false;
+        others.emplace_back(name, b.source);
     }
-    for (const auto& [name, was] : others) assign(name, was, *now);
-    assign(binding, original, wanted);
+    for (const auto& [name, first] : others) assign(name, first, now);
+    assign(binding, *was, wanted);
     changed(kKeys);
     return true;
 }

@@ -13,6 +13,7 @@ struct Maker {
     Scene&              scene;
     const GameSettings& now;             // for what it looks like before the game runs
     float               height = 52.0f;  // of a row
+    float               right  = 0.0f;   // that rows leave free for the bar of their list
 
     entt::entity add(const std::string& name, Kind kind, entt::entity parent, const auto& change) {
         const entt::entity e = scene.addUi(kind, parent);
@@ -59,11 +60,23 @@ entt::entity addSettingsMenu(Scene& scene, const std::vector<GameSetting>& setti
         }
         bindings.emplace_back(label, "key:" + a.name + "/" + inputSourceName(b.source));
     }
-    const size_t rows = std::max<size_t>({shown.size(), bindings.size(), 1});
+    // Rows are as high as they should be to be read and hit. If there are more than fit on the screen, their list scrolls.
+    const size_t       rows = std::max<size_t>({shown.size(), bindings.size(), 1});
     const GameSettings now(settings, "");
-    Maker              m{scene, now, std::clamp((1080.0f - 330.0f) / static_cast<float>(rows) - 8.0f, 24.0f, 52.0f)};
-    const float  gap = 8.0f, column = bindings.empty() || shown.empty() ? 760.0f : 620.0f;
-    const float  tall = static_cast<float>(rows) * (m.height + gap) - gap;
+    Maker              m{scene, now};
+    const float  gap = 8.0f, column = bindings.empty() || shown.empty() ? 760.0f : 640.0f;
+    const float  whole = static_cast<float>(rows) * (m.height + gap) - gap, tall = std::min(whole, 1080.0f - 330.0f);
+    const auto   listOf = [&](const std::string& name, entt::entity parent, size_t count) {
+        const entt::entity list = m.group(name, parent, Layout::Column, {column, tall}, {0.0f, 0.0f}, gap);
+        scene.find<UiElement>(list)->scroll = static_cast<float>(count) * (m.height + gap) - gap > tall;
+        m.right = scene.find<UiElement>(list)->scroll ? 28.0f : 0.0f;
+        return list;
+    };
+    const auto rowOf = [&](const std::string& label, entt::entity list) {
+        const entt::entity row = m.group(label, list, Layout::Row, {column - m.right, m.height}, {0.0f, 0.0f}, 16.0f);
+        scene.find<UiElement>(row)->anchor.x = 0.0f;
+        return row;
+    };
     const auto   keyLabel = [&](const std::string& setting) {
         const auto key = now.key(setting.substr(4), map);
         return key ? inputSourceLabel(*key) : std::string();
@@ -77,10 +90,10 @@ entt::entity addSettingsMenu(Scene& scene, const std::vector<GameSetting>& setti
     m.add("Title", Kind::Text, menu, [](UiElement& ui) { ui.text = "Settings", ui.fontSize = 44.0f, ui.padding = 0.0f; });
     const entt::entity columns = m.group("Columns", menu, Layout::Row, {0.0f, 0.0f}, {0.0f, 0.0f}, 56.0f);
     if (!shown.empty()) {
-        const entt::entity list = first = m.group("Options", columns, Layout::Column, {column, tall}, {0.0f, 0.0f}, gap);
+        const entt::entity list = first = listOf("Options", columns, shown.size());
         for (const GameSetting* s : shown) {
             const std::string  label = s->label.empty() ? s->name : s->label;
-            const entt::entity row   = m.group(label, list, Layout::Row, {0.0f, m.height}, {1.0f, 0.0f}, 16.0f);
+            const entt::entity row   = rowOf(label, list);
             m.text(row, "Label", label, 0.0f);
             switch (s->kind) {
                 case GameSetting::Kind::Number:
@@ -98,11 +111,12 @@ entt::entity addSettingsMenu(Scene& scene, const std::vector<GameSetting>& setti
         }
     }
     if (!bindings.empty()) {
-        const entt::entity list = second = m.group("Keys", columns, Layout::Column, {column * 0.75f, tall}, {0.0f, 0.0f}, gap);
+        const entt::entity list = second = listOf("Keys", columns, bindings.size());
         for (const auto& [label, setting] : bindings) {
-            const entt::entity row = m.group(label, list, Layout::Row, {0.0f, m.height}, {1.0f, 0.0f}, 16.0f);
+            const entt::entity row = rowOf(label, list);
             m.text(row, "Label", label, 0.0f);
-            m.button(row, "Key", keyLabel(setting), {210.0f, m.height}, setting);
+            m.button(row, "Key", keyLabel(setting), {180.0f, m.height}, setting);
+            m.button(row, "Second Key", "-", {180.0f, m.height}, setting + GameSettings::kSecond);
         }
     }
     // The shorter one begins at the top, like the other.

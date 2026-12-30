@@ -4,6 +4,7 @@
 #include "audio/SoundLibrary.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
+#include "ui/Font.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,8 +18,8 @@ namespace {
 thread_local int later = 0;
 
 // Calls the functions with each path and its id.
-template <typename E, typename Model, typename Texture, typename Sound>
-void forEach(E& e, Model&& model, Texture&& texture, Sound&& sound) {
+template <typename E, typename Model, typename Texture, typename Sound, typename Font>
+void forEach(E& e, Model&& model, Texture&& texture, Sound&& sound, Font&& font) {
     if (auto& m = e.template get<MeshRenderer>(); m && !m->modelPath.empty()) model(m->modelPath, m->modelId);
     if (auto& s = e.template get<Surface>()) {
         for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) {
@@ -26,7 +27,10 @@ void forEach(E& e, Model&& model, Texture&& texture, Sound&& sound) {
             texture(map.path, isColor(static_cast<TextureSlot>(i)), map.id);
         }
     }
-    if (auto& u = e.template get<UiElement>()) texture(u->image, true, u->imageId);
+    if (auto& u = e.template get<UiElement>()) {
+        texture(u->image, true, u->imageId);
+        if (!u->font.empty()) font(u->font, u->fontId);
+    }
     if (auto& p = e.template get<ParticleEmitter>()) texture(p->texture, true, p->textureId);
     if (auto& a = e.template get<AudioSource>(); a && !a->path.empty()) sound(a->path, a->soundId);
     if (auto& t = e.template get<Terrain>()) {
@@ -45,7 +49,7 @@ Files wanted(std::span<const EntityData> entities) {
     Files f;
     for (const EntityData& e : entities) {
         forEach(e, [&](const std::string& path, int) { f.models.insert(path); },
-                [&](const std::string& path, bool srgb, int) { if (!path.empty()) f.textures.insert({path, srgb}); }, [&](const std::string& path, int) { f.sounds.insert(path); });
+                [&](const std::string& path, bool srgb, int) { if (!path.empty()) f.textures.insert({path, srgb}); }, [&](const std::string& path, int) { f.sounds.insert(path); }, [](const std::string&, int) {});
         if (const auto& a = e.get<Animator>()) f.clips.insert(a->clipFiles.begin(), a->clipFiles.end());
     }
     return f;
@@ -64,7 +68,8 @@ void resolve(std::span<EntityData> entities, std::string& warning) {
     for (EntityData& e : entities) {
         forEach(e, [&](const std::string& path, int& id) { if ((id = MeshLibrary::load(path, error)) < 0) missing("Model", path); },
                 [&](const std::string& path, bool srgb, int& id) { if (!path.empty() && (id = TextureLibrary::load(path, srgb, error)) < 0) missing("Texture", path); },
-                [&](const std::string& path, int& id) { if ((id = SoundLibrary::load(path, error)) < 0) missing("Sound", path); });
+                [&](const std::string& path, int& id) { if ((id = SoundLibrary::load(path, error)) < 0) missing("Sound", path); },
+                [&](const std::string& path, int& id) { if ((id = font::load(path, error)) < 0) missing("Font", path); });
         if (auto& m = e.get<MeshRenderer>(); m && m->block) m->modelId = MeshLibrary::load(*m->block);
         if (const auto& a = e.get<Animator>()) for (const std::string& path : a->clipFiles) if (!MeshLibrary::loadClips(path, error)) missing("Animation", path);
     }
@@ -102,7 +107,7 @@ bool moved(EntityData& e, const Moved& m) {
         path = m.of(path);
         any  = true;
     };
-    forEach(e, [&](std::string& path, int) { correct(path); }, [&](std::string& path, bool, int) { correct(path); }, [&](std::string& path, int) { correct(path); });
+    forEach(e, [&](std::string& path, int) { correct(path); }, [&](std::string& path, bool, int) { correct(path); }, [&](std::string& path, int) { correct(path); }, [&](std::string& path, int) { correct(path); });
     if (auto& s = e.get<Surface>()) correct(s->file);
     if (auto& p = e.get<PrefabPart>()) correct(p->file);
     if (auto& a = e.get<Animator>()) {

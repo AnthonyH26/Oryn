@@ -50,7 +50,14 @@ jobs:
 
       - run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
       - run: cmake --build build --config ${{ matrix.config }} --parallel
-      - run: ctest --test-dir build -C ${{ matrix.config }} -j 2 --output-on-failure --timeout 900
+      # What failed is also shown on the page of the run, which can be read without logging in.
+      - name: Tests
+        run: |
+          ctest --test-dir build -C ${{ matrix.config }} -j 2 --output-on-failure --timeout 900 --output-log tests.txt
+          if ($LASTEXITCODE) {
+            Select-String -Path tests.txt -Pattern 'FAILED .*:\d+:|Exception:|\*\*\*(Failed|Timeout|Exception)' | Select-Object -First 9 | ForEach-Object { "::error::$($_.Line)" }
+            exit 1
+          }
 
       - name: Build a game
         if: matrix.config == 'Release'

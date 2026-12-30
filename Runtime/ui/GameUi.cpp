@@ -14,28 +14,34 @@ using Layout = UiElement::Layout;
 
 constexpr float kHeight = 1080.0f, kLowestWidth = 1440.0f;
 constexpr int   kDeepest = 64;
+constexpr float kBar = 8.0f, kBarZone = 24.0f, kWheel = 90.0f;  // units: how wide bars are, and from where on one can take them; for a step of the wheel
+
+bool within(const glm::vec4& clip, const glm::vec2& p) { return p.x >= clip.x && p.y >= clip.y && p.x < clip.z && p.y < clip.w; }
 
 bool inside(const GameUi::Item& i, const glm::vec2& p) {
     return p.x >= i.position.x && p.y >= i.position.y && p.x < i.position.x + i.size.x && p.y < i.position.y + i.size.y;
 }
 float part(const UiElement& e) { return e.max > e.min ? std::clamp((e.value - e.min) / (e.max - e.min), 0.0f, 1.0f) : 0.0f; }
+float     onPage(const font::Glyph& g) { return -2.0f - static_cast<float>(g.page); }  // until finish() puts the texture there
 glm::vec3 lighter(const glm::vec3& c, float by) { return by >= 0.0f ? glm::mix(c, glm::vec3(1.0f), by) : c * (1.0f + by); }
 
 }  // namespace
 
 // ---- Where everything is ----
 
-const std::vector<GameUi::Line>& GameUi::wrap(const std::string& text, float size, float width) {
+const std::vector<GameUi::Line>& GameUi::wrap(const std::string& text, int font, float size, float width) {
     // Most texts are the same as in the last frame.
     static std::unordered_map<std::string, std::vector<Line>> known;
     static std::string                                        key;
-    key.assign(reinterpret_cast<const char*>(&size), sizeof(size)).append(reinterpret_cast<const char*>(&width), sizeof(width)).append(text);
+    static uint64_t                                           revision = 0;
+    if (revision != font::revision()) known.clear(), revision = font::revision();
+    key.assign(reinterpret_cast<const char*>(&font), sizeof(font)).append(reinterpret_cast<const char*>(&size), sizeof(size)).append(reinterpret_cast<const char*>(&width), sizeof(width)).append(text);
     if (const auto it = known.find(key); it != known.end()) return it->second;
     if (known.size() > 4000) known.clear();
-    return known[key] = split(text, size, width);
+    return known[key] = split(text, font, size, width);
 }
 
-std::vector<GameUi::Line> GameUi::split(const std::string& text, float size, float width) {
+std::vector<GameUi::Line> GameUi::split(const std::string& text, int font, float size, float width) {
     const std::u32string s = font::decode(text);
     std::vector<Line>    lines(1);
     size_t               space = 0;       // in the current line: after the last space
@@ -48,7 +54,7 @@ std::vector<GameUi::Line> GameUi::split(const std::string& text, float size, flo
             space = 0, last = 0;
             continue;
         }
-        float add = (font::glyph(c).advance + (last ? font::kerning(last, c) : 0.0f)) * size;
+        float add = (font::glyph(c, font).advance + (last ? font::kerning(last, c, font) : 0.0f)) * size;
         if (width > 0.0f && c != U' ' && lines.back().width + add > width + 0.01f && !lines.back().text.empty()) {
             Line next;
             if (space > 0) {
@@ -59,7 +65,7 @@ std::vector<GameUi::Line> GameUi::split(const std::string& text, float size, flo
             }
             lines.push_back(std::move(next));
             space = 0;
-            add   = font::glyph(c).advance * size;
+            add   = font::glyph(c, font).advance * size;
         }
         lines.back().text += c;
         lines.back().width += add;
@@ -89,9 +95,9 @@ glm::vec2 GameUi::contentSize(const Scene& scene, entt::entity e, const UiElemen
             if (width > 0.0f && t.width > 0) need = need * (width / need.x);  // keeps its proportions
         } else need = glm::vec2(100.0f);
     } else if (!el.text.empty()) {
-        const auto& lines = wrap(el.text, el.fontSize, width);
+        const auto& lines = wrap(said(el), el.fontId, el.fontSize, width);
         for (const Line& l : lines) need.x = std::max(need.x, l.width);
-        need.y = static_cast<float>(lines.size()) * font::lineHeight() * el.fontSize;
+        need.y = static_cast<float>(lines.size()) * font::lineHeight(el.fontId) * el.fontSize;
         if (el.kind == Kind::Toggle) need.x += el.fontSize * 2.4f;
     } else if (el.kind == Kind::Toggle) need = glm::vec2(1.9f, 1.05f) * el.fontSize;
     const auto children = childrenOf(scene, e);
@@ -112,26 +118,49 @@ glm::vec2 GameUi::sizeOf(const Scene& scene, entt::entity e, const UiElement& el
     glm::vec2 size = el.size + el.stretch * parent;
     if (size.x > 0.0f && size.y > 0.0f) return size;
     const glm::vec2 content = contentSize(scene, e, el, glm::max(size - 2.0f * el.padding, glm::vec2(0.0f)), std::max(size.x - 2.0f * el.padding, 0.0f)) + 2.0f * el.padding;
-    if (size.x <= 0.0f) size.x = content.x;
-    if (size.y <= 0.0f) size.y = content.y;
+    for (int i = 0; i < 2; ++i) {
+        if (size[i] > 0.0f) continue;
+        size[i] = content[i];
+        if (el.scroll && parent[i] > 0.0f && i == (el.layout == Layout::Row ? 0 : 1)) size[i] = std::min(size[i], parent[i]);
+    }
     return size;
 }
 
-void GameUi::place(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& position, const glm::vec2& size, bool enabled) {
-    enabled = enabled && el.enabled;
+void GameUi::place(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& position, const glm::vec2& size, bool enabled, const glm::vec4& clip, EntityId scroller) {
+    enabled         = enabled && el.enabled;
+    const size_t me = items_.size();
     index_[scene.id(e)] = items_.size();
-    items_.push_back({e, scene.id(e), position, size, enabled});
+    items_.push_back({e, scene.id(e), position, size, enabled, clip, scroller});
+    items_[me].end = me + 1;
     interactive_ |= reacts(el) && enabled;
     const auto children = childrenOf(scene, e);
     if (children.empty()) return;
 
-    const glm::vec2 from = position + el.padding, inner = glm::max(size - 2.0f * el.padding, glm::vec2(0.0f));
+    glm::vec2 from = position + el.padding, inner = glm::max(size - 2.0f * el.padding, glm::vec2(0.0f));
+    glm::vec4 seen = clip;
+    if (el.scroll) {
+        const int   way    = el.layout == Layout::Row ? 0 : 1;
+        const float length = contentSize(scene, e, el, inner, inner.x)[way];
+        if (length > inner[way] + 0.5f) {
+            Item& own    = items_[me];
+            own.along    = way;
+            own.content  = length;
+            own.room     = inner[way];
+            own.scrolled = std::clamp(el.scrolled, 0.0f, length - inner[way]);
+            from[way] -= own.scrolled;
+            inner[way]   = length;
+            seen         = glm::vec4(glm::max(glm::vec2(clip), position), glm::min(glm::vec2(clip.z, clip.w), position + size));
+            scroller     = own.id;
+            interactive_ |= enabled;
+        }
+    }
     if (el.layout == Layout::Free) {
         for (const entt::entity c : children) {
             const UiElement& child = *scene.find<UiElement>(c);
             const glm::vec2  s     = sizeOf(scene, c, child, inner);
-            place(scene, c, child, from + (inner - s) * child.anchor + child.offset, s, enabled);
+            place(scene, c, child, from + (inner - s) * child.anchor + child.offset, s, enabled, seen, scroller);
         }
+        items_[me].end = items_.size();
         return;
     }
     // One after the other. Those that stretch along the way share what the others leave.
@@ -154,9 +183,10 @@ void GameUi::place(const Scene& scene, entt::entity e, const UiElement& el, cons
         if (child.stretch[along] > 0.0f) s[along] = std::max(s[along] + std::max(left, 0.0f) * child.stretch[along] / shares, 0.0f);
         p[along]     = at;
         p[1 - along] = (inner[1 - along] - s[1 - along]) * child.anchor[1 - along];
-        place(scene, children[i], child, from + p + child.offset, s, enabled);
+        place(scene, children[i], child, from + p + child.offset, s, enabled, seen, scroller);
         at += s[along] + el.gap;
     }
+    items_[me].end = items_.size();
 }
 
 void GameUi::layout(const Scene& scene, const glm::vec2& pixels) {
@@ -187,7 +217,7 @@ void GameUi::layout(const Scene& scene, const glm::vec2& pixels) {
     for (const entt::entity e : roots_) {
         const UiElement& el = *scene.find<UiElement>(e);
         const glm::vec2  s  = sizeOf(scene, e, el, units_);
-        place(scene, e, el, (units_ - s) * el.anchor + el.offset, s, true);
+        place(scene, e, el, (units_ - s) * el.anchor + el.offset, s, true, {-1e6f, -1e6f, 1e6f, 1e6f}, 0);
     }
 }
 
@@ -199,15 +229,41 @@ const GameUi::Item* GameUi::find(EntityId id) const {
 const GameUi::Item* GameUi::at(const glm::vec2& p, const Scene& scene) const {
     for (size_t i = items_.size(); i-- > 0;) {
         const UiElement* el = scene.find<UiElement>(items_[i].entity);
-        if (!el || !inside(items_[i], p)) continue;
-        if (reacts(*el) || el->kind == Kind::Picture || (el->kind != Kind::Text && el->opacity > 0.01f)) return &items_[i];
+        if (!el || !inside(items_[i], p) || !within(items_[i].clip, p)) continue;
+        if (items_[i].content > 0.0f || reacts(*el) || el->kind == Kind::Picture || (el->kind != Kind::Text && el->opacity > 0.01f)) return &items_[i];
     }
     return nullptr;
 }
 
 // ---- What it does ----
 
+bool GameUi::seen(const Item& item) { return within(item.clip, item.position + item.size * 0.5f); }
+
+const GameUi::Item* GameUi::scrollerOf(const Item* item) const { return !item || item->content > 0.0f ? item : find(item->scroller); }
+
+void GameUi::scrollTo(Scene& scene, const Item& item, float place) { scene.find<UiElement>(item.entity)->scrolled = std::clamp(place, 0.0f, item.content - item.room); }
+
+void GameUi::reveal(Scene& scene, const Item& item) {
+    const Item* around = find(item.scroller);
+    if (!around) return;
+    const float begin = item.position[around->along] - around->position[around->along] - scene.find<UiElement>(around->entity)->padding + around->scrolled;
+    const float size  = item.size[around->along];
+    if (begin < around->scrolled) scrollTo(scene, *around, begin);
+    else if (begin + size > around->scrolled + around->room) scrollTo(scene, *around, std::min(begin, begin + size - around->room));
+    reveal(scene, *around);
+}
+
+glm::vec2 GameUi::bar(const Item& i) {
+    const float track = std::max(i.size[i.along] - 2.0f * kBar, 1.0f), length = std::clamp(track * i.room / i.content, std::min(40.0f, track), track);
+    const float from  = i.position[i.along] + kBar + (track - length) * i.scrolled / (i.content - i.room);
+    return {from, from + length};
+}
+
 bool GameUi::reachable(const Scene& scene, const Item& item) const {
+    if (item.scroller && !seen(item)) {
+        const Item* around = find(item.scroller);
+        return around && reachable(scene, *around);
+    }
     const Item* top = at(item.position + item.size * 0.5f, scene);
     // Something on the button, such as a picture, belongs to it.
     for (entt::entity e = top ? top->entity : entt::entity{entt::null}; e != entt::null; e = scene.parent(e)) if (e == item.entity) return true;
@@ -238,9 +294,10 @@ bool GameUi::press(Scene& scene, EntityId id, std::vector<Action>& actions, std:
     if (!el) problem = "it is not shown";
     else if (el->kind != Kind::Button && el->kind != Kind::Toggle && el->kind != Kind::Field) problem = "only buttons, toggles and fields can be clicked";
     else if (!item->enabled) problem = "it is not enabled";
-    else if (const glm::vec2 c = item->position + item->size * 0.5f; c.x < 0.0f || c.y < 0.0f || c.x > units_.x || c.y > units_.y) problem = "it is outside of the screen";
+    else if (const glm::vec2 c = item->position + item->size * 0.5f; (!item->scroller || seen(*item)) && (c.x < 0.0f || c.y < 0.0f || c.x > units_.x || c.y > units_.y)) problem = "it is outside of the screen";
     else if (!reachable(scene, *item)) problem = "it is covered by another element";
     else {
+        reveal(scene, *item);
         activate(scene, *item, actions);
         return true;
     }
@@ -248,12 +305,15 @@ bool GameUi::press(Scene& scene, EntityId id, std::vector<Action>& actions, std:
 }
 
 // To the nearest one in this direction, or to the first one.
-bool GameUi::moveFocus(const Scene& scene, const glm::vec2& direction) {
+bool GameUi::moveFocus(Scene& scene, const glm::vec2& direction) {
     const Item* from = find(focus_);
     if (from && (!from->enabled || !reachable(scene, *from))) from = nullptr;
     const Item* best  = nullptr;
     float       least = 1e9f;
-    for (const Item& i : items_) {
+    // Within a list that scrolls first; from outside, only to what can be seen of it.
+    for (const bool list : {true, false}) for (const Item& i : items_) {
+        if (!list && best && best->scroller && from && best->scroller == from->scroller) break;  // found in the list
+        if (list ? !from || !from->scroller || i.scroller != from->scroller : i.scroller && !seen(i)) continue;
         if (!i.enabled || &i == from || !reacts(*scene.find<UiElement>(i.entity)) || !reachable(scene, i)) continue;
         float cost;
         if (!from) cost = i.position.y * 4.0f + i.position.x;
@@ -269,7 +329,10 @@ bool GameUi::moveFocus(const Scene& scene, const glm::vec2& direction) {
         }
         if (cost < least) least = cost, best = &i;
     }
-    if (best) focus_ = best->id;
+    if (best) {
+        focus_ = best->id;
+        reveal(scene, *best);
+    }
     return best != nullptr;
 }
 
@@ -325,18 +388,34 @@ void GameUi::input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& 
     };
     const bool down = value(S::MouseLeft) > 0.5f;
     if (!interactive_) {
-        hovered_ = pressed_ = focus_ = typing_ = 0;
+        hovered_ = pressed_ = focus_ = typing_ = dragged_ = 0;
         pointerWasDown_ = keyDown_ = fresh_ = true;  // what is held down when a menu appears doesn't click it
         lastPointer_ = glm::vec2(-1.0f);
+        if (pointer) value(S::MouseWheel) = 0.0f;  // the game isn't looking
         return finish();
     }
 
     // The pointer.
     const auto usable = [&](const Item* i) { return i && i->enabled && scene.find<UiElement>(i->entity) && reacts(*scene.find<UiElement>(i->entity)) ? i : nullptr; };
-    const Item* under = nullptr;
+    const Item* under  = nullptr;
+    const Item* scrolls = scrollerOf(find(focus_));  // what the keys and the wheel move
     if (pointer) {
-        const glm::vec2 p = *pointer / scale_;
-        if (const Item* top = at(p, scene)) {
+        const glm::vec2   p    = *pointer / scale_;
+        const Item* const top  = at(p, scene);
+        const Item* const list = scrollerOf(top);
+        if (list) scrolls = list;
+        if (list && down && !pointerWasDown_ && p[1 - list->along] >= list->position[1 - list->along] + list->size[1 - list->along] - kBarZone) {
+            const glm::vec2 taken = bar(*list);
+            const float     x     = p[list->along];
+            dragged_ = list->id;
+            grab_    = x >= taken.x && x < taken.y ? x - taken.x : (taken.y - taken.x) * 0.5f;
+        }
+        if (const Item* i = find(dragged_); i && down && i->content > 0.0f) {
+            const glm::vec2 now   = bar(*i);
+            const float     track = i->size[i->along] - 2.0f * kBar, length = now.y - now.x;
+            if (track > length) scrollTo(scene, *i, (p[i->along] - grab_ - i->position[i->along] - kBar) / (track - length) * (i->content - i->room));
+        }
+        if (top && !dragged_) {
             // A picture on a button belongs to the button.
             for (entt::entity e = top->entity; e != entt::null && !under; e = scene.parent(e)) under = usable(find(scene.id(e)));
         }
@@ -352,6 +431,10 @@ void GameUi::input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& 
         }
     }
     hovered_ = under ? under->id : 0;
+    if (!down) dragged_ = 0;
+    if (!scrolls) for (const Item& i : items_) if (i.content > 0.0f && i.enabled && reachable(scene, i)) scrolls = &i;
+    const float turned = value(S::MouseWheel) * kWheel + (std::abs(value(S::PadRightY)) > 0.2f ? value(S::PadRightY) * 900.0f * dt : 0.0f);
+    if (scrolls && turned != 0.0f) scrollTo(scene, *scrolls, scrolls->scrolled - turned);
     if (!down && !pressedByKey_ && pressed_) {
         if (under && under->id == pressed_) activate(scene, *under, actions);
         pressed_ = 0;
@@ -377,7 +460,7 @@ void GameUi::input(Scene& scene, RawInput& raw, const std::optional<glm::vec2>& 
         if (i && direction.x != 0.0f && scene.find<UiElement>(i->entity)->kind == Kind::Slider) {
             const UiElement& el = *scene.find<UiElement>(i->entity);
             setValue(scene, *i, el.value + direction.x * (el.step > 0.0f ? el.step : (el.max - el.min) * 0.05f), actions);
-        } else moveFocus(scene, direction);
+        } else if (!moveFocus(scene, direction) && scrolls && direction[scrolls->along] != 0.0f) scrollTo(scene, *scrolls, scrolls->scrolled + direction[scrolls->along] * kWheel);
     }
     const bool key = value(S::Enter) > 0.5f || value(S::Space) > 0.5f || value(S::PadA) > 0.5f;
     if (key && !keyDown_) {
@@ -410,29 +493,51 @@ const std::vector<UiQuad>& GameUi::draw(const Scene& scene, const glm::vec2& ori
     };
     const auto write = [&](const UiElement& el, glm::vec2 p, const glm::vec2& s, float align, float alpha) {
         if (el.text.empty() || el.fontSize * scale_ < 1.0f) return;
-        const auto& lines  = wrap(el.text, el.fontSize, s.x);
-        const float height = font::lineHeight() * el.fontSize;
+        const auto& lines  = wrap(said(el), el.fontId, el.fontSize, s.x);
+        const float height = font::lineHeight(el.fontId) * el.fontSize;
         const float range  = std::max(font::kRange * el.fontSize * scale_, 1.0f);
         p.y += (s.y - height * static_cast<float>(lines.size())) * 0.5f;
         for (const Line& line : lines) {
             float width = line.width;
-            if (!line.text.empty() && line.text.back() == U' ') width -= font::glyph(U' ').advance * el.fontSize;
-            glm::vec2 pen(p.x + (s.x - width) * align, p.y + font::ascent() * el.fontSize);
+            if (!line.text.empty() && line.text.back() == U' ') width -= font::glyph(U' ', el.fontId).advance * el.fontSize;
+            glm::vec2 pen(p.x + (s.x - width) * align, p.y + font::ascent(el.fontId) * el.fontSize);
             pen.y         = std::round(pen.y * scale_) / scale_;
             char32_t last = 0;
             for (const char32_t c : line.text) {
-                if (last) pen.x += font::kerning(last, c) * el.fontSize;
+                if (last) pen.x += font::kerning(last, c, el.fontId) * el.fontSize;
                 last                 = c;
-                const font::Glyph& g = font::glyph(c);
-                if (g.drawn) quads_.push_back({glm::vec4(origin + (pen + g.from * el.fontSize) * scale_, (g.to - g.from) * el.fontSize * scale_), g.uv, glm::vec4(el.textColor, alpha), {range, UiQuad::Character, 0.0f, 0.0f}});
+                const font::Glyph& g = font::glyph(c, el.fontId);
+                if (g.drawn) quads_.push_back({glm::vec4(origin + (pen + g.from * el.fontSize) * scale_, (g.to - g.from) * el.fontSize * scale_), g.uv, glm::vec4(el.textColor, alpha), {range, UiQuad::Character, onPage(g), 0.0f}});
                 pen.x += g.advance * el.fontSize;
             }
             p.y += height;
         }
     };
-    for (const Item& i : items_) {
+    // Bars are drawn over everything that is in the list.
+    std::vector<size_t> lists;
+    const auto          clipped = [&](size_t first, const glm::vec4& clip) {
+        if (clip.x <= -1e6f && clip.z >= 1e6f && clip.y <= -1e6f && clip.w >= 1e6f) return;
+        for (size_t n = first; n < quads_.size(); ++n) quads_[n].clip = glm::vec4(origin, origin) + glm::round(clip * scale_);
+    };
+    const auto finishLists = [&](size_t next) {
+        for (; !lists.empty() && items_[lists.back()].end <= next; lists.pop_back()) {
+            const Item&      i     = items_[lists.back()];
+            const UiElement* el    = scene.find<UiElement>(i.entity);
+            const glm::vec2  taken = bar(i);
+            const size_t     first = quads_.size();
+            glm::vec2        p(taken.x), s(taken.y - taken.x);
+            p[1 - i.along] = i.position[1 - i.along] + i.size[1 - i.along] - kBar * 2.0f, s[1 - i.along] = kBar;
+            if (el) box(p, s, el->textColor, dragged_ == i.id ? 0.75f : 0.4f, kBar);
+            clipped(first, i.clip);
+        }
+    };
+    for (size_t index = 0; index < items_.size(); ++index) {
+        const Item& i = items_[index];
+        finishLists(index);
+        if (i.content > 0.0f) lists.push_back(index);
         const UiElement* found = scene.find<UiElement>(i.entity);
-        if (!found) continue;
+        if (!found || i.position.x >= i.clip.z || i.position.y >= i.clip.w || i.position.x + i.size.x <= i.clip.x || i.position.y + i.size.y <= i.clip.y) continue;
+        const size_t first = quads_.size();
         const UiElement& el      = *found;
         const float      alpha   = i.enabled ? 1.0f : 0.4f;
         const bool       held    = pressed_ == i.id && (pressedByKey_ || hovered_ == i.id || el.kind == Kind::Slider);
@@ -476,7 +581,7 @@ const std::vector<UiQuad>& GameUi::draw(const Scene& scene, const glm::vec2& ori
                 for (std::u32string line = font::decode(el.text);;) {
                     width         = 0.0f;
                     char32_t last = 0;
-                    for (const char32_t c : line) width += (font::glyph(c).advance + (last ? font::kerning(last, c) : 0.0f)) * el.fontSize, last = c;
+                    for (const char32_t c : line) width += (font::glyph(c, el.fontId).advance + (last ? font::kerning(last, c, el.fontId) : 0.0f)) * el.fontSize, last = c;
                     if (width <= textSize.x || line.empty()) break;
                     line.erase(0, 1);
                     size_t n = 1;
@@ -496,7 +601,9 @@ const std::vector<UiQuad>& GameUi::draw(const Scene& scene, const glm::vec2& ori
                 write(el, textAt, textSize, align, alpha);
         }
         if (focus_ == i.id) box(i.position - 5.0f, i.size + 10.0f, el.textColor, 0.9f, el.radius + 5.0f, 3.0f);
+        clipped(first, i.clip);
     }
+    finishLists(items_.size());
     finish(quads_);
     return quads_;
 }
@@ -509,7 +616,7 @@ float GameUi::write(std::vector<UiQuad>& quads, const std::string& text, const g
         if (last) pen.x += font::kerning(last, c) * size;
         last                 = c;
         const font::Glyph& g = font::glyph(c);
-        if (g.drawn && color.a > 0.0f) quads.push_back({glm::vec4(pen + g.from * size, (g.to - g.from) * size), g.uv, color, {range, UiQuad::Character, 0.0f, 0.0f}});
+        if (g.drawn && color.a > 0.0f) quads.push_back({glm::vec4(pen + g.from * size, (g.to - g.from) * size), g.uv, color, {range, UiQuad::Character, onPage(g), 0.0f}});
         pen.x += g.advance * size;
     }
     return pen.x - place.x;
@@ -517,6 +624,11 @@ float GameUi::write(std::vector<UiQuad>& quads, const std::string& text, const g
 
 void GameUi::finish(std::vector<UiQuad>& quads) {
     // Only now is it known which characters are needed.
-    const auto texture = static_cast<float>(font::texture());
-    for (UiQuad& q : quads) if (q.params.y == UiQuad::Character) q.params.z = texture;
+    std::vector<float> textures;
+    for (UiQuad& q : quads) {
+        if (q.params.y != UiQuad::Character || q.params.z > -1.5f) continue;
+        const auto page = static_cast<size_t>(-2.0f - q.params.z);
+        while (textures.size() <= page) textures.push_back(static_cast<float>(font::texture(static_cast<int>(textures.size()))));
+        q.params.z = textures[page];
+    }
 }

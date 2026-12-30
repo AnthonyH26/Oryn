@@ -330,6 +330,7 @@ void Editor::drawUi(entt::entity e) {
     if (!u.text.empty()) {
         drag("Font size", &u.fontSize, 0.5f, 1.0f, 1000.0f, "%.0f");
         combo("Align", u.align, "Left\0Centre\0Right\0", "Of the text");
+        chooseFont(u);
     }
     if (!u.text.empty() || GameUi::reacts(u)) color("Text color", u.textColor);
     if (u.kind == Kind::Picture) {
@@ -378,6 +379,12 @@ void Editor::drawUi(entt::entity e) {
         if (u.layout != UiElement::Layout::Free) drag("Gap", &u.gap, 0.5f, -10000.0f, 10000.0f, "%.0f", "Between them");
     }
     drag("Padding", &u.padding, 0.5f, 0.0f, 10000.0f, "%.0f", "Free room around the contents or the text");
+    if (u.kind == Kind::Panel) {
+        ui::propertyLabel("Scroll");
+        checkbox("##scroll", &u.scroll);
+        ImGui::SetItemTooltip("If there is more in it than fits, players can scroll. Give it a height for this, or a width if its contents are in a row");
+        if (u.scroll) drag("Scrolled", &u.scrolled, 1.0f, 0.0f, 100000.0f, "%.0f", "How far, to see and edit what is further down");
+    }
     color(u.kind == Kind::Picture ? "Tint" : "Color", u.color);
     if (u.kind == Kind::Slider || u.kind == Kind::Bar || u.kind == Kind::Toggle) color("Filled", u.fillColor);
     drag("Opacity", &u.opacity, 0.005f, 0.0f, 1.0f, "%.2f", "Of the background or the picture");
@@ -393,7 +400,8 @@ void Editor::chooseSetting(std::string& setting, UiElement::Kind kind) {
         if (s.empty()) return "None";
         if (s == "defaults") return "Sets everything back";
         if (s == "close") return "Closes the menu";
-        if (s.starts_with("key:")) return "Key: " + s.substr(4);
+        if (s == LoadingScreen::kLink) return "How far a scene has loaded";
+        if (s.starts_with("key:")) return s.ends_with(GameSettings::kSecond) ? "Second key: " + s.substr(4, s.size() - 6) : "Key: " + s.substr(4);
         for (const GameSetting& x : all) if (x.name == s) return x.label.empty() ? x.name : x.label;
         return s + " (missing)";
     };
@@ -406,10 +414,11 @@ void Editor::chooseSetting(std::string& setting, UiElement::Kind kind) {
                               ((kind == Kind::Slider || kind == Kind::Bar) && s.kind == S::Number);
             if (fits && s.kind != S::Keys) item(s.name);
         }
+        if (kind == Kind::Bar || kind == Kind::Text) item(LoadingScreen::kLink);
         if (kind == Kind::Button) {
             ImGui::Separator();
             for (const InputAction& a : scene_.environment.input.actions) for (const InputBinding& b : a.bindings) {
-                if (GameSettings::sameDevice(b.source, b.source)) item("key:" + a.name + "/" + inputSourceName(b.source));
+                if (GameSettings::sameDevice(b.source, b.source)) item("key:" + a.name + "/" + inputSourceName(b.source)), item("key:" + a.name + "/" + inputSourceName(b.source) + GameSettings::kSecond);
             }
             ImGui::Separator();
             item("defaults");
@@ -608,7 +617,7 @@ void Editor::updateGameUi() {
     if (viewportSize_.x < 1.0f || viewportSize_.y < 1.0f || (!playing() && !showGameUi_)) return;
     if (playing()) runtime_->setScreen(viewportSize_ * dots);
     else gameUi_.veil = true, gameUi_.layout(scene_, viewportSize_ * dots);
-    uiQuads_ = (playing() ? runtime_->layoutUi() : gameUi_).draw(scene_, viewportPos_ * dots);
+    uiQuads_ = playing() ? runtime_->drawUi(viewportPos_ * dots) : gameUi_.draw(scene_, viewportPos_ * dots);
 }
 
 Renderer::Overlay Editor::gameUi() const {

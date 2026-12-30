@@ -1,5 +1,7 @@
 #include "assets/Preview.h"
 
+#include "assets/Files.h"
+#include "assets/FontFile.h"
 #include "assets/Look.h"
 #include "assets/ModelImporter.h"
 #include "assets/TextureCache.h"
@@ -181,6 +183,25 @@ static Image waveform(const std::vector<float>& peaks) {
     return out;
 }
 
+// Two letters of a font.
+Image letters(const FontFile& font) {
+    Image           out{kThumbnailSize, kThumbnailSize, std::vector<uint8_t>(size_t(kThumbnailSize) * kThumbnailSize * 4, 0)};
+    constexpr float kHigh = 0.62f * static_cast<float>(kThumbnailSize);
+    float           pen   = 0.5f * (static_cast<float>(kThumbnailSize) - font.advance(U'A', kHigh) - font.advance(U'g', kHigh));
+    for (const char32_t c : {U'A', U'g'}) {
+        const FontFile::Picture p = font.coverage(c, kHigh);
+        for (int j = 0; j < p.height; ++j) for (int i = 0; i < p.width; ++i) {
+            const int x = static_cast<int>(pen) + p.left + i, y = static_cast<int>(0.66f * static_cast<float>(kThumbnailSize)) + p.top + j;
+            if (x < 0 || y < 0 || x >= kThumbnailSize || y >= kThumbnailSize) continue;
+            uint8_t* const to = &out.rgba[(size_t(y) * kThumbnailSize + size_t(x)) * 4];
+            to[0] = to[1] = to[2] = 230;
+            to[3] = std::max(to[3], p.values[size_t(j) * size_t(p.width) + size_t(i)]);
+        }
+        pen += font.advance(c, kHigh);
+    }
+    return out;
+}
+
 AssetPreview makePreview(const std::string& path) {
     AssetPreview p;
     if (prepared::isFile(path)) throw std::runtime_error("this file belongs to a finished game; use the original");
@@ -194,6 +215,12 @@ AssetPreview makePreview(const std::string& path) {
         p.channels         = sound->fileChannels;
         p.sampleRate       = sound->fileRate;
         p.thumbnail        = waveform(s.peaks);
+        return p;
+    }
+    if (isFontFile(path)) {
+        p.sources = {files::stamp(path)};
+        const FontFile font(files::read(path));
+        p.thumbnail = letters(font);
         return p;
     }
     if (files::extension(path) == ".material") return materialPreview(path);

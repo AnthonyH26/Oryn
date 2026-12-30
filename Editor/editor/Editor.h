@@ -193,6 +193,9 @@ private:
     void drawEvents();  // of the running game
     void drawCollisionShapes();
     void drawGameSettings();
+    void updateTexts(float deltaSeconds);
+    void drawTexts();
+    bool writeTexts(const TextTable& table);
     void chooseSetting(std::string& setting, UiElement::Kind kind);
     void drawGizmo();
     void handleShortcuts();
@@ -339,6 +342,8 @@ private:
     void makePrefab(entt::entity e);
     void makeMaterial(entt::entity e);  // a file with the values of its material, which it uses from then on
     bool applyMaterial(entt::entity e, const std::string& path);
+    void useFont(entt::entity e, const std::string& path);
+    void chooseFont(UiElement& u);
     // Onto the surface under the mouse, or in the middle of the view. With a picture if a path is given.
     void addDecal(const std::string& path, const glm::vec2* mouse);
     void addWater();
@@ -481,6 +486,17 @@ private:
     double                        groundTime_ = 0.0;
     bool                          showWalkable_ = false;
     bool                          showGameSettings_ = false;
+    struct Texts {
+        std::shared_ptr<const TextTable> file;  // as it was read; null without one
+        TextTable                        table;
+        std::vector<TextTable>           undo, redo;
+        std::string                      problem;
+        uint64_t                         revision = 0;
+    };
+    Texts                         texts_;
+    bool                          showTexts_ = false;
+    float                         textsAge_  = 0.0f;  // seconds since the file was looked at
+    std::string                   textsOf_, textsLanguage_;  // the project, and what the viewport shows; "" = as written
     std::string                   newSetting_;
     BodyOutlines                  outlines_;
     bool                          showDrawings_ = true;  // what scripts draw to find errors

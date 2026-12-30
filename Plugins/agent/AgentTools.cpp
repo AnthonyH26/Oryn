@@ -7,6 +7,7 @@
 #include "check/GameTest.h"
 #include "check/SceneCheck.h"
 #include "physics/Placement.h"
+#include "project/GameTexts.h"
 #include "project/Moves.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
@@ -375,7 +376,9 @@ json makeEntityProperties() {
                  {"layout", choice("How those within it are placed: each by its anchor and offset, or one after the other (default for panels: column)", {"free", "column", "row"})},
                  {"gap", number("Between those in a column or row", -10000, 10000)}, {"padding", number("Around the contents or text", 0, 10000)},
                  {"color", vector3("sRGB, 0 to 1: background, or tint of the image")}, {"opacity", number("Of the background or image", 0, 1)}, {"radius", number("Of the corners", 0, 10000)},
-                 {"text", text("On anything; may have several lines")}, {"textColor", vector3("sRGB, 0 to 1")}, {"fontSize", number("Default 32", 1, 1000)}, {"align", choice("Of the text", {"left", "center", "right"})},
+                 {"text", text("On anything; may have several lines")}, {"textColor", vector3("sRGB, 0 to 1")}, {"fontSize", number("Default 32", 1, 1000)}, {"font", text("A font file (.ttf, .otf); paths work as for `model`. \"\" = the font of the engine. Characters that a font lacks come from others, so any language can be shown that is written from left to right")},
+                 {"scroll", flag("For panels of a fixed height (or width, for a row): if there is more in it than fits, players can scroll with the wheel, a bar, keys and gamepads. A list is a panel with this, a size and any number of children")},
+                 {"scrolled", number("How far, in units from the start; more than there is means the end", 0, 1e9)}, {"align", choice("Of the text", {"left", "center", "right"})},
                  {"image", text("Image file; paths work as for `model`")},
                  {"value", {{"type", {"number", "boolean"}}, {"description", "Of a slider or bar, from min to max; of a toggle, true or false"}}}, {"min", number("Default 0", -1e9, 1e9)}, {"max", number("Default 1", -1e9, 1e9)},
                  {"step", number("Slider: only multiples of this; 0 = any value", 0, 1e9)}, {"fillColor", vector3("sRGB: of a bar or slider up to its value, or of a toggle that is on")},
@@ -535,7 +538,7 @@ json makeDefinitions() {
              none, true),
         tool("list_assets", "List assets",
              "Returns the models, textures, sounds, scripts, prefabs and materials in the asset folder, which is watched for changes. Sizes are in metres as stored in the file.",
-             {{"search", text("Only names that contain this")}, {"type", choice("Default all", {"model", "texture", "sound", "script", "prefab", "material"})},
+             {{"search", text("Only names that contain this")}, {"type", choice("Default all", {"model", "texture", "sound", "script", "prefab", "material", "font"})},
               {"limit", {{"type", "integer"}, {"minimum", 1}, {"maximum", 1000}, {"description", "Default 200"}}}}, none, true),
         tool("add_model_parts", "Add model parts",
              "Adds a .glb or .gltf file as several entities, one for each of its objects, beneath a new one and placed as in the file, so that parts such as the door of a house can be moved, changed and removed one by one. "
@@ -570,6 +573,10 @@ json makeDefinitions() {
         tool("set_project", "Set project", "Changes the given settings of the open project and saves them at once. This is not covered by undo. Paths are relative to the project folder.",
              {{"name", text("Also of the finished program")}, {"startScene", text("Such as scenes/Main.scene")},
               {"window", {{"type", "object"}, {"properties", {{"width", {{"type", "integer"}}}, {"height", {{"type", "integer"}}}, {"fullscreen", flag("Covers the whole display")}}}, {"additionalProperties", false}}},
+              {"version", text("Of the finished program, such as 1.2; Windows shows it in its properties")}, {"author", text("A person or team; also shown there")},
+              {"icon", text("A picture in the project for the finished program and its window, best 256 x 256 pixels or more. \"\" for none")},
+              {"loadingScreen", text("What is seen while another scene loads: a prefab with parts of menus, where bars and texts with the setting \"loading\" show how far it is; \"\" for a simple one, none for the last picture")},
+              {"texts", text("The .csv table with the texts in several languages; the tool texts makes and changes it")},
               {"hdr", flag("Whether the game can use HDR screens. Where there is none, or HDR is off in Windows, it looks as usual")},
               {"multiplayer", {{"type", "object"}, {"additionalProperties", false}, {"description", "Whether players can play together. Only the given values change"},
                                {"properties", {{"kind", choice("off, peerToPeer: players connect directly and one of them hosts, dedicated: they join a server on which nobody plays (the finished game or OrynPlayer with --server), or both", {"off", "peerToPeer", "dedicated", "both"})},
@@ -589,10 +596,20 @@ json makeDefinitions() {
         tool("add_settings_menu", "Add settings menu",
              "Adds a menu with everything that players can change: sliders, toggles and buttons that work without a script, and can be changed like other entities. If players of the open project cannot change anything yet, "
              "they can change everything that the engine knows from then on. The menu is visible at once; set visible of its ui to false, and to true in a script when the game should open it (its Back button hides it again).", {}, none),
+        tool("texts", "Texts in several languages",
+             "Reads and changes the table with what the texts of the open project are called in other languages. Texts in scenes and scripts stay in the first language: menus look up whole texts by themselves when they are drawn, scripts use game.translate(\"Points: {}\").format(n). "
+             "The game starts in the language of the player's Windows; player_settings and settings menus change it with the setting language. The first change makes the table. Saved at once; not covered by undo here, but in the window View > Languages.",
+             {{"find", flag("Adds all texts that the table doesn't have yet: of menus in saved scenes and prefabs, of game.translate in scripts, and of settings menus")},
+              {"languages", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Adds these, as their speakers call them, such as Deutsch. For a new table, the first one is that of the game as it is; default English"}}},
+              {"set", {{"type", "array"}, {"items", {{"type", "object"}}}, {"description", "Adds or changes rows: {\"text\": \"Play\", \"Deutsch\": \"Spielen\"}. text is exactly as in the scene or script"}}},
+              {"remove", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Rows, by their text"}}},
+              {"removeLanguages", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+              {"missing", text("Answer only with rows that have nothing in this language; \"*\": in any")}, {"search", text("Answer only with rows that contain this in any language")},
+              {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Of the rows in the answer, which has up to 200"}}}}, none),
         tool("player_settings", "Player settings",
              "Returns what the player has set in this project, such as volumes and keys, and changes it if asked to, as if in the settings menu of the game; also while it is running. Which settings there are is decided by set_project.",
              {{"set", {{"type", "object"}, {"description", "Values by name, such as {\"volume:Music\": 0.3, \"invert_y\": true}"}}},
-              {"keys", {{"type", "object"}, {"description", "Another key for one of the input mapping: {\"Jump/Space\": \"F\"}. An action that uses it already gets the old one"}}},
+              {"keys", {{"type", "object"}, {"description", "Another key for one of the input mapping: {\"Jump/Space\": \"F\"}. An action that uses it already gets the old one. \"Jump/Space#2\" is a second key that does the same; \"\" takes it away"}}},
               {"reset", flag("First sets everything back to how the game starts")}}, none),
         tool("build_game", "Build game",
              "Makes a finished game from the open project: a folder with a program that runs without the editor, and only the assets that are used, prepared for fast loading. Only what has been saved is in it. "
@@ -934,6 +951,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     }
     if (name == "set_project") return setProject(args, summary);
     if (name == "player_settings") return playerSettings(args, summary);
+    if (name == "texts") return gameTexts(args, summary);
     if (name == "add_settings_menu") {
         if (host_.isPlaying()) throw std::runtime_error("stop the game first");
         std::string        message;
@@ -2185,7 +2203,13 @@ json AgentTools::getUi(std::string& summary) const {
         if (scene.parent(i.entity) != entt::null) item["parent"] = scene.name(scene.parent(i.entity));
         if (!el.text.empty()) item["text"] = el.text;
         if (j.contains("value")) item["value"] = el.value;
-        if (GameUi::reacts(el)) item["clickable"] = i.enabled && ui.at(i.position + i.size * 0.5f, scene) && scene.isWithin(ui.at(i.position + i.size * 0.5f, scene)->entity, i.entity);
+        if (GameUi::reacts(el)) item["clickable"] = i.enabled && ui.reachable(scene, i);
+        if (i.content > 0.0f) item["scrolls"] = {{"content", i.content}, {"seen", i.room}, {"from", i.scrolled}};
+        if (i.scroller) {
+            if (!GameUi::seen(i)) item["scrolledAway"] = true;  // which is no mistake
+            list.push_back(std::move(item));
+            continue;
+        }
         const glm::vec2 end = i.position + i.size;
         if (i.position.x < -0.5f || i.position.y < -0.5f || end.x > ui.units().x + 0.5f || end.y > ui.units().y + 0.5f) item["problem"] = "reaches out of the screen";
         else if (const GameUi::Item* p = scene.parent(i.entity) == entt::null ? nullptr : ui.find(scene.id(scene.parent(i.entity)))) {
@@ -2719,12 +2743,12 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
     const std::string    type   = args.value("type", "");
     const int            limit  = std::clamp(args.value("limit", 200), 1, 1000);
     const std::string    search = lowerCase(args.value("search", ""));
-    if (!type.empty() && type != "model" && type != "texture" && type != "sound" && type != "script" && type != "prefab" && type != "material") throw std::runtime_error("\"type\" must be model, texture, sound, script, prefab or material");
+    if (!type.empty() && type != "model" && type != "texture" && type != "sound" && type != "script" && type != "prefab" && type != "material" && type != "font") throw std::runtime_error("\"type\" must be model, texture, sound, script, prefab, material or font");
 
     json list  = json::array();
     int  total = 0;
     for (const AssetInfo& a : db.assets()) {
-        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : a.type == AssetType::Script ? "script" : a.type == AssetType::Prefab ? "prefab" : a.type == AssetType::Material ? "material" : "texture";
+        const std::string kind = a.type == AssetType::Model ? "model" : a.type == AssetType::Sound ? "sound" : a.type == AssetType::Script ? "script" : a.type == AssetType::Prefab ? "prefab" : a.type == AssetType::Material ? "material" : a.type == AssetType::Font ? "font" : "texture";
         if (!type.empty() && type != kind) continue;
         if (!search.empty() && lowerCase(a.name).find(search) == std::string::npos) continue;
         if (++total > limit) continue;
@@ -2741,7 +2765,7 @@ json AgentTools::listAssets(const json& args, std::string& summary) const {
             if (!info.error.empty()) j["error"] = info.error;
             else j["class"] = info.className;
             if (!info.description.empty()) j["description"] = info.description;
-        } else if (a.type == AssetType::Material) {
+        } else if (a.type == AssetType::Material || a.type == AssetType::Font) {
         } else if (a.type == AssetType::Prefab) {
             j["entities"] = a.preview.entities;
             if (a.preview.visible()) j["size"] = SceneJson::toJson(a.preview.size), j["triangles"] = a.preview.triangles;
@@ -2897,6 +2921,7 @@ json AgentTools::project() const {
     json j = {{"file", p->filePath()}, {"folder", p->folder}, {"name", p->name}, {"startScene", p->startScene}, {"assets", p->assets},
               {"window", {{"width", p->window.width}, {"height", p->window.height}, {"fullscreen", p->window.fullscreen}}},
               {"scenes", p->scenes()}, {"include", p->include}, {"leaveOut", p->leaveOut}, {"ownInput", p->input.has_value()}, {"hdr", p->hdr},
+              {"version", p->version}, {"author", p->author}, {"icon", p->icon}, {"loadingScreen", p->loadingScreen}, {"texts", p->texts},
               {"multiplayer", {{"kind", Project::multiplayerName(p->multiplayer.kind)}, {"maxPlayers", p->multiplayer.maxPlayers}, {"port", p->multiplayer.port}, {"version", p->multiplayer.version}}}};
     for (const GameSetting& s : p->allSettings()) j["settings"].push_back(SceneJson::toJson(s));
     const GameBuild made = host_.gameBuild();
@@ -2910,6 +2935,13 @@ json AgentTools::setProject(const json& args, std::string& summary) {
     p.name       = args.value("name", p.name);
     p.hdr        = args.value("hdr", p.hdr);
     p.startScene = args.value("startScene", p.startScene);
+    p.version    = args.value("version", p.version);
+    p.author     = args.value("author", p.author);
+    for (const auto& [key, file] : {std::pair{"icon", &p.icon}, {"loadingScreen", &p.loadingScreen}, {"texts", &p.texts}}) {
+        std::error_code none;
+        *file = args.value(key, *file);
+        if (args.contains(key) && !file->empty() && *file != "none" && !std::filesystem::exists(files::toPath(p.path(*file)), none)) throw std::runtime_error("there is no file " + *file);
+    }
     if (args.contains("multiplayer")) {
         const json& m = args["multiplayer"];
         if (m.contains("kind")) {
@@ -2974,6 +3006,10 @@ json AgentTools::playerSettings(const json& args, std::string& summary) {
     }
     if (args.contains("keys")) for (const auto& [binding, v] : args["keys"].items()) {
         InputSource key{};
+        if (v == "" && binding.ends_with(GameSettings::kSecond)) {
+            game ? game->clearKey(binding) : kept.clearKey(binding);
+            continue;
+        }
         if (!v.is_string() || !findInputSource(v.get<std::string>(), key)) throw std::runtime_error("there is no key " + v.dump());
         check(game ? game->setKey(binding, key, problem) : kept.setKey(binding, key, map, problem));
     }
@@ -2987,9 +3023,73 @@ json AgentTools::playerSettings(const json& args, std::string& summary) {
     for (const InputAction& a : map.actions) for (const InputBinding& b : a.bindings) {
         const std::string binding = a.name + "/" + inputSourceName(b.source);
         if (const auto key = now.key(binding, map); key && *key != b.source) j["keys"][binding] = inputSourceName(*key);
+        if (const auto key = now.key(binding + GameSettings::kSecond, map)) j["keys"][binding + GameSettings::kSecond] = inputSourceName(*key);
     }
     const bool changes = args.contains("set") || args.contains("keys") || args.value("reset", false);
     summary            = changes ? "changed the player's settings" : "read the player's settings";
+    return j;
+}
+
+json AgentTools::gameTexts(const json& args, std::string& summary) {
+    const Project* project = host_.project();
+    if (!project) throw std::runtime_error("no project is open");
+    std::string problem;
+    const auto  file = project->textTable(&problem);
+    if (!project->texts.empty() && !file) throw std::runtime_error(project->texts + " cannot be used: " + problem);
+    TextTable  t     = file ? *file : TextTable{};
+    const auto index = [&](const std::string& language) {
+        const auto it = std::ranges::find(t.languages, language);
+        if (it == t.languages.end()) throw std::runtime_error("the table has no language " + language + "; add it with languages");
+        return static_cast<size_t>(it - t.languages.begin());
+    };
+    const bool changes = args.contains("languages") || args.contains("set") || args.contains("remove") || args.contains("removeLanguages") || args.value("find", false);
+    if (args.contains("languages")) for (const json& l : args["languages"]) {
+        const std::string name = l.get<std::string>();
+        if (std::ranges::find(t.languages, name) == t.languages.end()) t.languages.empty() ? t.languages.push_back(name) : t.addLanguage(name);
+    }
+    if (changes && t.languages.empty()) t.languages.push_back("English");
+    if (args.contains("removeLanguages")) for (const json& l : args["removeLanguages"]) {
+        const size_t c = index(l.get<std::string>());
+        if (c == 0) throw std::runtime_error("the first language is that of the game itself");
+        t.languages.erase(t.languages.begin() + static_cast<ptrdiff_t>(c));
+        for (TextTable::Row& r : t.rows) r.texts.erase(r.texts.begin() + static_cast<ptrdiff_t>(c));
+    }
+    if (args.contains("remove")) for (const json& r : args["remove"]) {
+        if (std::erase_if(t.rows, [&](const TextTable::Row& x) { return x.texts[0] == r.get<std::string>(); }) == 0) throw std::runtime_error("the table has no text " + r.dump());
+    }
+    json found = json::array();
+    if (args.value("find", false)) for (const gametexts::Found& f : gametexts::missing(*project, t)) {
+        t.add(f.text);
+        if (found.size() < 200) found.push_back({{"text", f.text}, {"in", f.where}});
+    }
+    if (args.contains("set")) for (const json& r : args["set"]) {
+        if (!r.is_object() || !r.contains("text") || !r["text"].is_string() || r["text"] == "") throw std::runtime_error("each row to set needs its text");
+        TextTable::Row& row = t.add(r["text"].get<std::string>());
+        for (const auto& [language, v] : r.items()) if (language != "text") row.texts[index(language)] = v.get<std::string>();
+    }
+    if (changes) {
+        const Project p = gametexts::write(*project, t);
+        std::string   message;
+        if (!(p == *project) && !host_.changeProject(p, message)) throw std::runtime_error(message);
+        project = host_.project();
+    }
+    json j = {{"file", project->texts}, {"languages", t.languages}, {"rows", t.rows.size()}, {"missing", json::object()}, {"texts", json::array()}};
+    if (project->texts.empty()) j["note"] = "The project has no table yet. find with languages, such as [\"English\", \"Deutsch\"], makes one";
+    for (size_t c = 1; c < t.languages.size(); ++c) j["missing"][t.languages[c]] = std::ranges::count_if(t.rows, [&](const TextTable::Row& r) { return r.texts[c].empty(); });
+    if (args.value("find", false)) j["found"] = std::move(found);
+    const std::string missing = args.value("missing", ""), search = args.value("search", "");
+    const size_t      only = missing.empty() || missing == "*" ? 0 : index(missing), offset = args.value("offset", size_t(0));
+    size_t            n = 0;
+    if (!changes || !missing.empty() || !search.empty()) for (const TextTable::Row& r : t.rows) {
+        if (!missing.empty() && (only ? !r.texts[only].empty() : std::ranges::none_of(r.texts, &std::string::empty))) continue;
+        if (!search.empty() && std::ranges::none_of(r.texts, [&](const std::string& x) { return x.find(search) != std::string::npos; })) continue;
+        if (n++ < offset || j["texts"].size() >= 200) continue;
+        json row = {{"text", r.texts[0]}};
+        for (size_t c = 1; c < t.languages.size(); ++c) row[t.languages[c]] = r.texts[c];
+        j["texts"].push_back(std::move(row));
+    }
+    if (n > offset + j["texts"].size()) j["more"] = n - offset - j["texts"].size();
+    summary = changes ? "changed the texts of the game" : "read the texts of the game";
     return j;
 }
 

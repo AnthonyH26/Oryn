@@ -17,7 +17,7 @@ class Runtime;
 // Reads files on threads of its own while the game goes on. What it has read is handed over in collect(), on the main thread.
 class AssetLoader {
 public:
-    AssetLoader();
+    explicit AssetLoader(int threads = 0);  // 0 = a few, so that the game goes on well
     ~AssetLoader();
     AssetLoader(const AssetLoader&)            = delete;
     AssetLoader& operator=(const AssetLoader&) = delete;

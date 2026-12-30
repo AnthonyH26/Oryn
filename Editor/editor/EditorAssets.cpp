@@ -2,6 +2,7 @@
 #include "editor/Editor.h"
 
 #include "animation/Animation.h"
+#include "assets/FontFile.h"
 #include "assets/ModelImporter.h"
 #include "assets/Sound.h"
 #include "assets/TextureCache.h"
@@ -21,6 +22,7 @@
 #include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
 #include "script/Scripting.h"
+#include "ui/Font.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -66,6 +68,7 @@ std::string details(const AssetInfo& a) {
         std::snprintf(buffer, sizeof(buffer), ", %u triangles\n%.3g x %.3g x %.3g m", a.preview.triangles, double(s.x), double(s.y), double(s.z));
         return about + buffer;
     }
+    if (a.type == AssetType::Font) return "Font for menus and displays";
     if (a.type == AssetType::Material) return a.preview.textures == 0 ? "Material without textures" : "Material with " + std::to_string(a.preview.textures) + (a.preview.textures == 1 ? " texture" : " textures");
     if (a.type == AssetType::Texture) {
         std::snprintf(buffer, sizeof(buffer), "%d x %d pixels", a.preview.width, a.preview.height);
@@ -254,6 +257,10 @@ void Editor::updateAssets() {
         }
         if (isSoundFile(path)) {
             if (SoundLibrary::reload(path, error)) updated.push_back(files::fileName(path));
+            continue;
+        }
+        if (isFontFile(path)) {
+            if (font::reload(path, error)) updated.push_back(files::fileName(path));
             continue;
         }
         const int before = TextureLibrary::count();
@@ -672,7 +679,7 @@ void Editor::drawAssets() {
 
     ImGui::SetNextItemWidth(std::min(ui::px(200), ImGui::GetContentRegionAvail().x * 0.4f));
     ImGui::InputTextWithHint("##search", "Search", &assetSearch_);
-    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds", "Scripts", "Prefabs", "Materials"};
+    static const char* const kFilters[] = {"All", "Models", "Textures", "Sounds", "Scripts", "Prefabs", "Materials", "Fonts"};
     for (int i = 0; i < IM_ARRAYSIZE(kFilters); ++i) {
         ImGui::SameLine(0.0f, i ? ui::px(4) : ui::px(10));
         const bool active = assetFilter_ == i;
@@ -704,6 +711,7 @@ void Editor::drawAssets() {
         if (assetFilter_ == 4 && a.type != AssetType::Script) continue;
         if (assetFilter_ == 5 && a.type != AssetType::Prefab) continue;
         if (assetFilter_ == 6 && a.type != AssetType::Material) continue;
+        if (assetFilter_ == 7 && a.type != AssetType::Font) continue;
         if (!search.empty() && lower(a.name).find(search) == std::string::npos) continue;
         shown.push_back(&a);
     }
@@ -736,6 +744,37 @@ void Editor::drawAssets() {
     }
     ImGui::EndChild();
     ImGui::End();
+}
+
+// For a part of a menu and everything in it.
+void Editor::useFont(entt::entity e, const std::string& path) {
+    std::string error;
+    const int   id = font::load(path, error);
+    if (!error.empty()) return notify("The font cannot be used: " + error, true);
+    for (const entt::entity x : scene_.subtree(e)) if (UiElement* u = scene_.find<UiElement>(x)) u->font = path, u->fontId = id;
+}
+
+// Inspector row.
+void Editor::chooseFont(UiElement& u) {
+    ui::propertyLabel("Font");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const std::string now = u.font.empty() ? "Roboto (built in)" : files::fileName(u.font) + (u.fontId < 0 ? " (missing)" : "");
+    if (!ImGui::BeginCombo("##font", now.c_str())) return;
+    std::string chosen;
+    if (ImGui::Selectable("Roboto (built in)", u.font.empty())) u.font.clear(), u.fontId = 0;
+    bool any = false;
+    for (const AssetInfo& a : assets_->assets()) {
+        if (a.type != AssetType::Font) continue;
+        any = true;
+        if (ImGui::Selectable(a.name.c_str(), a.path == u.font)) chosen = a.path;
+    }
+    if (!any) ImGui::TextDisabled("Put .ttf or .otf files into the asset folder");
+    ImGui::EndCombo();
+    if (chosen.empty()) return;
+    std::string error;
+    u.font   = chosen;
+    u.fontId = font::load(chosen, error);
+    if (!error.empty()) notify("The font cannot be used: " + error, true);
 }
 
 void Editor::drawAssetThumbnail(const AssetInfo& a, ImVec2 p, float size) {
@@ -781,6 +820,10 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
     else if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !playing()) {
         if (a.type == AssetType::Model) addModelFile(a.path, nullptr);
         else if (a.type == AssetType::Prefab) placePrefab(a.path, nullptr);
+        else if (a.type == AssetType::Font) {
+            if (scene_.selected != entt::null && scene_.has<UiElement>(scene_.selected)) changeSelected([&] { useFont(scene_.selected, a.path); });
+            else notify("Select a text or button of a menu first", true);
+        }
         else if (a.type == AssetType::Material) {
             if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) changeSelected([&] { applyMaterial(scene_.selected, a.path); });
             else notify("Select an object first, or drag the material onto one", true);
@@ -801,7 +844,7 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         else if (a.state == AssetInfo::State::Ready) ImGui::TextDisabled("%s", details(a).c_str());
         if (!a.preview.clips.empty()) ImGui::TextDisabled("%s", (std::to_string(a.preview.clips.size()) + (a.preview.clips.size() == 1 ? " animation: " : " animations: ") + a.preview.clips[0] + (a.preview.clips.size() > 1 ? ", ..." : "")).c_str());
         for (const std::string& note : a.preview.notes) ImGui::TextDisabled("Note: %s", note.c_str());
-        ImGui::TextDisabled("%s", sound ? "Double-click to listen, or drag into the scene" : script ? "Drag onto an object, or double-click to edit" : a.type == AssetType::Prefab ? "Drag into the scene, or double-click" : a.preview.onlyClips() ? "Drag onto a model, or double-click to use them for the selected one" : a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
+        ImGui::TextDisabled("%s", sound ? "Double-click to listen, or drag into the scene" : script ? "Drag onto an object, or double-click to edit" : a.type == AssetType::Prefab ? "Drag into the scene, or double-click" : a.type == AssetType::Font ? "Double-click to use it for the selected part of a menu" : a.preview.onlyClips() ? "Drag onto a model, or double-click to use them for the selected one" : a.type == AssetType::Model ? "Drag into the scene, or double-click" : "Drag onto an object, or double-click to use it on the selected one");
         ImGui::EndTooltip();
     }
     if (ImGui::BeginPopupContextItem("##assetMenu")) {
@@ -815,6 +858,10 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
             if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) changeSelected([&] { addScript(scene_.selected, a.path); });
         } else if (a.type == AssetType::Prefab) {
             if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) placePrefab(a.path, nullptr);
+        } else if (a.type == AssetType::Font) {
+            const bool fits = !playing() && scene_.selected != entt::null && scene_.has<UiElement>(scene_.selected);
+            if (ImGui::MenuItem("Use for the selected object", nullptr, false, fits)) changeSelected([&] { useFont(scene_.selected, a.path); });
+            ImGui::SetItemTooltip("A part of a menu, and everything in it that shows text");
         } else if (a.type == AssetType::Material) {
             if (ImGui::MenuItem("Use for the selected object", nullptr, false, canApply)) changeSelected([&] { applyMaterial(scene_.selected, a.path); });
         } else if (a.type == AssetType::Model) {

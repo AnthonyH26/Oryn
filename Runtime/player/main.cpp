@@ -10,8 +10,10 @@
 #include "core/Window.h"
 #include "project/Project.h"
 #include "render/Renderer.h"
+#include "render/VkCommon.h"
 #include "render/VulkanContext.h"
 #include "runtime/Runtime.h"
+#include "runtime/SavedGames.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
 #include "script/Scripting.h"
@@ -82,7 +84,7 @@ private:
 
 struct Arguments {
     std::string file;
-    bool        server = false, local = false, temporary = false;
+    bool        server = false, local = false, temporary = false, again = false;
     int         port   = 0;
     std::string join, name;  // the address of a game, and that of the player
     int         delay = 0;   // to see how it is with a slow connection: milliseconds for each message
@@ -103,6 +105,7 @@ Arguments readArguments(const std::vector<std::string>& given) {
         else if (given[i] == "--delay" && i + 1 < given.size()) a.delay = number("The delay", given[++i], 2000);
         else if (given[i] == "--loss" && i + 1 < given.size()) a.loss = static_cast<float>(number("The loss", given[++i], 90));
         else if (given[i] == "--temporary") a.temporary = true;  // no saved games, and settings are not written
+        else if (given[i] == "--again") a.again = true;  // see startAgain()
         else if (given[i] == "--local") a.local = true;  // nobody else can join, and the firewall has nothing to ask
         else if (given[i] == "--port" && i + 1 < given.size()) {
             const std::string& n = given[++i];
@@ -112,6 +115,26 @@ Arguments readArguments(const std::vector<std::string>& given) {
         else throw std::runtime_error(kUsage);
     }
     return a;
+}
+
+// This program once more, with the same arguments. It goes on where this one has to end.
+bool startAgain(std::vector<std::string> arguments) {
+#ifdef _WIN32
+    if (std::find(arguments.begin(), arguments.end(), "--again") == arguments.end()) arguments.push_back("--again");
+    std::wstring program(32768, L'\0');
+    program.resize(GetModuleFileNameW(nullptr, program.data(), static_cast<DWORD>(program.size())));
+    std::wstring line = L"\"" + program + L"\"";
+    for (const std::string& a : arguments) line += L" \"" + files::toPath(a).wstring() + L"\"";
+    STARTUPINFOW        start{sizeof(start)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &process)) return false;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+#else
+    (void)arguments;
+    return false;
+#endif
 }
 
 // What scripts print, and what goes wrong. `told`: how many events were reported before.
@@ -204,6 +227,8 @@ int main(int argc, char** argv) {
         project.use();
         Runtime::keepSaves(savedGamesFolder(project, path, finished), project.folder);
         Runtime::keepSettings(project.allSettings(), playerSettingsFile(project, path, finished));
+        Runtime::keepLoadingScreen(project.loadingDesign());
+        Runtime::keepTexts(project.texts.empty() ? "" : project.path(project.texts));
         Runtime::keepMultiplayer(project.multiplayer, project.name);
         if (arguments.delay || arguments.loss > 0.0f) network::Session::pretend(arguments.delay, arguments.loss);
         if (server) {
@@ -233,13 +258,27 @@ int main(int argc, char** argv) {
         Display      display(window, renderer, project.window.width, project.window.height);
         runtime.showsDrawings      = false;
         runtime.freeUnused         = true;
+        runtime.loadsInBackground  = true;
         runtime.keepsNothing       = arguments.temporary;
         if (std::string problem; !arguments.join.empty() && !runtime.join(arguments.join, arguments.name, problem)) throw std::runtime_error(problem);
         renderer.settings.gameView = true;
 
+        // Where a game waits that has to start again because the graphics card was lost.
+        const std::string saves = savedGamesFolder(project, path, finished), waiting = files::toUtf8(files::toPath(saves) / "again");
+        constexpr const char* kAgain = "again";
+        if (arguments.again) {
+            Runtime::keepSaves(waiting, project.folder);
+            std::string problem;
+            if (SavedGames(waiting).exists(kAgain) && !runtime.loadGame(kAgain, problem)) log.add(problem);
+            std::filesystem::remove_all(files::toPath(waiting), ec);
+            Runtime::keepSaves(saves, project.folder);
+        }
+        const auto began = std::chrono::steady_clock::now();
+
         bool     escape = false, clicked = true, free = false;  // free: the user wants the pointer
         uint64_t told   = 0;
         auto last = std::chrono::steady_clock::now();
+        try {
         while (!window.shouldClose() && !runtime.quitRequested()) {
             window.pollEvents();
             display.apply(runtime.settings());
@@ -283,8 +322,21 @@ int main(int argc, char** argv) {
             tell(runtime, told, log);
 
             renderer.settings.hidden = runtime.cameras().hiddenNow(scene);
-            renderer.drawFrame(scene, camera, runtime.particles(), {runtime.layoutUi().draw(scene, {0.0f, 0.0f}), {{0, 0}, size}}, nullptr);
+            renderer.drawFrame(scene, camera, runtime.particles(), {runtime.drawUi({0.0f, 0.0f}), {{0, 0}, size}}, nullptr);
             display.wait();
+        }
+        } catch (const DeviceLost& e) {
+            // A new device needs everything on the graphics card anew, which is what a new start does. Not again and again, though.
+            if (arguments.again && std::chrono::steady_clock::now() - began < std::chrono::minutes(1)) throw;
+            log.add(std::string(e.what()) + "; the game starts again");
+            std::string problem;
+            if (runtime.session().state() == network::Session::State::Off) {  // others don't wait
+                Runtime::keepSaves(waiting, project.folder);
+                if (!runtime.saveGame(kAgain, problem)) log.add("It cannot go on where it was: " + problem);
+            }
+            if (!arguments.temporary) runtime.saveSettings();
+            if (!startAgain(files::arguments(argc, argv))) throw;
+            std::_Exit(1);  // without the usual clean-up, which could wait for the graphics card forever
         }
         vkDeviceWaitIdle(context.device);
     } catch (const std::exception& e) {

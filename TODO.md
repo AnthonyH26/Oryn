@@ -120,7 +120,7 @@ and line, a time limit, functions that wait and fade with `yield`, lists and cho
 
 ### Scripts as graphs
 
-Done: scripts drawn with nodes and lines, which become Python: 154 nodes, an editor with search, undo and a view of the Python, errors that name the node, values in the Inspector,
+Done: scripts drawn with nodes and lines, which become Python: 155 nodes, an editor with search, undo and a view of the Python, errors that name the node, values in the Inspector,
 changes while the game runs, saved games, finished games, tools for agents, and seeing a graph run: which nodes are done, how often, and with which values.
 
 - [ ] **Stopping at a node**, and going on from there step by step.
@@ -137,10 +137,9 @@ Done: every push is built and tested on GitHub, in Release and Debug; measuring 
 ### Projects and standalone builds
 
 Done: project folders with settings, recent files and tools for agents; `Editor/`, `Runtime/` and `Plugins/`; finished games with only the assets that are
-used, prepared for fast loading; going from scene to scene.
+used, prepared for fast loading; going from scene to scene with a loading screen; an icon, version and author; and a new start where the game was after a lost graphics device.
 
-- [ ] **Icon and details** (version, author) of the program of a finished game.
-- [ ] **Loading screen**: the game stands still while it loads another scene.
+- [ ] **The first scene** of a finished game loads before its window shows anything.
 - [ ] **One file for the assets**, instead of a folder that anyone can look into. Sounds and scripts are copied as they are.
 - [ ] **Settings of plugins in projects**: only once there are plugins for games. A project must not be able to switch on the agent server.
 - [ ] **C++ code of a project**: `game/` belongs to the engine folder and is in every game that is built with it.
@@ -158,22 +157,19 @@ that says what was done and whether an agent did it. Files that are renamed or m
 Done: flying, orbiting, a speed for each project, placing the camera as an agent, keeping unsaved changes, an error log, and a new start after a lost graphics device.
 
 - [ ] **Undo steps after a crash**: only the scene comes back, not what could be undone.
-- [ ] **Finished games** close with a message when the graphics device is lost; they could start again as well.
 
 ### Game settings and collision shapes
 
-Done: settings that each project chooses and each player keeps (display, volumes, camera, keys, and those of the game itself), a menu made of ordinary parts,
+Done: settings that each project chooses and each player keeps (display, volumes, camera, keys with a second one for each action, language, and those of the game itself), a menu made of ordinary parts,
 the outlines of all collision shapes, shapes of their own for bodies, and bodies that cannot move or turn along some axes.
 
 - [ ] **Full screen in another resolution** has not been tried on a real screen yet, only the one of the desktop.
-- [ ] **Two keys for one action** in the settings menu: players can change each key that is there, but not add one.
 
 ### Building blocks for games
 
-Done: menus and displays, particles on the GPU, walkable ground with characters that find their way, saved games, joints and collision layers.
+Done: menus and displays with text fields, fonts of your own and lists that scroll, texts in several languages, particles on the GPU, walkable ground with characters that find their way, saved games, joints and collision layers.
 
-- [ ] **Menus**: fonts of your own, lists that scroll, and fields to type text into.
-- [ ] **Languages**: texts of a game in a table, with one column for each language.
+- [ ] **Writing from right to left** (Arabic, Hebrew) and letters that join (Hindi) in menus, and typing Chinese, Japanese or Korean into text fields.
 - [ ] **Vehicles**: wheels can be built from hinges with motors, but there is no suspension, tyre grip or steering made for cars.
 - [ ] **Ways that need more than walking**: jumping over gaps, ladders, doors.
 - [ ] **Changes to a game after it was saved**: a saved game has the objects as they were, so an update of a level doesn't reach old saves.

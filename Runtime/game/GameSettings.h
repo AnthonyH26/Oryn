@@ -45,7 +45,9 @@ public:
     static constexpr const char* kInvertY     = "invert_y";
     static constexpr const char* kVibration   = "vibration";  // of gamepads
     static constexpr const char* kKeys        = "keys";
+    static constexpr const char* kLanguage    = "language";  // only in projects with a table of texts; "Automatic" = that of Windows
     static constexpr const char* kAutomatic   = "Automatic";
+    static constexpr const char* kSecond      = "#2";  // see key()
     static std::vector<GameSetting>   builtIn();                         // which players cannot change
     static std::optional<GameSetting> builtIn(const std::string& name);  // also for other groups of sounds
     // Everything that a game has, if its project says this. Without a project, players can change all that the engine knows.
@@ -68,10 +70,14 @@ public:
     bool next(const std::string& name, std::string& problem);  // the next one of the options, or the other of on and off
     void reset();                                              // everything, also the keys
 
-    // Keys are named by the action and the key that belongs to it in the input mapping, such as "Jump/Space".
+    // Keys are named by the action and the key that belongs to it in the input mapping, such as "Jump/Space". "Jump/Space#2" is a second key
+    // that does the same. There is none at first.
     std::optional<InputSource> key(const std::string& binding, const InputMap& map) const;
+    // The key in the input mapping that this is about, also for a second one that isn't there yet.
+    static std::optional<InputSource> original(const std::string& binding, const InputMap& map);
     // If another action uses it already, that one gets the old key instead.
     bool     setKey(const std::string& binding, InputSource key, const InputMap& map, std::string& problem);
+    bool     clearKey(const std::string& binding);  // only second keys; false if there is none
     bool     keysChanged() const { return !keys_.empty(); }
     InputMap applied(const InputMap& map) const;
     static bool sameDevice(InputSource a, InputSource b);  // whether one can take the place of the other

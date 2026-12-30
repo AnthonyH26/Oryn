@@ -274,6 +274,7 @@ add_library(assets STATIC
     Runtime/assets/Files.cpp
     Runtime/assets/Image.cpp
     Runtime/assets/Sound.cpp
+    Runtime/assets/FontFile.cpp
     Runtime/assets/Prepared.cpp
     Runtime/assets/TextureCache.cpp
     Runtime/assets/Compression.cpp
@@ -365,6 +366,7 @@ endfunction()
 add_library(runtime STATIC
     Runtime/game/Input.cpp
     Runtime/game/GameSettings.cpp
+    Runtime/game/Texts.cpp
     Runtime/animation/Animation.cpp
     Runtime/audio/SoundLibrary.cpp
     Runtime/audio/AudioMixer.cpp
@@ -374,10 +376,12 @@ add_library(runtime STATIC
     Runtime/runtime/Runtime.cpp
     Runtime/runtime/SharedWorld.cpp
     Runtime/runtime/Areas.cpp
+    Runtime/runtime/LoadingScreen.cpp
     Runtime/scene/AssetUse.cpp
     Runtime/scene/SplitAreas.cpp
     Runtime/runtime/TestPlayers.cpp
     Runtime/runtime/SavedGames.cpp
+    Runtime/project/GameTexts.cpp
     Runtime/project/Moves.cpp
     Runtime/script/Graph.cpp
     Runtime/project/Project.cpp
@@ -517,7 +521,7 @@ file(CONFIGURE OUTPUT ${REDIST_FILES}/licences.txt CONTENT "${LICENCES}" @ONLY)
 # Making a finished game from a project: only for the editor and the tests.
 add_library(bc7enc STATIC ${bc7enc_SOURCE_DIR}/bc7enc.c)
 target_include_directories(bc7enc SYSTEM PUBLIC ${bc7enc_SOURCE_DIR})
-add_library(building STATIC Editor/build/GameBuilder.cpp Editor/build/PrepareAssets.cpp Editor/build/TextureCompressor.cpp)
+add_library(building STATIC Editor/build/GameBuilder.cpp Editor/build/PrepareAssets.cpp Editor/build/ProgramDetails.cpp Editor/build/TextureCompressor.cpp)
 engine_settings(building)
 target_include_directories(building PUBLIC Editor)
 target_link_libraries(building PUBLIC runtime PRIVATE bc7enc meshoptimizer)
@@ -557,6 +561,7 @@ add_executable(VulkanEngine
     Editor/editor/EditorSound.cpp
     Editor/editor/EditorTerrain.cpp
     Editor/editor/EditorBlocks.cpp
+    Editor/editor/EditorTexts.cpp
     Editor/editor/EditorSelection.cpp
     Editor/editor/EditorScripts.cpp
     Editor/editor/EditorProject.cpp
@@ -623,7 +628,7 @@ target_include_directories(engine_tests SYSTEM PRIVATE ${bc7enc_SOURCE_DIR})  # 
 target_sources(engine_tests PRIVATE ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
 target_include_directories(engine_tests PRIVATE Editor)
 target_include_directories(engine_tests SYSTEM PRIVATE ${httplib_SOURCE_DIR})
-target_link_libraries(engine_tests PRIVATE runtime agent building webp
+target_link_libraries(engine_tests PRIVATE runtime agent building webp $<$<PLATFORM_ID:Windows>:version>
     GameNetworkingSockets::static   # to send damaged messages
     meshoptimizer draco::draco)     # to make compressed test files
 use_python(engine_tests)

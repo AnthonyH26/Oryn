@@ -65,8 +65,8 @@ struct AssetLoader::State {
     }
 };
 
-AssetLoader::AssetLoader() : state_(std::make_unique<State>()) {
-    const int threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 1, 4);
+AssetLoader::AssetLoader(int threads) : state_(std::make_unique<State>()) {
+    if (threads <= 0) threads = std::clamp(static_cast<int>(std::thread::hardware_concurrency()) / 4, 1, 4);
     for (int i = 0; i < threads; ++i) state_->threads.emplace_back([s = state_.get()] { s->work(); });
 }
 

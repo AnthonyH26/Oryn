@@ -271,6 +271,9 @@ public:
     // says which ones players can change. They are kept for each player, apart from saved games, and changes cause the event Setting.
     // The engine sees to its own at once. Window, resolution, vertical sync and frame rate only change in the finished game.
     const GameSettings&        settings() const;
+    // What a text is called in the language of the player; the text itself if the project's table doesn't have it. Menus do this by themselves.
+    const std::string&         translate(const std::string& text) const;
+    const std::string&         language() const;  // as in the table; "" without one
     std::optional<ScriptValue> setting(const std::string& name) const;
     bool                       setSetting(const std::string& name, const ScriptValue& value);  // false if players cannot change it, or not to this
     void                       resetSettings();

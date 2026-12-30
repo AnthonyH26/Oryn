@@ -148,6 +148,10 @@ computer with Windows and a graphics card for Vulkan 1.3; nothing has to be inst
   brings back the scene that you were editing.
 - **Licences** of the libraries are in `licences.txt`. Texts such as `mannequin_license.txt` beside an asset come along with it. The scripts are in the game as readable files.
 - **Errors** of a finished game are written to `%LOCALAPPDATA%\<name>\errors.txt`.
+- **Icon and details**: *Icon*, *Version* and *Author* in *View > Project* are what Windows shows about the program, in the Explorer, the taskbar and its properties.
+- **A loading screen**: files of the next scene are read on other threads (`Runtime/runtime/LoadingScreen.*`), while a bar shows how far it is, or a prefab of your own. In a test with 16 noisy PNG files of 4096 x 4096, the slowest picture took 42 ms;
+  before, the window stood still until all of them were read. What takes less than a quarter of a second shows none.
+- **A lost graphics card**, such as after an update of its driver: the game starts again by itself and goes on where it was, unless it was connected to others.
 - **Safe to repeat**: a build only replaces files that an earlier one has made, and refuses folders with other things in them.
 
 A project file never switches on plugins, such as the server for agents: that stays a choice of the person at the computer. Files outside of the project folder can be
@@ -326,6 +330,7 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 
 - **A menu**: *UI > Settings menu* in the Hierarchy makes one with everything that is ticked. It works without a script, and consists of ordinary panels, sliders and buttons to change as you like: their
   *Setting* says what they show and change. A script opens it with `game.find("Settings Menu").ui.visible = True`.
+- **Keys**: each action has room for a second key in that menu; Backspace takes it away again. Long lists scroll.
 - **In scripts**: `game.settings["volume"] = 0.5`, `game.settings["difficulty"]`, and `on_setting` when something has changed. `Game::setting` and `Game::setSetting` in C++.
 - **Kept for each player** in `%LOCALAPPDATA%\<name>\settings.json`, apart from saved games. Only what differs from the project is in it. While you test in the editor, your changes go to
   `%LOCALAPPDATA%\Oryn Editor\player settings`; *Forget what I have set* deletes them.
@@ -337,6 +342,12 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.
 - **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.
+
+## Languages
+
+*View > Languages* makes a table of the texts in a game, with a column for each language: a `.csv` file, so spreadsheets and translators can work on it, too. *Find texts* collects what menus and scripts say. A game
+starts in the language of the player's Windows if the table has it, and the settings menu has a *Language* once players may choose. Menus look up whole texts by themselves; scripts write `game.translate("Points: {}").format(points)`.
+What isn't translated stays as it is. Chinese, Japanese, Korean, Thai and others come from the fonts of Windows. Scripts that are written from right to left, and those whose letters join, are not supported.
 
 ## Playing together
 
@@ -369,6 +380,8 @@ toggles, bars and text fields. One within another in the hierarchy also lies wit
 
 - **Sizes** are in units of which the screen is always 1080 high, so a menu looks the same on every screen. The nine squares under *Place* choose the edge or corner that it keeps to.
 - **In the editor** they can be selected and dragged in the viewport; *View > Game UI* hides them.
+- **Lists that scroll**: a panel with *Scroll* and a size of its own, by mouse wheel, by dragging its bar, or by going through it with keys or a gamepad.
+- **Fonts**: drop a `.ttf` or `.otf` file into the assets and choose it under *Font*. Letters that it doesn't have come from the usual one.
 - **Clicks** call `on_click` in a script on the button or on anything above it, sliders and toggles `on_change`, and so do text fields while the player writes; Enter then calls `on_click`. The mouse, the keyboard (arrows and Enter) and a gamepad all work.
   While something can be clicked, the pointer is free and doesn't turn the view. `entity.ui.visible = False` closes a menu, `game.time_scale = 0` pauses the game.
 
@@ -586,6 +599,7 @@ a project run before anything is played. What you lock, agents cannot change.
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
 | `add_settings_menu`, `player_settings` | A menu for what players can change (which `set_project` decides), and what the player has set |
+| `texts` | What the texts of the game are called in other languages: finding them, translating them, and what is missing |
 | `copy_entities`, `paste_entities` | Copies entities into another scene or project |
 | `undo_list` | What each edit has done, and who made it; `undo` goes to any of them |
 | `undo`, `redo`, `new_scene`, `open_scene`, `save_scene`, `recover_scene` | History and files |
@@ -666,6 +680,10 @@ is reported. Results are only compared with those of the same computer, driver a
 | `Runtime/navigation/` | Walkable ground and paths (Recast/Detour), and those who walk on it |
 | `Runtime/particles/`, `shaders/particles.*` | How many particles are born and when; moving and drawing them on the GPU |
 | `Runtime/ui/`, `shaders/ui.*` | Menus and displays of games: layout, input, text, the settings menu |
+| `Runtime/game/Texts.*`, `Runtime/project/GameTexts.*`, `Editor/editor/EditorTexts.cpp` | The table of texts in several languages, finding what belongs into it, and its window |
+| `Runtime/assets/FontFile.*` | Font files: shapes of letters, and their distances |
+| `Runtime/runtime/LoadingScreen.*` | Reading the next scene in the background, and what is seen meanwhile |
+| `Editor/build/ProgramDetails.*` | Icon, version and author of a finished program |
 | `Runtime/game/GameSettings.*`, `Runtime/core/Display.*` | What players can set, and where it is kept; doing what it says with the window and the frame rate |
 | `Runtime/runtime/` | `Runtime`, which brings everything in a running game together, and saved games |
 | `Editor/editor/EditorBlocks.cpp` | Inspector and windows for joints, layers, navigation, particles, menus and saved games |

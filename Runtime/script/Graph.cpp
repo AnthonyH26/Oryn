@@ -185,6 +185,7 @@ const std::pair<const char*, std::vector<Row>> kTable[] = {
         {'v', "mix_vectors", "Mix vectors", "a:vector, b:vector, part:number=0.5", "vector:vector=$", "{a}.lerp({b}, {part})", "0 is a, 1 is b. Also for colours"},
     }},
     {"Texts", {
+        {'v', "translate", "Translate", "text:text!", "text:text=$", "game.translate({text})", "Into the language of the player, from the table of the project (View > Languages). Menus do this by themselves with whole texts"},
         {'v', "join", "Join texts", "a:text, b:text, c:text", "text:text=$", "", ""},
         {'v', "number_text", "Number as text", "number:number, decimals:number!=0", "text:text=$", "f\"{{number}:.{int({decimals})}f}\"", ""},
         {'v', "contains", "Contains", "text:text, part:text", "yes:bool=$", "{part} in {text}", ""},

@@ -442,6 +442,9 @@ Plan plan(const Project& project, const std::string& requested, const std::strin
         if (!relative.empty() && now != before) relative = project.relative(now);
     };
     correct(plan.project.startScene);
+    correct(plan.project.texts);
+    correct(plan.project.icon);
+    correct(plan.project.loadingScreen);
     for (std::string& s : plan.project.include) correct(s);
     for (std::string& s : plan.project.leaveOut) correct(s);
     return plan;

@@ -1,5 +1,6 @@
 #include "assets/AssetDatabase.h"
 
+#include "assets/FontFile.h"
 #include "assets/ModelImporter.h"
 #include "assets/Sound.h"
 #include "core/Jobs.h"
@@ -145,7 +146,7 @@ std::vector<std::string> AssetDatabase::update() {
             a.path     = s.path;
             const auto rel = files::toPath(s.path).lexically_relative(root).generic_u8string();
             a.name     = std::string(rel.begin(), rel.end());
-            a.type     = isModelFile(s.path) ? AssetType::Model : isSoundFile(s.path) ? AssetType::Sound : isScriptFile(s.path) ? AssetType::Script : files::extension(s.path) == ".prefab" ? AssetType::Prefab : files::extension(s.path) == ".material" ? AssetType::Material : AssetType::Texture;
+            a.type     = isModelFile(s.path) ? AssetType::Model : isSoundFile(s.path) ? AssetType::Sound : isScriptFile(s.path) ? AssetType::Script : isFontFile(s.path) ? AssetType::Font : files::extension(s.path) == ".prefab" ? AssetType::Prefab : files::extension(s.path) == ".material" ? AssetType::Material : AssetType::Texture;
             if (a.type == AssetType::Script) a.state = AssetInfo::State::Ready;  // have no preview
             a.fileSize = s.size;
             assets_.push_back(std::move(a));
@@ -219,7 +220,7 @@ void AssetDatabase::work(Shared& shared) {
                     continue;
                 }
                 const std::string path = files::normalized(files::toUtf8(it->path()));
-                if (name[0] == '.' || !(isModelFile(path) || isTextureFile(path) || isSoundFile(path) || isScriptFile(path) || files::extension(path) == ".prefab" || files::extension(path) == ".material" || isCompanion(path))) continue;
+                if (name[0] == '.' || !(isModelFile(path) || isTextureFile(path) || isSoundFile(path) || isScriptFile(path) || isFontFile(path) || files::extension(path) == ".prefab" || files::extension(path) == ".material" || isCompanion(path))) continue;
                 if (now.size() >= kMaxFiles) { truncated = true; break; }
                 now[path] = files::stamp(path);
             }

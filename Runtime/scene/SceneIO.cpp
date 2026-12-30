@@ -12,6 +12,7 @@
 #include "scene/Prefabs.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
+#include "ui/Font.h"
 
 #include <algorithm>
 #include <cmath>
@@ -613,6 +614,9 @@ json toJson(const UiElement& c, const std::filesystem::path& dir) {
     j["text"]      = c.text;
     j["textColor"] = SceneJson::toJson(c.textColor);
     j["fontSize"]  = c.fontSize;
+    if (!c.font.empty()) j["font"] = relativePath(c.font, dir);
+    if (c.kind == Kind::Panel) j["scroll"] = c.scroll;
+    if (c.scroll) j["scrolled"] = c.scrolled;
     j["align"]     = alignName(static_cast<int>(c.align));
     if (c.kind == Kind::Slider || c.kind == Kind::Bar || c.kind == Kind::Toggle) {
         j["value"]     = c.value;
@@ -645,6 +649,15 @@ void read(const json& j, UiElement& c, Context& ctx) {
     SceneJson::read(j, "textColor", c.textColor);
     SceneJson::read(j, "fontSize", c.fontSize, 1.0f, 1000.0f);
     readEnum(j, "align", c.align, alignName);
+    read(j, "scroll", c.scroll);
+    SceneJson::read(j, "scrolled", c.scrolled, 0.0f, 1e9f);
+    if (j.contains("font")) {
+        std::string path, error;
+        read(j, "font", path);
+        c.font   = path.empty() ? "" : absolutePath(path, ctx.dir);
+        c.fontId = assets::Later::now() ? 0 : font::load(c.font, error);
+        if (!error.empty()) ctx.warning = "Font \"" + path + "\" is missing or unreadable: " + error;
+    }
     if (j.contains("image")) {
         std::string path, error;
         read(j, "image", path);
@@ -1547,7 +1560,7 @@ void SceneJson::forEachFile(json& scene, const std::function<void(FileUse, json&
                 for (json& layer : *layers) for (const MapKey& k : kLayerMaps) visit(k.slot == TextureSlot::Color ? FileUse::ColorMap : FileUse::DataMap, layer, k.key);
             }
         }
-        if (const auto ui = item.find("ui"); ui != item.end()) visit(FileUse::ColorMap, *ui, "image");
+        if (const auto ui = item.find("ui"); ui != item.end()) visit(FileUse::ColorMap, *ui, "image"), visit(FileUse::Font, *ui, "font");
         if (const auto particles = item.find("particles"); particles != item.end()) visit(FileUse::ColorMap, *particles, "texture");
         if (json* files = list(item, "animation", "clipFiles")) {
             for (json& path : *files) if (path.is_string() && !path.get_ref<const std::string&>().empty()) f(FileUse::Clips, path, *files);
@@ -1579,6 +1592,27 @@ json SceneJson::toJson(const SceneState& state, const std::filesystem::path& dir
     return j;
 }
 
+namespace {
+// Everything that is in no area: their places in the list.
+std::vector<size_t> outsideAreas(const std::vector<EntityData>& entities) {
+    std::unordered_map<EntityId, size_t> at;
+    for (size_t i = 0; i < entities.size(); ++i) at.emplace(entities[i].id, i);
+    std::vector<size_t> places;
+    for (size_t i = 0; i < entities.size(); ++i) {
+        bool   inside = false;
+        size_t x      = i;
+        for (int depth = 0; depth < 1000 && !inside && entities[x].parent; ++depth) {
+            const auto up = at.find(entities[x].parent);
+            if (up == at.end()) break;
+            x      = up->second;
+            inside = entities[x].get<Area>().has_value();
+        }
+        if (!inside) places.push_back(i);
+    }
+    return places;
+}
+}  // namespace
+
 void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& dir, std::string& warning, bool areasLater) {
     if (!j.is_object() || !j.contains("entities")) throw std::runtime_error("this is not a scene file");
     const int version = j.value("version", 1);
@@ -1590,7 +1624,7 @@ void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& di
     if (areasLater) later.emplace();
 
     // Read all models and textures at once on all cores. Reading the entities below then finds them.
-    if (!areasLater) {
+    if (!areasLater && !assets::Later::now()) {
         std::set<std::string>                  models, clips, sounds;
         std::set<std::pair<std::string, bool>> textures;
         forEachFile(j, [&](FileUse use, json& value, json&) {
@@ -1630,24 +1664,9 @@ void SceneJson::read(json& j, SceneState& state, const std::filesystem::path& di
     prefabs::bringUpToDate(loaded.entities, dir, warning);
     if (areasLater) {
         later.reset();
-        // Everything that is in no area.
-        std::unordered_map<EntityId, size_t> at;
-        for (size_t i = 0; i < loaded.entities.size(); ++i) at.emplace(loaded.entities[i].id, i);
-        std::vector<EntityData> now;
-        std::vector<size_t>     places;
-        for (size_t i = 0; i < loaded.entities.size(); ++i) {
-            bool   inside = false;
-            size_t x      = i;
-            for (int depth = 0; depth < 1000 && !inside && loaded.entities[x].parent; ++depth) {
-                const auto up = at.find(loaded.entities[x].parent);
-                if (up == at.end()) break;
-                x      = up->second;
-                inside = loaded.entities[x].get<Area>().has_value();
-            }
-            if (inside) continue;
-            places.push_back(i);
-            now.push_back(std::move(loaded.entities[i]));
-        }
+        std::vector<EntityData>   now;
+        const std::vector<size_t> places = outsideAreas(loaded.entities);
+        for (const size_t i : places) now.push_back(std::move(loaded.entities[i]));
         assets::resolve(now, warning);
         for (size_t i = 0; i < places.size(); ++i) loaded.entities[places[i]] = std::move(now[i]);
     }
@@ -1698,6 +1717,25 @@ bool saveScene(const std::string& path, const SceneState& state, const Camera& c
     } catch (const std::exception& e) {
         message = e.what();
         return false;
+    }
+}
+
+assets::Files sceneFiles(const std::string& path, bool areasLater) {
+    try {
+        const std::filesystem::path file = std::filesystem::absolute(MeshLibrary::toPath(path));
+        std::ifstream               in(file, std::ios::binary);
+        json                        j = json::parse(in);
+        if (const auto env = j.find("environment"); env != j.end() && env->is_object()) env->erase("sky");
+        const assets::Later later;
+        SceneState          state;
+        std::string         warning;
+        SceneJson::read(j, state, file.parent_path(), warning);
+        if (!areasLater) return assets::wanted(state.entities);
+        std::vector<EntityData> now;
+        for (const size_t i : outsideAreas(state.entities)) now.push_back(std::move(state.entities[i]));
+        return assets::wanted(now);
+    } catch (const std::exception&) {
+        return {};  // whoever loads it says what is wrong
     }
 }
 

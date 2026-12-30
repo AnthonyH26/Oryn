@@ -2,9 +2,11 @@
 
 #include "assets/AssetDatabase.h"
 #include "assets/Files.h"
+#include "assets/FontFile.h"
 #include "assets/ModelImporter.h"
 #include "assets/Sound.h"
 #include "build/PrepareAssets.h"
+#include "build/ProgramDetails.h"
 #include "core/Jobs.h"
 #include "scene/Materials.h"
 #include "scene/Prefabs.h"
@@ -144,6 +146,8 @@ private:
             scenes_[s] = scene.dump();
             result_.scenes.push_back(s);
         }
+        if (!options_.server && !project_.loadingScreen.empty() && project_.loadingScreen != "none" && !prefab(project_.path(project_.loadingScreen))) note("The loading screen is missing: " + project_.loadingScreen);
+        if (!project_.texts.empty() && !need(project_.path(project_.texts), {.copy = true})) note("The table of texts is missing: " + project_.texts);
         if (!scenes_.count(project_.startScene)) throw std::runtime_error("the start scene is missing: " + project_.startScene);
     }
 
@@ -251,7 +255,7 @@ private:
     }
 
     void guess(const std::string& text, const fs::path& folder) {
-        if (text.empty() || text.size() > 500 || !(isModelFile(text) || isTextureFile(text) || isSoundFile(text) || prefabs::isPrefabFile(text) || materials::isMaterialFile(text))) return;
+        if (text.empty() || text.size() > 500 || !(isModelFile(text) || isTextureFile(text) || isSoundFile(text) || isFontFile(text) || prefabs::isPrefabFile(text) || materials::isMaterialFile(text))) return;
         needAny(files::normalized(utf8(folder / files::toPath(text))), true);
     }
 
@@ -398,6 +402,36 @@ private:
         }
     }
 
+    // The player with the icon and the name of the game, kept as long as nothing of that changes.
+    std::string ownProgram(const std::string& player, const std::string& file) {
+        const files::Stamp made = files::stamp(player);
+        ProgramDetails     d{project_.name, project_.version, project_.author, file, ""};
+        std::string        key = "1|" + std::to_string(made.size) + "|" + std::to_string(made.modified) + "|" + d.name + "|" + d.version + "|" + d.author + "|" + file;
+        if (!project_.icon.empty()) {
+            const std::string icon = project_.path(project_.icon);
+            if (const files::Stamp s = files::stamp(icon); s.modified) d.icon = icon, key += "|" + icon + "|" + std::to_string(s.size) + "|" + std::to_string(s.modified);
+            else note("The icon is missing: " + project_.icon);
+        }
+        const fs::path  folder = files::toPath(options_.cacheFolder) / "programs", kept = folder / (hex(hash(key)) + ".exe"), fresh = folder / (hex(hash(key)) + ".new.exe");
+        std::error_code ec;
+        if (fs::exists(kept, ec)) return utf8(kept);
+        fs::create_directories(folder, ec);
+        fs::copy_file(files::toPath(player), fresh, fs::copy_options::overwrite_existing, ec);
+        if (ec) throw std::runtime_error(utf8(fresh) + " could not be written (" + ec.message() + ")");
+        fs::permissions(fresh, fs::perms::owner_write, fs::perm_options::add, ec);
+        try {
+            writeDetails(utf8(fresh), d);
+        } catch (const std::exception& e) {
+            if (d.icon.empty()) throw;
+            note("The icon could not be used: " + std::string(e.what()));  // a game without it is better than none
+            d.icon.clear();
+            writeDetails(utf8(fresh), d);
+            return utf8(fresh);
+        }
+        fs::rename(fresh, kept, ec);
+        return utf8(ec ? fresh : kept);
+    }
+
     void writeGame() {
         const fs::path    programs = files::toPath(options_.programFolder);
         const std::string data     = std::string(kData) + "/", program = project_.name + (options_.server ? " Server.exe" : ".exe");
@@ -413,7 +447,7 @@ private:
         if (options_.server) known.insert(data + Project::kServer);
         manifest(known);
 
-        copy(utf8(programs / "OrynPlayer.exe"), program);
+        copy(ownProgram(utf8(programs / "OrynPlayer.exe"), program), program);
         for (const auto& entry : fs::directory_iterator(programs)) {
             const std::string name = files::fileName(utf8(entry.path()));
             if (name.starts_with("python3") && files::extension(name) == ".dll") copy(utf8(entry.path()), name);
@@ -431,6 +465,7 @@ private:
         own.file    = Project::kFinished;
         own.include.clear();
         own.leaveOut.clear();
+        own.icon.clear();  // it is in the program
         saveProject(own);
         add(data + Project::kFinished);
         if (options_.server) {

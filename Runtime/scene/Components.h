@@ -456,12 +456,16 @@ struct UiElement {
     Layout    layout  = Layout::Column;
     float     gap     = 16.0f;  // between those within it
     float     padding = 32.0f;  // around them, or around the text
+    bool      scroll  = false;  // if there is more in it than fits, one can scroll: down, or to the right in a row
+    float     scrolled = 0.0f;  // units; more than there is means the end
     glm::vec3 color{0.07f, 0.08f, 0.11f};  // sRGB; multiplied with a picture
     float     opacity = 0.85f;  // of this colour or the picture
     float     radius  = 16.0f;  // of the corners
     std::string text;           // UTF-8
     glm::vec3 textColor{1.0f};  // also of knobs
     float     fontSize = 32.0f;
+    std::string font;           // a font file: absolute, UTF-8; "" = the one of the engine
+    int       fontId = 0;       // see ui/Font.h
     Align     align    = Align::Centre;  // of the text
     std::string image;          // Picture: absolute, UTF-8
     int       imageId = -1;     // of the TextureLibrary

@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-enum class AssetType { Model, Texture, Sound, Script, Prefab, Material };
+enum class AssetType { Model, Texture, Sound, Script, Prefab, Material, Font };
 
 bool isScriptFile(const std::string& path);  // Python, or a graph that becomes that
 

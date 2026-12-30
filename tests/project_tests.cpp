@@ -1,4 +1,5 @@
 // Tests of projects: their settings, going from scene to scene, prepared assets, finished games, and the tools for all that.
+#include "project/GameTexts.h"
 #include "project/Moves.h"
 #include "project/Project.h"
 
@@ -424,6 +425,11 @@ struct GameFixture {
         for (const char* f : {"OrynPlayer.exe", "VulkanEngine.exe", "python314.dll", "python3.dll", "python/python314.zip", "python/oryn.pyi", "redist/licences.txt", "redist/vcruntime140.dll", "editor_trust.json"}) {
             writeFile(dir / "program" / f, std::string("this is ") + f);
         }
+#ifdef _WIN32
+        std::wstring self(32768, L'\0');  // a real program, because an icon and more are written into it
+        self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+        fs::copy_file(self, dir / "program/OrynPlayer.exe", fs::copy_options::overwrite_existing);
+#endif
         Project p = createProject(files::toUtf8(dir), "Test Game");
         auto    put = [&](const std::string& from, const std::string& to) {
             fs::create_directories(files::toPath(p.path(to)).parent_path());
@@ -498,6 +504,139 @@ void testServerBuild() {
     f.options.server = false;  // the game instead, into the same folder
     f.build();
     CHECK(f.has("Test Game.exe") && f.has("game/assets/bricks.png") && !f.has("game/server.txt") && !f.has("Test Game Server.exe"));
+}
+
+// What Windows shows about the finished program.
+void testProgramDetails() {
+#ifdef _WIN32
+    GameFixture f;
+    f.options.project.version = "1.2 beta";
+    f.options.project.author  = "Ada & Ben";
+    f.options.project.icon    = "assets/icon.png";
+    Image wide;
+    wide.width = 300, wide.height = 200;
+    wide.rgba.assign(300 * 200 * 4, 255);
+    const std::vector<uint8_t> png = encodePng(wide);
+    writeFile(files::toPath(f.options.project.path("assets/icon.png")), std::string(png.begin(), png.end()));
+    const auto details = [&](const std::string& program, const wchar_t* what) {
+        const std::wstring path = files::toPath(program).wstring();
+        DWORD              none = 0;
+        std::vector<char>  data(GetFileVersionInfoSizeW(path.c_str(), &none));
+        void*              text = nullptr;
+        UINT               size = 0;
+        if (data.empty() || !GetFileVersionInfoW(path.c_str(), 0, static_cast<DWORD>(data.size()), data.data()) || !VerQueryValueW(data.data(), (std::wstring(L"\\StringFileInfo\\040904B0\\") + what).c_str(), &text, &size) || size == 0) return std::string();
+        return files::toUtf8(std::filesystem::path(static_cast<const wchar_t*>(text)));
+    };
+    const auto icon = [](const std::string& program, int size) {
+        const HMODULE m    = LoadLibraryExW(files::toPath(program).c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
+        const HANDLE  i    = m ? LoadImageW(m, L"GLFW_ICON", IMAGE_ICON, size, size, 0) : nullptr;
+        ICONINFO      info{};
+        BITMAP        map{};
+        if (i && GetIconInfo(static_cast<HICON>(i), &info)) GetObjectW(info.hbmColor, sizeof(map), &map), DeleteObject(info.hbmColor), DeleteObject(info.hbmMask);
+        if (i) DestroyIcon(static_cast<HICON>(i));
+        if (m) FreeLibrary(m);
+        return map.bmWidth;
+    };
+    GameBuildResult r = f.build();
+    CHECK(details(r.program, L"ProductName") == "Test Game" && details(r.program, L"FileDescription") == "Test Game" && details(r.program, L"ProductVersion") == "1.2 beta" && details(r.program, L"CompanyName") == "Ada & Ben" && details(r.program, L"OriginalFilename") == "Test Game.exe");
+    CHECK(icon(r.program, 16) == 16 && icon(r.program, 48) == 48 && icon(r.program, 256) == 256);
+    CHECK(!f.has("game/assets/icon.png") && loadProject(f.options.output + "/game/game.oryn").version == "1.2 beta" && loadProject(f.options.output + "/game/game.oryn").icon.empty());
+    // Without one, and with one that is no picture.
+    f.options.project.icon.clear();
+    f.options.project.author.clear();
+    r = f.build();
+    CHECK(icon(r.program, 48) == 0 && details(r.program, L"CompanyName").empty() && details(r.program, L"ProductVersion") == "1.2 beta");
+    writeFile(files::toPath(f.options.project.path("assets/bad.png")), std::string("no picture"));
+    f.options.project.icon = "assets/bad.png";
+    const size_t notes = r.notes.size();
+    r = f.build();
+    CHECK(r.notes.size() == notes + 1 && icon(r.program, 48) == 0 && details(r.program, L"ProductName") == "Test Game");
+#endif
+}
+
+void testGameTexts() {
+    const fs::path dir = freshDir("project_texts");
+    Project        p   = createProject(files::toUtf8(dir), "Words");
+    const auto     put = [&](const char* file, const std::string& text) {
+        fs::create_directories(files::toPath(p.path(file)).parent_path());
+        writeFile(files::toPath(p.path(file)), text);
+    };
+    const auto ui = [](const char* kind, const char* text, const char* setting = "") { return json{{"ui", {{"kind", kind}, {"text", text}, {"setting", setting}}}}; };
+    put("scenes/A.scene", json{{"version", 6}, {"entities", {ui("button", "Play"), ui("text", "100 %"), ui("field", "Your name"), ui("text", "Volume"), ui("button", "Space", "key:Jump/Space"), {{"id", 9}}}}}.dump());
+    put("scenes/Broken.scene", "{");
+    put("assets/box.prefab", json{{"prefab", 1}, {"entities", {ui("text", "In a box"), ui("text", "Play")}}}.dump());
+    put("assets/a.py", "x = game.translate(\"Points: {}\").format(3)\ny = game.translate( 'It\\'s\\nover')\nz = game.translate(name)\n");
+    put("assets/b.graph", json{{"graph", 1}, {"nodes", {{{"id", 1}, {"kind", "translate"}, {"values", {{"text", "Drawn"}}}}, {{"id", 2}, {"kind", "join"}, {"values", {{"text", "Not this"}}}}}}}.dump());
+    std::set<std::string> found;
+    for (const auto& f : gametexts::all(p)) found.insert(f.text);
+    for (const char* t : {"Play", "Volume", "In a box", "Points: {}", "It's\nover", "Drawn", "On", "Press a key"}) CHECK(found.contains(t));
+    for (const char* t : {"100 %", "Your name", "Space", "Not this", "name"}) CHECK(!found.contains(t));
+    TextTable t;
+    t.languages = {"English", "Deutsch"};
+    t.add("Play").texts[1] = "Spielen";
+    CHECK(gametexts::missing(p, t).size() == found.size() - 1);
+    const Project q = gametexts::write(p, t);
+    CHECK(q.texts == gametexts::kUsual && *q.textTable() == t);
+    t.languages[1] = "English";
+    bool refused = false;
+    try { gametexts::write(p, t); } catch (const std::exception&) { refused = true; }
+    CHECK(refused && q.textTable()->languages[1] == "Deutsch");
+    for (const auto change : {+[](Project& x) { x.texts = "../a.csv"; }, +[](Project& x) { x.texts = "assets/a.txt"; }, +[](Project& x) { x.loadingScreen = "assets/a.png"; }, +[](Project& x) { x.icon = "assets/a.exe"; }}) {
+        Project bad = q;
+        change(bad);
+        CHECK(!projectProblem(bad).empty());
+    }
+}
+
+// The next scene is read in the background, while a picture shows how far it is.
+void testLoadingScreen() {
+    const fs::path dir   = freshDir("project_loading");
+    const auto     scene = [&](const char* name, json entities) { writeFile(dir / name, json{{"version", 6}, {"entities", std::move(entities)}}.dump()); };
+    fs::copy_file(files::toPath(shipped("models/crate.glb")), dir / "crate.glb");
+    scene("one.scene", {{{"id", 1}, {"name", "One"}}});
+    scene("two.scene", {{{"id", 1}, {"name", "Crate"}, {"mesh", {{"model", "crate.glb"}}}}, {{"id", 2}, {"name", "Text"}, {"ui", {{"kind", "text"}, {"text", "Hello"}}}}});
+    writeFile(dir / "wait.prefab", json{{"prefab", 1}, {"version", 6}, {"next", 3}, {"entities", {{{"id", 1}, {"name", "Screen"}, {"ui", {{"kind", "panel"}, {"stretch", {1, 1}}}}}, {{"id", 2}, {"name", "How far"}, {"parent", 1}, {"ui", {{"kind", "text"}, {"setting", "loading"}}}}}}}.dump());
+    const std::string two = files::toUtf8(dir / "two.scene");
+    const auto        needed = sceneFiles(two, true);
+    CHECK(needed.models.size() == 1 && !MeshLibrary::loaded(*needed.models.begin()) && sceneFiles(files::toUtf8(dir / "no.scene"), true).models.empty());
+    {
+        LoadingScreen screen(two, files::toUtf8(dir / "wait.prefab"), true);
+        CHECK(!screen.shown() && screen.progress() == 0.0f);
+        const auto characters = [&] {
+            size_t n = 0;
+            for (const UiQuad& q : screen.draw({1920, 1080}, {0, 0}, {})) n += q.params.y == UiQuad::Character;
+            return n;
+        };
+        CHECK(characters() == 2);  // 0 %, without the space
+        int frames = 0;
+        for (; !screen.update(0.1f) && frames < 2000; ++frames) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK(frames < 2000 && screen.progress() == 1.0f && characters() == 4 && MeshLibrary::loaded(*needed.models.begin()));
+        LoadingScreen none(two, LoadingScreen::kNone, true), simple(two, files::toUtf8(dir / "gone.prefab"), true);
+        CHECK(none.update(1.0f) && !none.shown() && !simple.draw({1920, 1080}, {0, 0}, {}).empty());
+    }
+
+    Scene       s;
+    Camera      camera;
+    SceneState  state;
+    std::string message;
+    CHECK(loadScene(files::toUtf8(dir / "one.scene"), state, camera, message));
+    s.load(std::move(state));
+    Runtime game(s, camera, nullptr, files::toUtf8(dir / "one.scene"));
+    game.loadsInBackground = true;
+    CHECK(game.game().loadScene("two"));
+    game.update(0.02f, {});
+    CHECK(game.loading() && game.sceneChanges() == 0 && s.name(s.entities()[0]) == "One");
+    for (int i = 0; i < 2000 && game.loading(); ++i) game.update(0.02f, {});
+    CHECK(!game.loading() && game.sceneChanges() == 1 && s.entities().size() == 2);
+    // Exact steps, such as those of tests, don't wait for it.
+    CHECK(game.game().loadScene("one"));
+    game.update(0.02f, {});
+    CHECK(game.loading());
+    game.step(0.02f, {});
+    CHECK(!game.loading() && s.name(s.entities()[0]) == "One");
+    CHECK(game.game().loadScene("two"));
+    game.step(0.02f, {});
+    CHECK(!game.loading() && game.game().scene() == "two");
 }
 
 // Placed copies are complete in the scene; the file is only there if a script names it, with everything it uses itself.
@@ -754,6 +893,18 @@ void testProjectTools() {
     CHECK(call("set_project", {{"multiplayer", {{"kind", "both"}, {"maxPlayers", 4}}}}) && last["multiplayer"]["maxPlayers"] == 4 && last["multiplayer"]["port"] == 7777 && host.open.multiplayer.dedicated());
     CHECK(loadProject(host.open.filePath()) == host.open);
     for (const json& bad : {json{{"kind", "all"}}, json{{"maxPlayers", 1}}, json{{"maxPlayers", 99}}, json{{"port", 80}}, json{{"version", ""}}, json{{"version", "a\nb"}}}) CHECK(!call("set_project", {{"multiplayer", bad}}));
+    // The finished program, and languages.
+    CHECK(call("set_project", {{"version", "1.1"}, {"author", "Ada"}, {"loadingScreen", "none"}}) && last["version"] == "1.1" && last["loadingScreen"] == "none" && host.open.author == "Ada");
+    CHECK(!call("set_project", {{"icon", "assets/none.png"}}) && !call("set_project", {{"loadingScreen", "scenes/a.scene"}}) && call("set_project", {{"loadingScreen", ""}}));
+    CHECK(call("texts", json::object()) && last["rows"] == 0 && last.contains("note") && host.open.texts.empty());
+    writeFile(files::toPath(host.open.path("assets/say.py")), std::string("game.translate('Play')\n"));
+    CHECK(call("texts", {{"languages", {"English", "Deutsch"}}, {"find", true}}) && last["found"].size() == 1 && last["missing"]["Deutsch"] == 1 && host.open.texts == "assets/texts.csv");
+    CHECK(call("texts", {{"set", {{{"text", "Play"}, {"Deutsch", "Spielen"}}, {{"text", "Stop"}}}}}) && last["rows"] == 2 && last["missing"]["Deutsch"] == 1);
+    CHECK(call("texts", {{"missing", "Deutsch"}}) && last["texts"].size() == 1 && last["texts"][0]["text"] == "Stop" && call("texts", {{"search", "piel"}}) && last["texts"][0]["Deutsch"] == "Spielen");
+    for (const json& bad : {json{{"set", {{{"text", "Play"}, {"Klingon", "x"}}}}}, json{{"set", {{{"Deutsch", "x"}}}}}, json{{"remove", {"Nothing"}}}, json{{"removeLanguages", {"English"}}}, json{{"missing", "Klingon"}}}) CHECK(!call("texts", bad) && host.open.textTable()->rows.size() == 2);
+    CHECK(call("set_project", {{"settings", {{{"name", "language"}, {"players", true}}}}}) && call("player_settings", {{"set", {{"language", "Deutsch"}}}}) && last["settings"]["language"] == "Deutsch" && !call("player_settings", {{"set", {{"language", "Klingon"}}}}));
+    CHECK(call("player_settings", {{"keys", {{"Jump/Space#2", "F"}}}}) && last["keys"]["Jump/Space#2"] == "F" && call("player_settings", {{"keys", {{"Jump/Space#2", ""}}}}) && last["keys"].empty());
+    CHECK(call("texts", {{"remove", {"Stop"}}, {"removeLanguages", {"Deutsch"}}}) && last["languages"].size() == 1 && last["rows"] == 1);
     CHECK(call("open_project", {{"path", host.open.filePath()}}) && !call("open_project", {{"path", host.open.folder}}) && !call("open_project", {{"path", files::toUtf8(dir / "none.oryn")}}));
 
     for (const char* bad : {"../out", "C:/out"}) CHECK(!call("build_game", {{"folder", bad}}) && host.made.number == 0);
@@ -1016,6 +1167,9 @@ void testProject() {
     testPrepared();
     testBuild();
     testServerBuild();
+    testProgramDetails();
+    testGameTexts();
+    testLoadingScreen();
     testPrefabBuild();
     testProjectTools();
 }

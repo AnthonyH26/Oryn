@@ -46,6 +46,14 @@ struct SettingsPlace {
     std::vector<GameSetting> all = Project{}.allSettings();
     std::string              file;
 };
+std::string& loadingDesign() {
+    static std::string design;
+    return design;
+}
+std::string& textsFile() {
+    static std::string file;
+    return file;
+}
 SettingsPlace& settingsPlace() {
     static SettingsPlace s;
     return s;
@@ -191,6 +199,15 @@ void Runtime::tell(const std::vector<std::string>& problems) {
     for (const std::string& p : problems) game_.log(p);
 }
 
+void Runtime::finishLoading() {
+    if (std::exchange(loading_, nullptr)) changeScene();
+}
+
+const std::vector<UiQuad>& Runtime::drawUi(const glm::vec2& origin) {
+    if (loading_ && loading_->shown()) return loading_->draw(screen_, origin, language_);
+    return layoutUi().draw(scene_, origin);
+}
+
 // Between two frames, as game code asked for it. If the file cannot be read, the game goes on as it is.
 void Runtime::changeScene() {
     const std::string path = std::exchange(nextScene_, "");
@@ -228,6 +245,8 @@ void Runtime::changeScene() {
 void Runtime::keepSaves(const std::string& folder, const std::string& root) { saves() = {folder, root}; }
 
 void Runtime::keepSettings(std::vector<GameSetting> settings, const std::string& file) { settingsPlace() = {std::move(settings), file}; }
+void         Runtime::keepLoadingScreen(const std::string& design) { loadingDesign() = design; }
+void         Runtime::keepTexts(const std::string& file) { textsFile() = file; }
 GameSettings Runtime::savedSettings() { return GameSettings(settingsPlace().all, settingsPlace().file); }
 
 void Runtime::keepMultiplayer(const Project::Multiplayer& multiplayer, const std::string& game) { together().settings = multiplayer, together().game = game; }
@@ -311,6 +330,20 @@ bool Runtime::setKey(const std::string& binding, InputSource key, std::string& p
     return ok;
 }
 
+bool Runtime::clearKey(const std::string& binding) {
+    const bool ok = settings_.clearKey(binding);
+    useSettings();
+    return ok;
+}
+
+void Runtime::readTexts() {
+    const auto        table  = texts::load(textsFile());
+    const auto        chosen = settings_.value(GameSettings::kLanguage);
+    const std::string name   = chosen && std::holds_alternative<std::string>(*chosen) ? std::get<std::string>(*chosen) : "";
+    if (table != texts_ || name != languageName_) language_ = texts::Language(texts_ = table, languageName_ = name);
+    ui_.language = &language_;
+}
+
 void Runtime::resetSettings() {
     settings_.reset();
     useSettings();
@@ -327,6 +360,7 @@ void Runtime::useSettings() {
     }
     std::erase_if(volumes, [](const auto& v) { return v.second == 1.0f; });
     audio_->setPlayerVolumes(std::move(volumes));
+    readTexts();
     for (const std::string& name : settings_.takeChanges()) {
         oryn::Event e;
         e.type = oryn::Event::Type::Setting;
@@ -338,14 +372,14 @@ void Runtime::useSettings() {
 
 void Runtime::showSettings() {
     for (const auto [e, ui] : scene_.registry().view<UiElement>().each()) {
-        if (ui.setting.empty() || ui.setting == "defaults" || ui.setting == "close") continue;
+        if (ui.setting.empty() || ui.setting == "defaults" || ui.setting == "close" || ui.setting == LoadingScreen::kLink) continue;
         std::string text;
         bool        usable = false;
         if (ui.setting.starts_with("key:")) {
             const GameSetting* keys = settings_.find(GameSettings::kKeys);
             const auto         key  = settings_.key(ui.setting.substr(4), scene_.environment.input);
-            usable                  = keys && keys->players && key;
-            text                    = listening_ && listening_ == scene_.id(e) ? "Press a key" : key ? inputSourceLabel(*key) : "";
+            usable                  = keys && keys->players && GameSettings::original(ui.setting.substr(4), scene_.environment.input);
+            text                    = listening_ && listening_ == scene_.id(e) ? "Press a key" : key ? inputSourceLabel(*key) : usable ? "-" : "";
         } else if (const GameSetting* s = settings_.find(ui.setting)) {
             usable = s->players;
             text   = settings_.text(s->name);
@@ -395,7 +429,7 @@ bool Runtime::listenForKey(const RawInput& raw) {
         return false;
     }
     const std::string binding = ui->setting.substr(4);
-    const auto        now     = settings_.key(binding, scene_.environment.input);
+    const auto        now     = GameSettings::original(binding, scene_.environment.input);
     for (size_t i = 0; i < raw.size(); ++i) {
         const auto key  = static_cast<InputSource>(i);
         const bool down = std::abs(raw[i]) > 0.6f, before = held_[i] > 0.6f;
@@ -403,7 +437,8 @@ bool Runtime::listenForKey(const RawInput& raw) {
         if (!down || before || !now) continue;
         if (key == InputSource::Escape || GameSettings::sameDevice(*now, key)) {
             std::string problem;
-            if (key != InputSource::Escape) setKey(binding, key, problem);
+            if (key == InputSource::Backspace && binding.ends_with(GameSettings::kSecond)) clearKey(binding);  // no second one any more
+            else if (key != InputSource::Escape && !setKey(binding, key, problem)) game_.log(problem);
             listening_ = 0;
             showSettings();
             break;
@@ -423,6 +458,7 @@ std::optional<Runtime::TimerState> Runtime::timer(oryn::TimerId id) const {
 
 bool Runtime::saveGame(const std::string& name, std::string& problem) {
     using SceneJson::json;
+    finishLoading();
     try {
         std::vector<std::string>    problems;
         const std::filesystem::path base = root();
@@ -570,8 +606,13 @@ void Runtime::updateView(float deltaSeconds) {
 }
 
 void Runtime::update(float deltaSeconds, const RawInput& input, const std::optional<glm::vec2>& pointer) {
+    if (loading_) {
+        if (loading_->update(deltaSeconds)) finishLoading();
+        return;
+    }
     RawInput                    raw = input;
     std::vector<GameUi::Action> actions;
+    if (!textsFile().empty() && (textsAge_ += deltaSeconds) > 1.0f) textsAge_ = 0.0f, readTexts();
     layoutUi();
     if (listenForKey(raw)) {
         ui_.ignoreInput();
@@ -580,7 +621,10 @@ void Runtime::update(float deltaSeconds, const RawInput& input, const std::optio
     report(actions);
     if (settings_.keysChanged()) input_.update(settings_.applied(scene_.environment.input), raw);
     else input_.update(scene_.environment.input, raw);
+    updating_ = true;
     advance(deltaSeconds, {});
+    updating_ = false;
+    if (!nextScene_.empty()) loading_ = std::make_unique<LoadingScreen>(nextScene_, loadingDesign(), freeUnused);
     // Not while a slider is being moved.
     if (!keepsNothing && settings_.unsaved() && (settingsAge_ += deltaSeconds) > 0.5f) {
         std::string problem;
@@ -632,11 +676,13 @@ glm::vec2 Runtime::vibration() const {
 }
 
 void Runtime::play(float deltaSeconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove) {
+    finishLoading();
     input_.update(scene_.environment.input, {}, actions);
     advance(deltaSeconds, worldMove);
 }
 
 void Runtime::step(float seconds, const std::map<std::string, glm::vec2>& actions, const std::optional<glm::vec2>& worldMove, const std::function<bool()>& done) {
+    finishLoading();
     constexpr float kStep = 1.0f / 60.0f;
     const int       steps = std::max(1, static_cast<int>(seconds / kStep + 0.5f));
     audio_->setSimulated(simulated_ = true);
@@ -712,7 +758,7 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     particles_.update(scene_, deltaSeconds, true);
     if (shared_) shared_->send(realSeconds);
     if (!nextSave_.empty() || !nextGame_.empty()) changeGame();
-    if (!nextScene_.empty()) changeScene();
+    if (!nextScene_.empty() && !(loadsInBackground && updating_)) changeScene();
     showSettings();
 }
 
@@ -1530,6 +1576,8 @@ std::optional<ScriptValue> Game::value(const std::string& name) const {
 }
 
 const GameSettings&        Game::settings() const { return runtime_.settings_; }
+const std::string&         Game::translate(const std::string& text) const { return runtime_.language_(text); }
+const std::string&         Game::language() const { return runtime_.language_.name(); }
 std::optional<ScriptValue> Game::setting(const std::string& name) const { return runtime_.settings_.value(name); }
 bool                       Game::setSetting(const std::string& name, const ScriptValue& value) {
     std::string problem;

@@ -11,7 +11,7 @@ public:
     explicit InputDevices(Window& window) : window_(window) {}
     ~InputDevices() { captureMouse(false); vibrate(glm::vec2(0.0f)); }
 
-    RawInput read();  // once per frame; the mouse only moves things while it is captured
+    RawInput read();  // once per frame; the mouse only moves things while it is captured, but its wheel always turns
 
     void captureMouse(bool captured);  // hides the pointer and keeps it in the window
     bool mouseCaptured() const { return captured_; }

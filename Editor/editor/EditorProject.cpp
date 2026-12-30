@@ -476,7 +476,45 @@ void Editor::drawProject() {
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputText("##name", &edited.name);
     ImGui::SetItemTooltip("Also of the program and its window");
+    ui::propertyLabel("Version");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##gameversion", "1.0", &edited.version);
+    ImGui::SetItemTooltip("Windows shows it in the properties of the finished program");
+    ui::propertyLabel("Author");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##author", "You or your team", &edited.author);
+    ImGui::SetItemTooltip("Windows shows it in the properties of the finished program");
+    ui::propertyLabel("Icon");
+    const float cross = ImGui::GetFrameHeight();
+    if (ImGui::Button((edited.icon.empty() ? "Choose a picture..." : edited.icon + "##icon").c_str(), ImVec2(edited.icon.empty() ? -FLT_MIN : -(cross + ui::px(6)), 0))) {
+        if (const std::string file = FileDialog::open(window_.handle(), FileDialog::Type::Texture, project_.path(project_.assets)); !file.empty()) {
+            const std::string relative = project_.relative(file);
+            if (relative.empty()) notify("Choose a picture inside of the project", true);
+            else edited.icon = relative;
+        }
+    }
+    ImGui::SetItemTooltip("Of the finished program and its window. Best with 256 x 256 pixels or more, such as a .png file\nwith nothing around the picture");
+    if (!edited.icon.empty()) {
+        ImGui::SameLine(0.0f, ui::px(6));
+        if (ui::iconButton("##noicon", ui::Icon::Trash, nullptr, ImVec2(cross, cross), false, ui::color::kTextDim)) edited.icon.clear();
+    }
     const std::vector<std::string> scenes = project_.scenes();
+    ui::propertyLabel("Loading screen");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##loading", edited.loadingScreen.empty() ? "Simple" : edited.loadingScreen == LoadingScreen::kNone ? "None" : edited.loadingScreen.c_str())) {
+        if (ImGui::Selectable("Simple", edited.loadingScreen.empty())) edited.loadingScreen.clear();
+        if (ImGui::Selectable("None", edited.loadingScreen == LoadingScreen::kNone)) edited.loadingScreen = LoadingScreen::kNone;
+        ImGui::SetItemTooltip("The last picture stays until the next scene is there");
+        for (const AssetInfo& a : assets_->assets()) {
+            if (a.type != AssetType::Prefab) continue;
+            const std::string own = project_.relative(a.path);
+            if (!own.empty() && ImGui::Selectable(own.c_str(), own == edited.loadingScreen)) edited.loadingScreen = own;
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("What is seen while another scene loads, if that takes more than a moment. For one of your own, make a panel\nwith everything on it and save it as a prefab. Bars and texts with the setting \"How far a scene has loaded\" show that");
+    ui::propertyLabel("Languages");
+    if (ImGui::Button(edited.texts.empty() ? "One; add others..." : (edited.texts + "...").c_str(), ImVec2(-FLT_MIN, 0))) showTexts_ = true;
     ui::propertyLabel("Starts with");
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##start", edited.startScene.empty() ? "Choose a scene" : edited.startScene.c_str())) {

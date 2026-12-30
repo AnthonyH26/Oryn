@@ -135,6 +135,7 @@ bool run(const Options& options) {
     const Project& project = options.project;
     project.use();
     Runtime::keepSettings(project.allSettings(), "");
+    Runtime::keepTexts(project.texts.empty() ? "" : project.path(project.texts));
     std::vector<std::string> scenes = options.scenes;
     if (scenes.empty()) scenes = project.scenes();
     if (scenes.empty()) throw std::runtime_error("The project has no scenes");

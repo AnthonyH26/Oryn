@@ -66,12 +66,12 @@ RawInput InputDevices::read() {
     at(S::MouseLeft)   = button(GLFW_MOUSE_BUTTON_LEFT);
     at(S::MouseRight)  = button(GLFW_MOUSE_BUTTON_RIGHT);
     at(S::MouseMiddle) = button(GLFW_MOUSE_BUTTON_MIDDLE);
+    at(S::MouseWheel)  = wheel;
     if (captured_) {
         glm::dvec2 now;
         glfwGetCursorPos(w, &now.x, &now.y);
         at(S::MouseX)     = static_cast<float>(now.x - cursor_.x);
         at(S::MouseY)     = static_cast<float>(now.y - cursor_.y);
-        at(S::MouseWheel) = wheel;
         cursor_           = now;
     }
 

@@ -433,6 +433,7 @@ std::vector<Result> run(const Project& project, const std::vector<std::string>& 
     for (const std::string& file : list) {
         Runtime::keepSaves(files::toUtf8(own / std::to_string(results.size())), project.folder);
         Runtime::keepSettings(project.allSettings(), "");
+        Runtime::keepTexts(project.texts.empty() ? "" : project.path(project.texts));
         Result& r        = results.emplace_back();
         r.file           = file;
         const auto start = std::chrono::steady_clock::now();

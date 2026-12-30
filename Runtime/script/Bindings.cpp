@@ -119,7 +119,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"sound", {"file", "start", "event", "volume", "pitch", "loop", "group", "spatial", "full_distance", "range"}},
     {"listener", {}},
     {"ui", {"kind", "visible", "enabled", "order", "anchor", "offset", "size", "stretch", "layout", "gap", "padding", "color", "opacity", "radius", "text",
-            "text_color", "font_size", "align", "image", "value", "min", "max", "step", "fill_color", "setting"}},
+            "text_color", "font_size", "font", "scroll", "scrolled", "align", "image", "value", "min", "max", "step", "fill_color", "setting"}},
     {"particles", {"effect", "active", "rate", "burst", "duration", "warm", "lifetime", "variation", "area", "speed", "spread", "gravity", "drag", "turbulence", "hit", "bounce", "size",
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
     {"terrain", {"tiles", "spacing", "layers", "plants"}},
@@ -686,6 +686,8 @@ NB_MODULE(oryn, m) {
             "center"_a, "size"_a = nb::make_tuple(1, 1, 1), "rotation"_a = nb::make_tuple(0, 0, 0), "color"_a = nb::make_tuple(1.0f, 0.9f, 0.1f), "seconds"_a = 0.0f)
         .def("draw_text", [](const PyGame&, const glm::vec3& at, nb::handle text, const glm::vec3& color, float seconds) { game().drawText(finite(at), nb::cast<std::string>(nb::str(text)), finite(color), finite(seconds)); },
             "at"_a, "text"_a.none(), "color"_a = nb::make_tuple(1, 1, 1), "seconds"_a = 0.0f)
+        .def("translate", [](const PyGame&, nb::handle text) { return game().translate(nb::cast<std::string>(nb::str(text))); }, "text"_a)
+        .def_prop_ro("language", [](const PyGame&) { return game().language(); })
         .def("find_path", [](const PyGame&, const glm::vec3& from, const glm::vec3& to) { return game().findPath(finite(from), finite(to)); }, "start"_a, "end"_a)
         .def("nearest_walkable", [](const PyGame&, const glm::vec3& point) { return game().nearestWalkable(finite(point)); }, "point"_a)
         .def("random_walkable", [](const PyGame&, const glm::vec3& around, float radius) { return game().randomWalkable(finite(around), finite(radius)); }, "around"_a, "radius"_a)

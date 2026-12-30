@@ -63,6 +63,7 @@ public:
                 for (const TerrainLayer& l : t->layers) for (const auto* map : {&l.colorMap, &l.normalMap, &l.metallicRoughnessMap}) if (!map->path.empty() && map->id < 0) missing(e, map->path, "texture");
             }
             if (const auto* u = scene_.find<UiElement>(e); u && !u->image.empty() && u->imageId < 0) missing(e, u->image, "picture");
+            if (const auto* u = scene_.find<UiElement>(e); u && !u->font.empty() && u->fontId < 0) missing(e, u->font, "font");
             if (const auto* p = scene_.find<ParticleEmitter>(e); p && !p->texture.empty() && p->textureId < 0) missing(e, p->texture, "texture");
         }
         for (const auto [e, s, mesh] : scene_.registry().view<const Surface, const MeshRenderer>().each()) {

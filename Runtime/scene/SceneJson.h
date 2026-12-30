@@ -27,7 +27,7 @@ json toJson(const glm::vec3& v);
 json toJson(const glm::quat& q);  // w, x, y, z
 
 // Everything that the text of a scene file refers to, by the path as written there. `owner` is the JSON object that contains it.
-enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script, Sky, Terrain, Material };
+enum class FileUse { Model, Clips, Sound, ColorMap, DataMap, Script, Sky, Terrain, Material, Font };
 void forEachFile(json& scene, const std::function<void(FileUse use, json& path, json& owner)>& f);
 
 // {"name", "parent" (an id, if any), "position", "rotation", "scale"} plus one object per component: "mesh", "material", "light", "rigidBody"

@@ -9,6 +9,7 @@
 #include "physics/PhysicsWorld.h"
 #include "project/Project.h"
 #include "runtime/Areas.h"
+#include "runtime/LoadingScreen.h"
 #include "runtime/SharedWorld.h"
 #include "scene/CameraDirector.h"
 #include "ui/GameUi.h"
@@ -101,9 +102,19 @@ public:
     // The settings that games have from now on, and the file in which those of the player are kept; "" = nowhere.
     static void                  keepSettings(std::vector<GameSetting> settings, const std::string& file);
     static GameSettings          savedSettings();  // what a game starts with now
+    // The table with the texts of games from now on; "" = none. Changes of the file show at once.
+    static void                  keepTexts(const std::string& file);
+    // What is seen while another scene loads, from now on: a prefab, "" for a simple picture, or LoadingScreen::kNone.
+    static void                  keepLoadingScreen(const std::string& design);
+    bool                         loadsInBackground = false;  // in update(); the game stands still, but not the picture
+    bool                         loading() const { return loading_ != nullptr; }
+    const std::vector<UiQuad>&   drawUi(const glm::vec2& origin);  // or the loading screen
+    const texts::Language&       language() const { return language_; }
     const GameSettings&          settings() const { return settings_; }
+    void                         saveSettings() { std::string problem; if (settings_.unsaved()) settings_.save(problem); }  // happens by itself, too
     bool                         setSetting(const std::string& name, const ScriptValue& value, std::string& problem);
     bool                         setKey(const std::string& binding, InputSource key, std::string& problem);
+    bool                         clearKey(const std::string& binding);  // a second one
     void                         resetSettings();
 
     // Whether and how games are played together from now on. `game` is the name of the project.
@@ -205,6 +216,7 @@ private:
     void begin(const nlohmann::ordered_json* saved = nullptr);
     void endScene();  // the scripts, and all that game code has registered
     void changeScene();
+    void finishLoading();
     void useSettings();   // after they have changed
     void showSettings();  // by the elements that are bound to one
     void operate(const GameUi::Action& action);  // likewise, after the user used them
@@ -228,6 +240,13 @@ private:
     GameSettings                       settings_;
     uint64_t                           settingsUsed_ = 0;
     float                              settingsAge_  = 0.0f;  // seconds since the last change
+    bool                               updating_ = false;
+    std::unique_ptr<LoadingScreen>     loading_;
+    std::shared_ptr<const TextTable>   texts_;
+    texts::Language                    language_;
+    std::string                        languageName_;          // that was asked for
+    float                              textsAge_     = 0.0f;  // seconds since the file was looked at
+    void                               readTexts();
     EntityId                           listening_    = 0;     // the element that waits for a key
     RawInput                           held_{};               // since before it did
     Input                              input_;

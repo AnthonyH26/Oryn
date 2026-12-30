@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/Input.h"
+#include "game/Texts.h"
 #include "scene/Components.h"
 
 #include <entt/entity/entity.hpp>
@@ -21,6 +22,7 @@ struct UiQuad {
     glm::vec4 uv{0.0f, 0.0f, 1.0f, 1.0f};
     glm::vec4 color{1.0f};  // sRGB, alpha
     glm::vec4 params{0.0f};  // x = radius of the corners in pixels (Character: how sharp its edge is), y = kind, z = TextureLibrary id, w = width of the line if only the outline is drawn
+    glm::vec4 clip{-1e6f, -1e6f, 1e6f, 1e6f};  // from and to in pixels: nothing outside of this is drawn
 };
 
 // Everything that UiElements do: where they are, what they look like and how they react. The screen is 1080 units high for
@@ -28,12 +30,18 @@ struct UiQuad {
 class GameUi {
 public:
     bool veil = false;  // leaves out what has the component Hidden
+    const texts::Language* language = nullptr;  // what texts are called in it. Those that players write stay as they are
 
     struct Item {  // an element that is shown
         entt::entity entity;
         EntityId     id;
         glm::vec2    position, size;  // of its upper left corner, in units
         bool         enabled;         // it and all it is in
+        glm::vec4    clip;            // from and to: what is outside of this cannot be seen, because something around it scrolls
+        EntityId     scroller = 0;    // the nearest one around it that scrolls
+        float        content = 0.0f, room = 0.0f, scrolled = 0.0f;  // if it scrolls: length of what is in it, how much of that is seen, and from where
+        int          along = 1;       // 1 = down, 0 = to the right
+        size_t       end = 0;         // of what is in it, among all
     };
     // What the user did: pressed a button, or changed a value.
     struct Action {
@@ -59,6 +67,8 @@ public:
     void ignoreInput();
     // As if the user had clicked it. False if that is not possible at the moment, with the reason in `problem`.
     bool press(Scene& scene, EntityId id, std::vector<Action>& actions, std::string& problem);
+    bool reachable(const Scene& scene, const Item& item) const;  // not covered by another one, though one may have to scroll to it
+    static bool seen(const Item& item);                          // whether its middle isn't scrolled away
 
     // What the user has typed goes into the field that was clicked, if any. UTF-8, with '\b' for backspace; '\n' and '\x1b' end it, '\n' also as a click on it.
     void     type(Scene& scene, const std::string& text, std::vector<Action>& actions);
@@ -83,14 +93,18 @@ private:
     };
     glm::vec2         contentSize(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& inside, float width) const;
     glm::vec2         sizeOf(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& parent) const;
-    void              place(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& position, const glm::vec2& size, bool enabled);
+    void              place(const Scene& scene, entt::entity e, const UiElement& el, const glm::vec2& position, const glm::vec2& size, bool enabled, const glm::vec4& clip, EntityId scroller);
+    const std::string& said(const UiElement& el) const { return language && el.kind != UiElement::Kind::Field ? (*language)(el.text) : el.text; }
     std::vector<entt::entity> childrenOf(const Scene& scene, entt::entity e) const;
-    static const std::vector<Line>& wrap(const std::string& text, float size, float width);  // width 0: only where the text has new lines. Valid until the next call
-    static std::vector<Line>  split(const std::string& text, float size, float width);
+    static const std::vector<Line>& wrap(const std::string& text, int font, float size, float width);  // width 0: only where the text has new lines. Valid until the next call
+    static std::vector<Line>  split(const std::string& text, int font, float size, float width);
     void              activate(Scene& scene, const Item& item, std::vector<Action>& actions);
     static void       setValue(Scene& scene, const Item& item, float value, std::vector<Action>& actions);
-    bool              moveFocus(const Scene& scene, const glm::vec2& direction);
-    bool              reachable(const Scene& scene, const Item& item) const;  // not covered by another one
+    bool              moveFocus(Scene& scene, const glm::vec2& direction);
+    void              reveal(Scene& scene, const Item& item);  // scrolls to it
+    static void       scrollTo(Scene& scene, const Item& item, float place);
+    const Item*       scrollerOf(const Item* item) const;      // it, or the nearest one around it
+    static glm::vec2  bar(const Item& item);                   // where its bar begins and ends, along its direction
 
     std::vector<Item>                    items_;
     std::unordered_map<EntityId, size_t> index_;
@@ -99,7 +113,8 @@ private:
     glm::vec2                            units_{1920.0f, 1080.0f};
     float                                scale_       = 1.0f;
     bool                                 interactive_ = false;
-    EntityId                             hovered_ = 0, pressed_ = 0, focus_ = 0, typing_ = 0;
+    EntityId                             hovered_ = 0, pressed_ = 0, focus_ = 0, typing_ = 0, dragged_ = 0;  // dragged_: whose bar
+    float                                grab_ = 0.0f;  // where on it
     bool                                 pointerWasDown_ = true, keyDown_ = true, pressedByKey_ = false, fresh_ = true;
     glm::vec2                            lastPointer_{-1.0f}, lastDirection_{0.0f};
     float                                repeat_ = 0.0f;

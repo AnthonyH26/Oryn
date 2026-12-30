@@ -135,7 +135,7 @@ void draw(Renderer& renderer, const Scene& scene, Runtime* game, Particles& part
     std::vector<UiQuad> quads;
     if (!picture.player.empty() && !picture.from) {
         game->setScreen(size);
-        quads = game->layoutUi().draw(scene, {0.0f, 0.0f});
+        quads = game->drawUi({0.0f, 0.0f});
     }
     if (game && !game->drawings().lines.empty()) {
         const size_t first = lines.size();

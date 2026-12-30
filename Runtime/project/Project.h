@@ -2,7 +2,9 @@
 
 #include "game/GameSettings.h"
 #include "game/Input.h"
+#include "game/Texts.h"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,12 +23,20 @@ struct Project {
     std::string startScene;
     std::string assets = "assets";  // folder that the asset browser shows
 
+    // Shown by Windows about the finished program. The version is only text, and has nothing to do with that of Multiplayer.
+    std::string version, author;
+    std::string icon;  // a picture, relative; "" = the usual one of Windows
+
     struct Window {
         int  width = 1280, height = 720;  // at 100 % display scaling
         bool fullscreen = false;
 
         bool operator==(const Window&) const = default;
     } window;
+
+    std::string loadingScreen;  // between scenes: a prefab with parts of menus, relative; "" = a simple one, "none" = the last picture stays
+
+    std::string texts;  // a table with the texts in several languages, relative; see TextTable. "" = only one language
 
     bool hdr = false;  // whether the game can use HDR screens. Players without one see the usual picture
 
@@ -60,6 +70,9 @@ struct Project {
     std::string              filePath() const { return folder.empty() ? "" : path(file); }
     std::string              relative(const std::string& path) const;  // "" if it is not inside of the folder
     std::vector<std::string> scenes() const;                           // all .scene files in scenes/, and the start scene
+
+    std::string              loadingDesign() const;                    // for Runtime::keepLoadingScreen()
+    std::shared_ptr<const TextTable> textTable(std::string* problem = nullptr) const;  // null without one, or if it cannot be read
 
     std::vector<GameSetting> allSettings() const;  // those of the engine, too, and as the game starts with them. Without a project, players can change all
 

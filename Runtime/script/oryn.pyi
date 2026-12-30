@@ -306,6 +306,9 @@ class Ui(Component):
     text: str
     text_color: Vec3Like
     font_size: float
+    font: str | None  # a .ttf or .otf file; None = the font of the engine
+    scroll: bool | None  # panels: if there is more in it than fits, players can scroll
+    scrolled: float | None  # how far, in units; a very large number means the end
     align: Literal["left", "center", "right"]
     image: str | None  # file
     value: float | None  # of sliders and bars; of toggles, 1 = on
@@ -829,6 +832,12 @@ class Game:
     def draw_box(self, center: Vec3Like, size: Vec3Like = (1, 1, 1), rotation: Vec3Like = (0, 0, 0), color: Vec3Like = (1, 0.9, 0.1),
                  seconds: float = 0) -> None: ...
     def draw_text(self, at: Vec3Like, text: object, color: Vec3Like = (1, 1, 1), seconds: float = 0) -> None: ...
+    def translate(self, text: object) -> str:
+        """What a text is called in the language of the player, from the table of the project; the text itself if it isn't in there. Menus do
+        this by themselves with whole texts, so this is for texts that are put together:
+            label.ui.text = game.translate("Points: {}").format(points)"""
+    @property
+    def language(self) -> str: ...  # that is shown, as it is called in the table; "" without one
     def noise(self, x: float, y: float = 0, seed: int = 0, octaves: int = 1) -> float:
         """A smooth random number, about -1 to 1, that is always the same at the same place: for lamps that flicker, hands that shake, and levels
         that a script builds. It changes a lot over a distance of 1; more octaves add finer details:

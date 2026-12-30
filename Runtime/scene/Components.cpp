@@ -57,6 +57,7 @@ void UiElement::setKind(Kind k) {
     visible   = old.visible, enabled = old.enabled, order = old.order;
     anchor    = old.anchor, offset = old.offset, stretch = old.stretch;
     text      = old.text, image = old.image, imageId = old.imageId;
+    font      = old.font, fontId = old.fontId;
     value     = old.value, min = old.min, max = old.max, step = old.step;
     if (k == Kind::Panel) return;
     layout  = Layout::Free;

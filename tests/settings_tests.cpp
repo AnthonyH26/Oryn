@@ -66,10 +66,11 @@ void testKept() {
         G s(everything(), path);
         CHECK(s.save(why) && !fs::exists(files::toPath(path)));  // nothing to say
         s.set("volume", 0.25, why), s.set("invert_y", true, why), s.set("fps_limit", std::string("120"), why);
+        CHECK(s.setKey("Jump/Space#2", S::G, map, why));
         CHECK(s.setKey("Jump/Space", S::F, map, why) && s.unsaved() && s.save(why) && !s.unsaved());
     }
     G again(everything(), path);
-    CHECK(again.number("volume", 0) == 0.25 && again.on("invert_y") && again.text("fps_limit") == "120" && again.key("Jump/Space", map) == S::F && !again.unsaved() && again.takeChanges().empty());
+    CHECK(again.number("volume", 0) == 0.25 && again.on("invert_y") && again.text("fps_limit") == "120" && again.key("Jump/Space", map) == S::F && again.key("Jump/Space#2", map) == S::G && !again.unsaved() && again.takeChanges().empty());
     CHECK(textOf(path).find("vsync") == std::string::npos);  // so that a new start of the project counts for them
     // What the project no longer lets them change is as the project says.
     const G fixed(G::builtIn(), path);
@@ -93,6 +94,17 @@ void testSettingKeys() {
     for (const InputBinding& b : map.find("Move")->bindings) if (b.source == S::W) forward = "Move/W";
     CHECK(!forward.empty() && s.setKey("Jump/Space", S::W, map, why) && s.key(forward, map) == S::F);
     CHECK(s.setKey("Jump/Space", S::Space, map, why) && s.setKey(forward, S::W, map, why) && !s.keysChanged());
+
+    // A second key that does the same.
+    CHECK(!s.key("Jump/Space#2", map) && G::original("Jump/Space#2", map) == S::Space && !G::original("Nothing/Space#2", map) && !s.clearKey("Jump/Space#2"));
+    CHECK(s.setKey("Jump/Space#2", S::F, map, why) && s.key("Jump/Space#2", map) == S::F && s.key("Jump/Space", map) == S::Space && s.keysChanged());
+    const InputMap both = s.applied(map);
+    CHECK(both.find("Jump")->bindings.size() == map.find("Jump")->bindings.size() + 1 && both.find("Jump")->bindings.back().source == S::F && both.find("Jump")->bindings.back().direction == map.find("Jump")->bindings[0].direction);
+    why.clear();
+    CHECK(!s.setKey(forward + "#2", S::Space, map, why) && why == "Space is used for Jump already");  // or nothing would be left for jumping
+    CHECK(s.setKey(forward + "#2", S::F, map, why) && !s.key("Jump/Space#2", map) && s.key(forward + "#2", map) == S::F);  // a second one can be lost
+    CHECK(!s.setKey(forward + "#2", S::PadB, map, why) && s.setKey("Jump/Space", S::F, map, why) && s.key(forward + "#2", map) == S::Space);
+    CHECK(s.clearKey(forward + "#2") && s.setKey("Jump/Space", S::Space, map, why) && !s.keysChanged());
 }
 
 void testInProject() {
@@ -110,7 +122,7 @@ void testInProject() {
     CHECK(loadProject(p.filePath()) == p);
     std::string why;
     G           s(p.allSettings(), "");
-    CHECK(s.number("volume", 0) == 0.5 && s.on("fullscreen") && !s.set("fullscreen", false, why) && s.set("difficulty", std::string("Easy"), why) && !s.set("blood", false, why) && s.find("volume:Birds") && s.all().size() == G::builtIn().size() + 4 - 2);  // without those for HDR
+    CHECK(s.number("volume", 0) == 0.5 && s.on("fullscreen") && !s.set("fullscreen", false, why) && s.set("difficulty", std::string("Easy"), why) && !s.set("blood", false, why) && s.find("volume:Birds") && s.all().size() == G::builtIn().size() + 4 - 3);  // without those for HDR and languages
     CHECK(!p.letPlayersChooseAll());
     const auto refused = [&](const GameSetting& bad) {
         Project q = p;
@@ -120,7 +132,7 @@ void testInProject() {
     };
     CHECK(refused(volume) && refused({"", "x"}) && refused({"a/b", "x"}) && refused({"close", "x"}) && refused({"n", "n", Kind::Number, 9.0, 0, 1}) && refused({"c", "c", Kind::Choice, std::string("x")}) && refused({"vsync", "x", Kind::Number, 0.0}));
     p.settings = {*G::builtIn("volume")};
-    CHECK(p.letPlayersChooseAll() && p.settings.size() == G::builtIn().size() - 2 && p.settings[0].players);
+    CHECK(p.letPlayersChooseAll() && p.settings.size() == G::builtIn().size() - 3 && p.settings[0].players);
     CHECK(playerSettingsFile(p, "", false) != savedGamesFolder(p, "", false) && playerSettingsFile(p, "", true).ends_with("settings.json"));
 }
 
@@ -141,7 +153,9 @@ void testSettingsMenu() {
     // All of it is on the screen.
     GameUi layout;
     layout.layout(scene, {1920, 1080});
-    for (const GameUi::Item& i : layout.items()) CHECK(i.position.x >= 0 && i.position.y >= 0 && i.position.x + i.size.x <= 1920.5f && i.position.y + i.size.y <= 1080.5f);
+    for (const GameUi::Item& i : layout.items()) CHECK(i.position.x >= 0 && i.position.y >= 0 && i.position.x + i.size.x <= 1920.5f && (i.scroller || i.position.y + i.size.y <= 1080.5f));
+    layout.layout(scene, {1440, 1080});  // the narrowest screen that things are not made smaller for
+    for (const GameUi::Item& i : layout.items()) CHECK(i.position.x >= 0 && i.position.x + i.size.x <= 1440.5f);
 
     // The link is part of the scene file.
     SceneState        state = scene.state(), loaded;
@@ -183,12 +197,29 @@ void testSettingsMenu() {
         runtime.update(0.02f, held({S::F}), std::nullopt);
         CHECK(ui(jump).text == "F" && !runtime.game().input().held("Jump"));
         runtime.update(0.02f, {}, std::nullopt);
+        // And a second one, which Backspace takes away.
+        const entt::entity more = bound("key:Jump/Space#2", U::Button);
+        CHECK(more != entt::null && ui(more).text == "-" && ui(more).enabled);
+        click(more);
+        runtime.update(0.02f, held({S::G}), std::nullopt);
+        CHECK(ui(more).text == "G" && ui(jump).text == "F");
+        runtime.update(0.02f, {}, std::nullopt);
+        click(more);
+        runtime.update(0.02f, held({S::Backspace}), std::nullopt);
+        CHECK(ui(more).text == "-");
+        runtime.update(0.02f, {}, std::nullopt);
+        click(more);
+        runtime.update(0.02f, held({S::G}), std::nullopt);
+        runtime.update(0.02f, {}, std::nullopt);
         click(back);
         CHECK(!ui(menu).visible);
         runtime.update(0.02f, {}, std::nullopt);
         runtime.update(0.02f, held({S::Space}), std::nullopt);
         CHECK(!runtime.game().input().held("Jump"));
         runtime.update(0.02f, held({S::F}), std::nullopt);
+        CHECK(runtime.game().input().held("Jump"));
+        runtime.update(0.02f, {}, std::nullopt);
+        runtime.update(0.02f, held({S::G}), std::nullopt);
         CHECK(runtime.game().input().held("Jump"));
     }
     ui(menu).visible = true;
@@ -209,6 +240,71 @@ void testSettingsMenu() {
     Scene empty;
     addSettingsMenu(empty, G::builtIn(), empty.environment.input);
     CHECK(empty.entities().size() < 8);
+}
+
+void testLanguages() {
+    // What spreadsheets write.
+    const TextTable t = TextTable::read("\xEF\xBB\xBF" "English;Deutsch;Fran\xC3\xA7" "ais;;\r\nStart;Los;\r\n\r\n\"Say \"\"hi\"\"; now\";\"Zwei\r\nZeilen\";Oui\r\n");
+    CHECK(t.separator == ';' && t.languages.size() == 3 && t.rows.size() == 2 && t.rows[1].texts[0] == "Say \"hi\"; now" && t.rows[1].texts[1] == "Zwei\nZeilen" && t.rows[0].texts[2].empty());
+    CHECK(TextTable::read(t.write()) == t);
+    TextTable commas = t;
+    commas.separator = ',';
+    CHECK(TextTable::read(commas.write()) == commas && t.column("deutsch") == 1 && t.column("Klingon") == 0);
+    CHECK(TextTable::read("English\tDeutsch\na\tb").separator == '\t' && TextTable::read("English,Deutsch\na").rows[0].texts.size() == 2);
+    const auto refused = [](const char* csv) {
+        try { TextTable::read(csv); } catch (const std::exception&) { return true; }
+        return false;
+    };
+    CHECK(refused("") && refused("a,A\n") && refused("a,,b\n") && refused("a,b\nx,1\nx,2") && refused("a,b\n\"x,1") && refused("a,Automatic\n"));
+    const auto system = texts::ofSystem();
+    if (!system.empty()) {
+        TextTable own;
+        own.languages = {"Klingon", system.back()};
+        CHECK(own.column("") == 1 && own.column("Automatic") == 1 && own.column("Klingon") == 0);
+    }
+
+    // In a project and a game.
+    Project p;
+    p.name = "x", p.file = "x.oryn", p.texts = "assets/texts.csv";
+    p.folder = files::toUtf8(fs::temp_directory_path() / "oryn_settings_tests" / "languages");
+    fs::remove_all(files::toPath(p.folder));
+    fs::create_directories(files::toPath(p.folder) / "assets");
+    const std::string table = p.path(p.texts);
+    const auto        named = [](const std::vector<GameSetting>& all) { return std::ranges::find_if(all, [](const GameSetting& s) { return s.name == G::kLanguage; }); };
+    const auto        without = p.allSettings();
+    CHECK(named(without) == without.end());  // there is no such file
+    files::write(table, "English,Deutsch\nPlay,Spielen\nVolume,Lautst\xC3\xA4rke\nPoints: {},Punkte: {}\n");
+    GameSetting language = *G::builtIn(G::kLanguage);
+    language.players     = true;
+    p.settings           = {language};
+    saveProject(p);
+    CHECK(loadProject(p.filePath()) == p);
+    const auto all = p.allSettings();
+    CHECK(named(all) != all.end() && named(all)->options == std::vector<std::string>({"Automatic", "English", "Deutsch"}));
+    Runtime::keepSettings(all, "");
+    Runtime::keepTexts(table);
+    {
+        Scene              scene;
+        Camera             camera;
+        const entt::entity text = scene.addUi(UiElement::Kind::Text), field = scene.addUi(UiElement::Kind::Field);
+        scene.find<UiElement>(text)->text = scene.find<UiElement>(field)->text = "Play";
+        Runtime     runtime(scene, camera);
+        std::string why;
+        const auto  characters = [&] {
+            size_t n = 0;
+            for (const UiQuad& q : runtime.layoutUi().draw(scene, {})) n += q.params.y == UiQuad::Character;
+            return n;
+        };
+        CHECK(runtime.setSetting(G::kLanguage, std::string("English"), why) && characters() == 8 && runtime.game().language() == "English" && runtime.game().translate("Play") == "Play");
+        CHECK(runtime.setSetting(G::kLanguage, std::string("Deutsch"), why) && characters() == 11);  // what the player wrote stays
+        CHECK(runtime.game().translate("Points: {}") == "Punkte: {}" && runtime.game().translate("Unknown") == "Unknown" && scene.find<UiElement>(text)->text == "Play");
+        // Changed while the game runs.
+        files::write(table, "English,Deutsch\nPlay,Losspielen\n");
+        for (int i = 0; i < 60; ++i) runtime.update(0.02f, {}, std::nullopt);
+        CHECK(characters() == 14 && !runtime.setSetting(G::kLanguage, std::string("Klingon"), why));
+    }
+    Runtime::keepTexts("");
+    Runtime::keepSettings(everything(), "");
 }
 
 void testCameraSettings() {
@@ -239,5 +335,6 @@ void testGameSettings() {
     testSettingKeys();
     testInProject();
     testSettingsMenu();
+    testLanguages();
     testCameraSettings();
 }

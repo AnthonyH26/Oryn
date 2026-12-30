@@ -139,6 +139,13 @@ Editor::~Editor() {
 // ---------------------------------------------------------------------------
 
 ImDrawData* Editor::frame(float deltaSeconds) {
+    for (const ImWchar c : ImGui::GetIO().InputQueueCharacters) {  // what is typed now is seen in the next frame
+        char text[5] = {};
+        ImTextCharToUtf8(text, c);
+        ui::willShow(text);
+    }
+    if (const UiElement* u = scene_.selected == entt::null ? nullptr : scene_.find<UiElement>(scene_.selected)) ui::willShow(u->text);
+    if (ui::renewFonts()) ImGui_ImplVulkan_CreateFontsTexture();
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
@@ -148,6 +155,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     updateAssets();
     updateBuild();
     updateTests();
+    updateTexts(deltaSeconds);
     plugins_->update();  // before anything holds on to scene objects
     updatePlay(deltaSeconds);
     updateSound();
@@ -168,6 +176,7 @@ ImDrawData* Editor::frame(float deltaSeconds) {
     drawNewProject();
     drawProject();
     drawGameSettings();
+    drawTexts();
     drawPerformance();
     drawInput();
     drawEvents();
@@ -358,6 +367,8 @@ void Editor::drawMenuBar() {
         ImGui::MenuItem("Project", nullptr, &showProject_, static_cast<bool>(project_));
         ImGui::MenuItem("Game Settings", nullptr, &showGameSettings_, static_cast<bool>(project_));
         ImGui::SetItemTooltip("What the players can change, such as volumes and keys, and what it is at first");
+        ImGui::MenuItem("Languages", nullptr, &showTexts_, static_cast<bool>(project_));
+        ImGui::SetItemTooltip("The texts of the game, and what they are called in other languages");
         if (ImGui::MenuItem("Check Scene", nullptr, &showCheck_)) checkedStructure_ = 0;
         ImGui::SetItemTooltip("Finds missing files, things inside of each other, places that nobody can walk to, and other mistakes");
         ImGui::MenuItem("Game Tests", nullptr, &showTests_, static_cast<bool>(project_));

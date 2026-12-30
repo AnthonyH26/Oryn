@@ -323,9 +323,12 @@ void Editor::startPlaying() {
     previewed_    = 0;
     Runtime::keepSaves(savesFolder(), project_.folder);
     Runtime::keepSettings(project_.allSettings(), playerSettingsFile(project_, scenePath_, false));
+    Runtime::keepLoadingScreen(project_.loadingDesign());
+    Runtime::keepTexts(project_.texts.empty() ? "" : project_.path(project_.texts));
     Runtime::keepMultiplayer(project_.multiplayer, project_.name);
     particles_.clear();
     runtime_      = std::make_unique<Runtime>(scene_, camera_, &output_, scenePath_);
+    runtime_->loadsInBackground = true;
     testPlayers_  = std::make_unique<TestPlayers>(*runtime_, [this](Scene& scene, Camera& camera, std::string&) {
         playBackup_.restore(scene, 0);
         camera = playCamera_;

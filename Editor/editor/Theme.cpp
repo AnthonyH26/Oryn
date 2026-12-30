@@ -12,8 +12,10 @@
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
+#include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace ui {
 namespace {
@@ -34,7 +36,10 @@ ImVec4 vec(ImU32 c, float alpha = 1.0f) {
 ImU32 withAlpha(ImU32 c, float alpha) { return ImGui::ColorConvertFloat4ToU32(vec(c, alpha)); }
 
 // Loads a font installed with Windows, or ImGui's built-in one if it is missing.
-ImFont* loadSystemFont(const char* file, float size) {
+std::set<ImWchar> gWanted;  // beyond those that are always there
+bool              gRenew = false;
+
+ImFont* loadSystemFont(const char* file, float size, const ImWchar* ranges = nullptr, bool merge = false) {
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     std::string  root  = "C:\\Windows";
 #ifdef _WIN32
@@ -46,8 +51,11 @@ ImFont* loadSystemFont(const char* file, float size) {
     const std::string path = root + "\\Fonts\\" + file;
     std::error_code   ec;
     if (std::filesystem::exists(path, ec)) {
-        if (ImFont* f = atlas->AddFontFromFileTTF(path.c_str(), size)) return f;
+        ImFontConfig c;
+        c.MergeMode = merge;
+        if (ImFont* f = atlas->AddFontFromFileTTF(path.c_str(), size, &c, ranges)) return f;
     }
+    if (merge) return nullptr;
     ImFontConfig cfg;
     cfg.SizePixels = size;
     return atlas->AddFontDefault(&cfg);
@@ -63,11 +71,43 @@ float   px(float v) { return std::round(v * gScale); }
 ImFont* headingFont() { return gHeading; }
 ImFont* smallFont() { return gSmall; }
 
-void applyTheme(float dpiScale) {
-    gScale   = std::clamp(dpiScale, 1.0f, 4.0f);
-    gBody    = loadSystemFont("segoeui.ttf", px(16));  // first font loaded is the default
+namespace {
+void loadFonts() {
+    // Of all that are wanted, as pairs from - to; they have to stay until the picture is made.
+    static std::vector<ImWchar> all, east, korean, thai, rest;
+    all = {0x20, 0xFF}, east.clear(), korean.clear(), thai.clear(), rest.clear();
+    for (const ImWchar c : gWanted) {
+        std::vector<ImWchar>* own = (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0x1100 && c <= 0x11FF) ? &korean : (c >= 0x2E80 && c <= 0x9FFF) || c >= 0xF900 ? &east : c >= 0x0E00 && c <= 0x0EFF ? &thai : c >= 0x2000 ? &rest : nullptr;
+        for (std::vector<ImWchar>* list : {&all, own}) if (list) list->insert(list->end(), {c, c});
+    }
+    for (std::vector<ImWchar>* list : {&all, &east, &korean, &thai, &rest}) list->push_back(0);
+    gBody = loadSystemFont("segoeui.ttf", px(16), all.data());  // first font loaded is the default
+    for (const auto& [list, file] : {std::pair{&east, "msyh.ttc"}, {&east, "YuGothM.ttc"}, {&korean, "malgun.ttf"}, {&thai, "LeelawUI.ttf"}, {&rest, "seguisym.ttf"}}) {
+        if (list->size() > 1) loadSystemFont(file, px(16), list->data(), true);
+    }
     gHeading = loadSystemFont("seguisb.ttf", px(16));
     gSmall   = loadSystemFont("segoeui.ttf", px(14));
+}
+}  // namespace
+
+void willShow(const std::string& text) {
+    for (const char *p = text.data(), *end = p + text.size(); p < end;) {
+        unsigned int c = 0;
+        p += std::max(ImTextCharFromUtf8(&c, p, end), 1);
+        if (c > 0xFF && c <= 0xFFFF && c != 0xFFFD && gWanted.size() < 8000 && gWanted.insert(static_cast<ImWchar>(c)).second) gRenew = true;
+    }
+}
+
+bool renewFonts() {
+    if (!std::exchange(gRenew, false)) return false;
+    ImGui::GetIO().Fonts->Clear();
+    loadFonts();
+    return true;
+}
+
+void applyTheme(float dpiScale) {
+    gScale   = std::clamp(dpiScale, 1.0f, 4.0f);
+    loadFonts();
 
     ImGui::StyleColorsDark();
     ImGuiStyle& s              = ImGui::GetStyle();

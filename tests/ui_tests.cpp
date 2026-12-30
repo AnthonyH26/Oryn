@@ -1,6 +1,9 @@
 // Menus and displays of games: layout, text, pointer, keyboard, events and files.
 #include "Check.h"
 
+#include "assets/Files.h"
+#include "assets/FontFile.h"
+#include "assets/Preview.h"
 #include "render/TextureLibrary.h"
 #include "runtime/Runtime.h"
 #include "scene/SceneIO.h"
@@ -9,7 +12,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <set>
 
 namespace {
 
@@ -98,16 +104,16 @@ void testText() {
     CHECK(std::abs(size().y - one.y * 4.0f) < 0.1f);
     m.el(t).text = "ab \xC3\xA9";
     ui.layout(m.scene, {1920, 1080});
-    const int  version = TextureLibrary::get(font::texture()).version;
+    const int  version = TextureLibrary::get(font::texture(0)).version;
     const auto quads   = ui.draw(m.scene, {100, 0});
-    CHECK(quads.size() == 3 && quads[0].params.y == UiQuad::Character && quads[0].rect.x > 960 && quads[0].params.z == float(font::texture()) && quads[0].uv.x < quads[0].uv.z);
-    CHECK(TextureLibrary::get(font::texture()).version == version);
+    CHECK(quads.size() == 3 && quads[0].params.y == UiQuad::Character && quads[0].rect.x > 960 && quads[0].params.z == float(font::texture(0)) && quads[0].uv.x < quads[0].uv.z);
+    CHECK(TextureLibrary::get(font::texture(0)).version == version);
     m.el(t).text = "\xD0\x96";  // a new character
     ui.layout(m.scene, {1920, 1080});
     ui.draw(m.scene, {});
-    CHECK(TextureLibrary::get(font::texture()).version == version + 1);
+    CHECK(TextureLibrary::get(font::texture(0)).version == version + 1);
     TextureLibrary::releaseUnused({});
-    CHECK(TextureLibrary::get(font::texture()).loaded);
+    CHECK(TextureLibrary::get(font::texture(0)).loaded);
 }
 
 void testField() {
@@ -146,6 +152,147 @@ void testField() {
     m.el(field).visible = false;
     ui.type(m.scene, "x", actions);
     CHECK(m.el(field).text == "ok");
+}
+
+// A list with more in it than fits.
+void testScrolling() {
+    Menu               m;
+    GameUi             ui;
+    const entt::entity list = m.add(Kind::Panel), below = m.add(Kind::Button);
+    m.el(list).size = {400, 300}, m.el(list).padding = 20, m.el(list).gap = 10, m.el(list).scroll = true;
+    m.el(below).offset = {0, 300};
+    std::vector<entt::entity> rows;
+    for (int i = 0; i < 20; ++i) rows.push_back(m.add(Kind::Button, list)), m.el(rows.back()).size = {300, 50};  // 20 * 60 - 10 = 1190 of which 260 are seen
+    std::vector<GameUi::Action> actions;
+    const auto                  at    = [&](entt::entity e) { return *ui.find(m.scene.id(e)); };
+    const auto                  frame = [&](std::initializer_list<S> held, std::optional<glm::vec2> pointer = {}, float wheel = 0.0f) {
+        RawInput raw                                  = keys(held);
+        raw[static_cast<size_t>(S::MouseWheel)] = wheel;
+        ui.layout(m.scene, {1920, 1080});
+        ui.input(m.scene, raw, pointer, 0.016f, actions);
+        ui.layout(m.scene, {1920, 1080});
+        return raw;
+    };
+    const auto tap = [&](S s) { frame({s}), frame({}); };
+    frame({});
+    CHECK(at(list).content == 1190.0f && at(list).room == 260.0f && at(rows[0]).position.y == 410.0f && GameUi::seen(at(rows[0])) && !GameUi::seen(at(rows[10])));
+    CHECK(ui.at({960, 435}, m.scene)->entity == rows[0] && ui.at({960, 850}, m.scene)->entity == below && ui.at({960, 760}, m.scene) == nullptr);  // rows that are scrolled away aren't there
+
+    // The wheel, up to the end, and only over the list or while nothing else is meant.
+    CHECK(frame({}, glm::vec2(960, 540), -1.0f)[static_cast<size_t>(S::MouseWheel)] == 0.0f && m.el(list).scrolled == 90.0f && at(rows[0]).position.y == 320.0f);
+    frame({}, glm::vec2(960, 540), -100.0f);
+    CHECK(m.el(list).scrolled == 930.0f && GameUi::seen(at(rows[19])));
+    frame({}, glm::vec2(960, 540), 100.0f);
+    CHECK(m.el(list).scrolled == 0.0f);
+
+    // The bar, which is above the rows.
+    const glm::vec2 bar(960 + 200 - 12, 390 + 20);
+    frame({}, bar), frame({S::MouseLeft}, bar), frame({S::MouseLeft}, bar + glm::vec2(-300, 100));
+    CHECK(m.el(list).scrolled > 300.0f && m.el(list).scrolled < 700.0f && actions.empty());
+    frame({S::MouseLeft}, bar + glm::vec2(0, 900));
+    CHECK(m.el(list).scrolled == 930.0f);
+    frame({}, bar + glm::vec2(0, 900)), frame({}, glm::vec2(5, 5));
+    CHECK(actions.empty());
+
+    // Keys go through all rows, and only then to what is below.
+    m.el(list).scrolled = 0.0f;
+    for (int i = 0; i < 20; ++i) tap(S::Down);
+    CHECK(ui.focused() == m.scene.id(rows[19]) && GameUi::seen(at(rows[19])) && m.el(list).scrolled == 930.0f);
+    tap(S::Down);
+    CHECK(ui.focused() == m.scene.id(below));
+    tap(S::Up);
+    CHECK(ui.focused() != m.scene.id(below) && GameUi::seen(*ui.find(ui.focused())));
+
+    // Pictures and characters are cut off where the list ends.
+    const auto quads = ui.draw(m.scene, {});
+    size_t     cut   = 0;
+    for (const UiQuad& q : quads) cut += q.clip.y == 390.0f && q.clip.w == 690.0f;
+    CHECK(cut > 20 && quads.size() < 200);  // what cannot be seen at all is left out
+
+    // Agents and scripts reach what is scrolled away.
+    std::string why;
+    m.el(list).scrolled = 0.0f;
+    frame({});
+    CHECK(ui.reachable(m.scene, at(rows[15])) && ui.press(m.scene, m.scene.id(rows[15]), actions, why) && actions.size() == 1);
+    frame({});
+    CHECK(GameUi::seen(at(rows[15])));
+    m.el(list).scrolled = 1e9f;  // the end
+    frame({});
+    CHECK(GameUi::seen(at(rows[19])));
+
+    // Only a long text: it is read with the same keys.
+    for (const entt::entity e : rows) m.el(e).visible = false;
+    m.el(below).visible = false;
+    const entt::entity text = m.add(Kind::Text, list);
+    m.el(text).stretch = {1, 0};
+    for (int i = 0; i < 200; ++i) m.el(text).text += "many words ";
+    m.el(list).scrolled = 0.0f;
+    frame({});
+    CHECK(ui.interactive() && at(list).content > 1000.0f);
+    frame({}), tap(S::Down);
+    CHECK(m.el(list).scrolled == 90.0f);
+    m.el(text).text = "short";
+    frame({});
+    CHECK(!ui.interactive() && at(list).content == 0.0f);
+
+    // Without a height it is as high as what is in it, but not higher than the screen.
+    for (const entt::entity e : rows) m.el(e).visible = true;
+    m.el(list).size = {400, 0};
+    frame({});
+    CHECK(at(list).size.y == 1080.0f && at(list).content > 1080.0f);
+    // To the right.
+    m.el(list).layout = UiElement::Layout::Row, m.el(list).size = {500, 100}, m.el(text).visible = false;
+    m.el(list).scrolled = 0.0f;
+    frame({}, glm::vec2(960, 540), -1.0f);
+    CHECK(at(list).along == 0 && at(list).content == 20 * 310.0f - 10.0f && m.el(list).scrolled == 90.0f);
+}
+
+void testFonts() {
+    std::string error;
+    CHECK(font::load("", error) == 0 && font::load("C:/no such font.ttf", error) == -1 && !error.empty());
+    const auto folder = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "fonts";
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / "broken.ttf", std::ios::binary) << "This is not a font, but it is long enough to be taken for one.";
+    error.clear();
+    CHECK(font::load(files::toUtf8(folder / "broken.ttf"), error) == -1 && error.find("not a font") != std::string::npos);
+    std::error_code ec;
+    const std::filesystem::path georgia = "C:/Windows/Fonts/georgia.ttf";
+    if (!std::filesystem::exists(georgia, ec)) return;  // some computers have none
+    const std::string file = files::normalized(files::toUtf8(folder / "own.ttf"));
+    std::filesystem::copy_file(georgia, folder / "own.ttf", std::filesystem::copy_options::overwrite_existing);
+    error.clear();
+    const int own = font::load(file, error);
+    CHECK(own > 0 && error.empty() && font::load(file, error) == own && font::glyph(U'W', own).advance != font::glyph(U'W').advance);
+    CHECK(FontFile(files::read(file)).family() == "Georgia" && makePreview(file).thumbnail.width > 0 && isFontFile("a.OTF") && !isFontFile("a.txt"));
+    // What it lacks comes from elsewhere.
+    const FontFile roboto(files::read(file));
+    CHECK(!roboto.has(U'\u4E2D'));
+    if (std::filesystem::exists("C:/Windows/Fonts/msyh.ttc", ec)) CHECK(font::glyph(U'\u4E2D', own).drawn && font::glyph(U'\u4E2D', own).advance > 0.9f);
+    // More characters than fit into one texture.
+    std::set<int> pages;
+    for (char32_t c = 0x21; c < 0x500; ++c) if (const font::Glyph& g = font::glyph(c, own); g.drawn) pages.insert(g.page);
+    CHECK(pages.size() > 1 && font::texture(0) != font::texture(1) && font::texture(99) == -1);
+
+    // In scenes, and in what is looked for.
+    Menu               m;
+    const entt::entity t = m.add(Kind::Text);
+    m.el(t).text = "Wide", m.el(t).font = file, m.el(t).fontId = own;
+    GameUi ui;
+    ui.layout(m.scene, {1920, 1080});
+    const float wide = ui.find(m.scene.id(t))->size.x;
+    m.el(t).fontId   = 0;
+    ui.layout(m.scene, {1920, 1080});
+    CHECK(std::abs(ui.find(m.scene.id(t))->size.x - wide) > 0.5f);
+    m.el(t).fontId = own, m.el(t).setKind(Kind::Button);
+    CHECK(m.el(t).fontId == own);
+    const std::string scene = files::toUtf8(folder / "a.scene");
+    std::string       message;
+    SceneState        state;
+    Camera            camera;
+    CHECK(saveScene(scene, m.scene.state(), camera, message) && loadScene(scene, state, camera, message));
+    const auto& ui2 = state.entities.at(0).get<UiElement>();
+    CHECK(ui2 && ui2->font == file && ui2->fontId == own && message.empty());
+    CHECK(font::reload(file, error) && !font::reload("C:/other.ttf", error));
 }
 
 void testPointer() {
@@ -289,6 +436,8 @@ void testGameUi() {
     testLayout();
     testText();
     testField();
+    testScrolling();
+    testFonts();
     testPointer();
     testKeys();
     testTime();

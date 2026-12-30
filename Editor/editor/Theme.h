@@ -2,6 +2,8 @@
 
 #include <imgui.h>
 
+#include <string>
+
 enum class PrimitiveType : int;
 
 // Look and feel of the editor: palette, fonts, vector icons and the custom widgets built on them.
@@ -32,6 +34,9 @@ enum class Icon {
 
 // Loads fonts and sets the ImGui/ImGuizmo styles. Call once, after ImGui::CreateContext().
 void applyTheme(float dpiScale);
+// The font has Latin letters at first. Others come when they are needed, which this says about a text; from the next frame on, they are there.
+void willShow(const std::string& text);
+bool renewFonts();  // between two frames; true if the picture of the fonts has to go to the graphics card again
 
 // Converts a size in 96-DPI pixels to physical pixels.
 float px(float v);

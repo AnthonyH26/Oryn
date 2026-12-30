@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -60,7 +61,14 @@ std::vector<std::string> Project::scenes() const {
 std::vector<GameSetting> Project::allSettings() const {
     std::vector<GameSetting> all = GameSettings::complete(settings);
     if (!hdr) std::erase_if(all, [](const GameSetting& s) { return GameSettings::forHdr(s.name); });
+    const auto table = textTable();
+    if (!table) std::erase_if(all, [](const GameSetting& s) { return s.name == GameSettings::kLanguage; });
     for (GameSetting& s : all) {
+        if (s.name == GameSettings::kLanguage) {  // they are what the table has
+            s.options = {GameSettings::kAutomatic};
+            s.options.insert(s.options.end(), table->languages.begin(), table->languages.end());
+            if (const std::string* start = std::get_if<std::string>(&s.start); !start || std::ranges::find(s.options, *start) == s.options.end()) s.start = std::string(GameSettings::kAutomatic);
+        }
         if (folder.empty()) s.players = true;
         if (s.name == GameSettings::kFullscreen) s.start = window.fullscreen;
         if (s.name == GameSettings::kResolution) s.start = std::string(GameSettings::kAutomatic);
@@ -68,10 +76,14 @@ std::vector<GameSetting> Project::allSettings() const {
     return all;
 }
 
+std::string Project::loadingDesign() const { return loadingScreen.empty() || loadingScreen == "none" ? loadingScreen : path(loadingScreen); }
+
+std::shared_ptr<const TextTable> Project::textTable(std::string* problem) const { return texts.empty() ? nullptr : texts::load(path(texts), problem); }
+
 bool Project::letPlayersChooseAll() {
     if (std::any_of(settings.begin(), settings.end(), [](const GameSetting& s) { return s.players; })) return false;
     for (GameSetting& known : GameSettings::builtIn()) {
-        if (!hdr && GameSettings::forHdr(known.name)) continue;
+        if ((!hdr && GameSettings::forHdr(known.name)) || (texts.empty() && known.name == GameSettings::kLanguage)) continue;
         const auto it = std::find_if(settings.begin(), settings.end(), [&](const GameSetting& s) { return s.name == known.name; });
         if (it != settings.end()) it->players = true;
         else settings.push_back(known), settings.back().players = true;
@@ -126,6 +138,11 @@ std::string projectProblem(const Project& p) {
     try {
         inside(p.assets);
         if (!p.startScene.empty() && files::extension(inside(p.startScene)) != ".scene") return "the start scene must be a .scene file";
+        static const std::set<std::string> kPictures = {".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp"};
+        if (!p.icon.empty() && !kPictures.contains(files::extension(inside(p.icon)))) return "the icon must be a picture, such as a .png file";
+        if (p.version.size() > 60 || p.author.size() > 200) return "the version or the author is too long";
+        if (!p.texts.empty() && files::extension(inside(p.texts)) != ".csv") return "the table of texts must be a .csv file";
+        if (!p.loadingScreen.empty() && p.loadingScreen != "none" && files::extension(inside(p.loadingScreen)) != ".prefab") return "the loading screen must be a prefab, or none";
         for (const auto* list : {&p.include, &p.leaveOut}) for (const std::string& f : *list) inside(f);
         for (size_t i = 0; i < p.settings.size(); ++i) {
             if (std::string problem = GameSettings::problem(p.settings[i]); !problem.empty()) return problem;
@@ -163,6 +180,11 @@ Project loadProject(const std::string& requested) {
         p.input = std::move(map.actions);
     }
     p.hdr = j.value("hdr", false);
+    p.version = j.value("gameVersion", "");  // "version" is that of the file
+    p.author  = j.value("author", "");
+    if (const std::string icon = j.value("icon", ""); !icon.empty()) p.icon = inside(icon);
+    if (const std::string screen = j.value("loadingScreen", ""); !screen.empty()) p.loadingScreen = screen == "none" ? screen : inside(screen);
+    if (const std::string texts = j.value("texts", ""); !texts.empty()) p.texts = inside(texts);
     if (const auto m = j.find("multiplayer"); m != j.end()) {
         const std::string kind = m->value("kind", "off");
         bool              known = false;
@@ -191,6 +213,11 @@ void saveProject(const Project& p) {
         j["input"]  = SceneJson::toJson(map);
     }
     if (p.hdr) j["hdr"] = true;
+    if (!p.version.empty()) j["gameVersion"] = p.version;
+    if (!p.author.empty()) j["author"] = p.author;
+    if (!p.icon.empty()) j["icon"] = p.icon;
+    if (!p.loadingScreen.empty()) j["loadingScreen"] = p.loadingScreen;
+    if (!p.texts.empty()) j["texts"] = p.texts;
     if (!(p.multiplayer == Project::Multiplayer{})) {
         const auto& m    = p.multiplayer;
         j["multiplayer"] = {{"kind", Project::multiplayerName(m.kind)}, {"maxPlayers", m.maxPlayers}, {"port", m.port}, {"version", m.version}};
