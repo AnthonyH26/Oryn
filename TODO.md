@@ -19,7 +19,6 @@ Soon:
 
 Later:
 - [ ] **Performance tests** with fixed scenes, so that a change that makes the engine slower is noticed.
-- [ ] **Faster start**: keep the compiled shaders of the graphics driver (pipeline cache). How much it saves has to be measured first.
 - [ ] **Example projects** and a guide to the first game.
 - [ ] **Linux**: the window, file dialog and memory code are the parts to look at.
 

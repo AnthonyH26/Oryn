@@ -695,48 +695,55 @@ void Renderer::destroyPipelines() {
 }
 
 void Renderer::createPipelines() {
-    VkShaderModule vert         = loadShader(shaders::meshVert);
-    VkShaderModule frag         = loadShader(shaders::meshFrag);
-    VkShaderModule shadow       = loadShader(shaders::shadowVert);
-    VkShaderModule shadowCutout = loadShader(shaders::shadowFrag);
+    // Compiling takes seconds when the graphics driver doesn't know the shaders yet: at the first start, and after an update of the driver. It keeps them by
+    // itself. So all cores share the work. Those that take longest come first.
+    enum Shader { Mesh, MeshLook, Depth, Shadow, ShadowCutout, Motion, MotionLook, Grass, Ui, UiLook, Lines, LinesLook, Particles, ParticlesLook, kShaders };
+    const std::span<const uint32_t> code[] = {shaders::meshVert, shaders::meshFrag, shaders::depthFrag, shaders::shadowVert, shaders::shadowFrag, shaders::motionVert, shaders::motionFrag,
+                                              shaders::grassVert, shaders::uiVert, shaders::uiFrag, shaders::linesVert, shaders::linesFrag, shaders::particlesVert, shaders::particlesFrag};
+    static_assert(std::size(code) == kShaders);
+    VkShaderModule modules[kShaders];
+    for (size_t i = 0; i < kShaders; ++i) modules[i] = loadShader(code[i]);
 
-    solidPipeline_  = createPipeline({}, vert, frag);
-    cutoutPipeline_ = createPipeline({.cutout = true}, vert, frag);
-    blendPipeline_  = createPipeline({.blend = true}, vert, frag);
-    VkShaderModule depthFrag = loadShader(shaders::depthFrag);
-    earlyPipeline_           = createPipeline({.early = true}, vert, VK_NULL_HANDLE);
-    earlyCutoutPipeline_     = createPipeline({.early = true}, vert, depthFrag);
-    VkShaderModule motionVert = loadShader(shaders::motionVert), motionFrag = loadShader(shaders::motionFrag);
-    motionPipeline_           = createPipeline({.depthBias = true, .motion = true}, motionVert, motionFrag);
-    for (VkShaderModule m : {motionVert, motionFrag}) vkDestroyShaderModule(ctx_.device, m, nullptr);
-    linePipeline_   = createPipeline({.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST}, vert, frag);
-    if (ctx_.wireframeSupported) wirePipeline_ = createPipeline({.polygonMode = VK_POLYGON_MODE_LINE, .depthBias = true}, vert, frag);
-    shadowPipeline_       = createPipeline({.shadowMap = true}, shadow, VK_NULL_HANDLE);
-    shadowCutoutPipeline_ = createPipeline({.shadowMap = true}, shadow, shadowCutout);
-    terrainPipeline_       = createPipeline({.terrain = true}, vert, frag);
-    earlyTerrainPipeline_  = createPipeline({.terrain = true, .early = true}, vert, VK_NULL_HANDLE);
-    shadowTerrainPipeline_ = createPipeline({.shadowMap = true, .terrain = true}, shadow, VK_NULL_HANDLE);
-    VkShaderModule grass = loadShader(shaders::grassVert);
-    grassPipeline_       = createPipeline({.grass = true}, grass, frag);
-    vkDestroyShaderModule(ctx_.device, grass, nullptr);
-    cullPipeline_         = createComputePipeline(shaders::cullComp);
-    pyramidPipeline_      = createComputePipeline(shaders::pyramidComp);
-    lightsPipeline_       = createComputePipeline(shaders::lightsComp);
-    fogPipeline_          = createComputePipeline(shaders::fogComp);
-    VkShaderModule uiVert = loadShader(shaders::uiVert);
-    VkShaderModule uiFrag = loadShader(shaders::uiFrag);
-    overlayPipeline_      = createPipeline({.blend = true, .overlay = true}, uiVert, uiFrag);
-    VkShaderModule linesVert = loadShader(shaders::linesVert);
-    VkShaderModule linesFrag = loadShader(shaders::linesFrag);
-    linesPipeline_           = createPipeline({.blend = true, .lines = true}, linesVert, linesFrag);
-    hiddenLinesPipeline_     = createPipeline({.blend = true, .lines = true, .behind = true}, linesVert, linesFrag);
-    moveParticlesPipeline_     = createComputePipeline(shaders::particlesComp);
-    sortParticlesPipeline_     = createComputePipeline(shaders::particlesortComp);
-    VkShaderModule particleVert = loadShader(shaders::particlesVert);
-    VkShaderModule particleFrag = loadShader(shaders::particlesFrag);
-    particlesPipeline_          = createPipeline({.blend = true, .particles = true}, particleVert, particleFrag);
+    struct Drawing {
+        VkPipeline*  pipeline;
+        PipelineDesc desc;
+        Shader       vert;
+        int          frag = -1;  // none: only depth
+    };
+    const Drawing drawings[] = {
+        {&solidPipeline_, {}, Mesh, MeshLook},
+        {&cutoutPipeline_, {.cutout = true}, Mesh, MeshLook},
+        {&blendPipeline_, {.blend = true}, Mesh, MeshLook},
+        {&terrainPipeline_, {.terrain = true}, Mesh, MeshLook},
+        {&grassPipeline_, {.grass = true}, Grass, MeshLook},
+        {&earlyPipeline_, {.early = true}, Mesh},
+        {&earlyCutoutPipeline_, {.early = true}, Mesh, Depth},
+        {&earlyTerrainPipeline_, {.terrain = true, .early = true}, Mesh},
+        {&motionPipeline_, {.depthBias = true, .motion = true}, Motion, MotionLook},
+        {&shadowPipeline_, {.shadowMap = true}, Shadow},
+        {&shadowCutoutPipeline_, {.shadowMap = true}, Shadow, ShadowCutout},
+        {&shadowTerrainPipeline_, {.shadowMap = true, .terrain = true}, Shadow},
+        {&particlesPipeline_, {.blend = true, .particles = true}, Particles, ParticlesLook},
+        {&overlayPipeline_, {.blend = true, .overlay = true}, Ui, UiLook},
+        {&linesPipeline_, {.blend = true, .lines = true}, Lines, LinesLook},
+    };
+    const std::pair<VkPipeline*, std::span<const uint32_t>> calculations[] = {
+        {&cullPipeline_, shaders::cullComp}, {&pyramidPipeline_, shaders::pyramidComp}, {&lightsPipeline_, shaders::lightsComp}, {&fogPipeline_, shaders::fogComp},
+        {&moveParticlesPipeline_, shaders::particlesComp}, {&sortParticlesPipeline_, shaders::particlesortComp},
+    };
+    const auto draw = [&](const Drawing& d) { *d.pipeline = createPipeline(d.desc, modules[d.vert], d.frag < 0 ? VK_NULL_HANDLE : modules[d.frag]); };
+    jobs::parallelFor(std::size(drawings) + std::size(calculations), 1, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            if (i < std::size(drawings)) draw(drawings[i]);
+            else *calculations[i - std::size(drawings)].first = createComputePipeline(calculations[i - std::size(drawings)].second);
+        }
+    });
+    // The same shaders as some of the above, so the driver has them by now.
+    draw({&linePipeline_, {.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST}, Mesh, MeshLook});
+    if (ctx_.wireframeSupported) draw({&wirePipeline_, {.polygonMode = VK_POLYGON_MODE_LINE, .depthBias = true}, Mesh, MeshLook});
+    draw({&hiddenLinesPipeline_, {.blend = true, .lines = true, .behind = true}, Lines, LinesLook});
 
-    for (VkShaderModule m : {vert, frag, depthFrag, shadow, shadowCutout, uiVert, uiFrag, linesVert, linesFrag, particleVert, particleFrag}) vkDestroyShaderModule(ctx_.device, m, nullptr);
+    for (VkShaderModule m : modules) vkDestroyShaderModule(ctx_.device, m, nullptr);
 }
 
 VkPipeline Renderer::createComputePipeline(std::span<const uint32_t> shader) {

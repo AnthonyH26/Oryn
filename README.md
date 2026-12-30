@@ -136,6 +136,8 @@ computer with Windows and a graphics card for Vulkan 1.3; nothing has to be inst
 - **Prepared assets**: models are stored the way the engine needs them, with their levels of detail, and textures as BC7 with all smaller sizes, which take a quarter
   of the GPU memory. The mannequin loads in 3 ms instead of 35, a picture of 2048 x 2048 in 6 ms instead of 83 (`engine_tests benchLoading`). Results are kept
   in the same cache, so the next build only does what has changed.
+- **Start**: a small game shows its first picture after 0.6 s, and after about 2 s when it starts for the first time on a computer or after an update of the graphics driver, which then has to compile
+  the shaders. All cores share that work, and the driver keeps the result (laptop with an RTX 3070 Ti).
 - **Size**: about 14 MB, or 30 MB with scripts because of Python, plus the assets.
 - **From scene to scene**: `game.load_scene("Level 2")` in scripts, `Game::loadScene` in C++. `game.quit()` ends the game. In the editor, stopping
   brings back the scene that you were editing.
