@@ -1,0 +1,9 @@
+{
+  "about": "Collecting a gem counts",
+  "scene": "scenes/Main.scene",
+  "steps": [
+    {"expect": {"entity": "Score", "property": "ui.text", "is": "Gems: 0 / 5"}},
+    {"move": [0, -1], "seconds": 5, "until": {"entity": "Score", "property": "ui.text", "is": "Gems: 1 / 5"}},
+    {"expect": {"entity": "Gem 1", "exists": false}}
+  ]
+}

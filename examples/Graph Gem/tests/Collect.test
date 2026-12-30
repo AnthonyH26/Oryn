@@ -1,0 +1,11 @@
+{
+  "about": "The gem counts, vanishes, and is back after its pause",
+  "scene": "scenes/Main.scene",
+  "steps": [
+    {"move": [0, -1], "seconds": 3, "until": {"entity": "Score", "property": "ui.text", "is": "Score: 1"}},
+    {"expect": {"entity": "Gem", "property": "position", "atMost": [1, -10, 1]}},
+    {"move": [0, 1], "seconds": 1},
+    {"until": {"entity": "Gem", "near": [0, 0.9, 0], "within": 0.2}, "seconds": 3},
+    {"move": [0, -1], "seconds": 3, "until": {"entity": "Score", "property": "ui.text", "is": "Score: 2"}}
+  ]
+}

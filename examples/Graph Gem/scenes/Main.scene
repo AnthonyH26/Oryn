@@ -1,0 +1,439 @@
+{
+  "version": 6,
+  "camera": {
+    "target": [
+      0,
+      0.5,
+      0
+    ],
+    "yaw": 0.6108652353286743,
+    "pitch": 0.4363323152065277,
+    "distance": 7
+  },
+  "environment": {
+    "ambient": 1,
+    "background": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "gravity": 9.8100004196167,
+    "groundCollision": true,
+    "exposure": 1,
+    "toneMapping": "neutral",
+    "contrast": 1,
+    "saturation": 1,
+    "bloom": 0.30000001192092896,
+    "occlusion": 1,
+    "reflections": 1,
+    "shadowDistance": 120,
+    "wind": 3,
+    "windDirection": 60,
+    "sky": "",
+    "skyBrightness": 1,
+    "skyRotation": 0,
+    "dayNight": false,
+    "time": 12,
+    "dayLength": 0,
+    "clouds": 0.30000001192092896,
+    "fog": 0,
+    "fogColor": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "fogHeight": 0,
+    "fogBase": 0,
+    "fogLight": 1,
+    "audio": {
+      "volume": 1,
+      "groups": {
+        "Music": 1,
+        "Effects": 1,
+        "Speech": 1
+      }
+    },
+    "collisionLayers": {
+      "Default": []
+    },
+    "navigation": {
+      "radius": 0.4000000059604645,
+      "height": 1.7999999523162842,
+      "climb": 0.3499999940395355,
+      "slope": 45
+    }
+  },
+  "entities": [
+    {
+      "id": 4,
+      "name": "Sun",
+      "position": [
+        0,
+        6,
+        0
+      ],
+      "rotation": [
+        -60,
+        52,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "light": {
+        "type": "directional",
+        "color": [
+          1,
+          0.9850000143051147,
+          0.9649999737739563
+        ],
+        "intensity": 1,
+        "shadows": true,
+        "size": 1
+      }
+    },
+    {
+      "id": 5,
+      "name": "Ground",
+      "position": [
+        0,
+        0.0010000000474974513,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        60,
+        1,
+        60
+      ],
+      "mesh": {
+        "shape": "Plane"
+      },
+      "material": {
+        "color": [
+          0.42,
+          0.44,
+          0.48
+        ],
+        "gradient": false,
+        "roughness": 0.44999998807907104,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 6,
+      "name": "Player",
+      "position": [
+        0,
+        0.9,
+        4
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.6000000238418579,
+        1.7999999523162842,
+        0.6000000238418579
+      ],
+      "mesh": {
+        "shape": "Cylinder"
+      },
+      "material": {
+        "color": [
+          0.9800000190734863,
+          0.699999988079071,
+          0.2800000011920929
+        ],
+        "gradient": false,
+        "roughness": 0.44999998807907104,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "dynamic",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "player": {
+        "moveSpeed": 5,
+        "sprintSpeed": 8,
+        "walkSpeed": 1.5,
+        "crouchSpeed": 2,
+        "acceleration": 40,
+        "airControl": 0.30000001192092896,
+        "jumpHeight": 1.2000000476837158,
+        "jumpBuffer": 0.11999999731779099,
+        "coyoteTime": 0.10000000149011612,
+        "crouchHeight": 0.6499999761581421,
+        "stepHeight": 0.3499999940395355,
+        "maxSlope": 50,
+        "pushForce": 300,
+        "turnSpeed": 0
+      }
+    },
+    {
+      "id": 7,
+      "name": "Gem",
+      "position": [
+        0,
+        0.8999999761581421,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.699999988079071,
+        0.699999988079071,
+        0.699999988079071
+      ],
+      "mesh": {
+        "shape": "Torus"
+      },
+      "material": {
+        "color": [
+          1,
+          0.75,
+          0.20000000298023224
+        ],
+        "gradient": false,
+        "roughness": 0.25,
+        "metallic": 1,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/pickup.graph",
+            "values": {
+              "pause": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "Score",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "ui": {
+        "kind": "text",
+        "visible": true,
+        "enabled": true,
+        "order": 0,
+        "anchor": [
+          0,
+          0
+        ],
+        "offset": [
+          20,
+          20
+        ],
+        "size": [
+          0,
+          0
+        ],
+        "stretch": [
+          0,
+          0
+        ],
+        "layout": "free",
+        "gap": 16,
+        "padding": 0,
+        "color": [
+          0.07000000029802322,
+          0.07999999821186066,
+          0.10999999940395355
+        ],
+        "opacity": 0,
+        "radius": 0,
+        "text": "Score: 0",
+        "textColor": [
+          1,
+          1,
+          1
+        ],
+        "fontSize": 28,
+        "align": "center"
+      }
+    },
+    {
+      "id": 20,
+      "name": "Camera 1",
+      "position": [
+        0,
+        2,
+        0
+      ],
+      "rotation": [
+        -20,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "camera": {
+        "mode": "thirdPerson",
+        "offset": [
+          0,
+          0.6000000238418579,
+          0
+        ],
+        "distance": 5,
+        "avoidWalls": true,
+        "sensitivity": 1,
+        "invertX": false,
+        "invertY": false,
+        "fov": 60,
+        "near": 0.05000000074505806,
+        "far": 500,
+        "automatic": true,
+        "startTime": 0,
+        "duration": 0,
+        "blend": 0
+      }
+    },
+    {
+      "id": 21,
+      "name": "Gem 2",
+      "position": [
+        -4,
+        0.8999999761581421,
+        -3
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.699999988079071,
+        0.699999988079071,
+        0.699999988079071
+      ],
+      "mesh": {
+        "shape": "Torus"
+      },
+      "material": {
+        "color": [
+          0.3,
+          0.8,
+          0.9
+        ],
+        "gradient": false,
+        "roughness": 0.25,
+        "metallic": 1,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/pickup.graph",
+            "values": {
+              "points": 2,
+              "pause": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "name": "Gem 3",
+      "position": [
+        4,
+        0.8999999761581421,
+        -3
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.699999988079071,
+        0.699999988079071,
+        0.699999988079071
+      ],
+      "mesh": {
+        "shape": "Torus"
+      },
+      "material": {
+        "color": [
+          0.9,
+          0.3,
+          0.6
+        ],
+        "gradient": false,
+        "roughness": 0.25,
+        "metallic": 1,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/pickup.graph",
+            "values": {
+              "points": 5,
+              "pause": 2
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

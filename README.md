@@ -20,6 +20,8 @@ cmake --build build --config Debug
 Or open the folder in Visual Studio ("Open a local folder") and press F5.
 Debug builds enable the validation layer automatically.
 
+`Oryn Demo.oryn` is a scene to try things out, and `examples/` has small finished games: *Gem Hunt*, which the [tutorial](https://oryn-docs.github.io/tutorial/) makes, and *Graph Gem*, whose script is drawn as a graph.
+
 ## Editor controls
 
 | Input | Action |

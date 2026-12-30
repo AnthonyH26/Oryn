@@ -1,0 +1,1835 @@
+{
+  "version": 6,
+  "camera": {
+    "target": [
+      0,
+      0,
+      -2
+    ],
+    "yaw": 0.4363323152065277,
+    "pitch": 0.7330383062362671,
+    "distance": 24
+  },
+  "environment": {
+    "ambient": 1,
+    "background": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "gravity": 9.8100004196167,
+    "groundCollision": true,
+    "exposure": 1,
+    "toneMapping": "neutral",
+    "contrast": 1,
+    "saturation": 1,
+    "bloom": 0.30000001192092896,
+    "occlusion": 1,
+    "shadowDistance": 120,
+    "sky": "",
+    "skyBrightness": 1,
+    "skyRotation": 0,
+    "fog": 0,
+    "fogColor": [
+      0.10499999672174454,
+      0.10999999940395355,
+      0.125
+    ],
+    "audio": {
+      "volume": 1,
+      "groups": {
+        "Music": 1,
+        "Effects": 1,
+        "Speech": 1
+      }
+    },
+    "collisionLayers": {
+      "Default": []
+    },
+    "navigation": {
+      "radius": 0.4000000059604645,
+      "height": 1.7999999523162842,
+      "climb": 0.3499999940395355,
+      "slope": 45
+    }
+  },
+  "input": [
+    {
+      "name": "Move",
+      "kind": "stick",
+      "bindings": [
+        {
+          "source": "W",
+          "direction": [
+            0,
+            1
+          ]
+        },
+        {
+          "source": "S",
+          "direction": [
+            0,
+            -1
+          ]
+        },
+        {
+          "source": "A",
+          "direction": [
+            -1,
+            0
+          ]
+        },
+        {
+          "source": "D",
+          "direction": [
+            1,
+            0
+          ]
+        },
+        {
+          "source": "PadLeftX",
+          "direction": [
+            1,
+            0
+          ]
+        },
+        {
+          "source": "PadLeftY",
+          "direction": [
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Look",
+      "kind": "stick",
+      "bindings": [
+        {
+          "source": "MouseX",
+          "direction": [
+            1,
+            0
+          ]
+        },
+        {
+          "source": "MouseY",
+          "direction": [
+            0,
+            1
+          ]
+        },
+        {
+          "source": "PadRightX",
+          "direction": [
+            1,
+            0
+          ]
+        },
+        {
+          "source": "PadRightY",
+          "direction": [
+            0,
+            -1
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Jump",
+      "kind": "button",
+      "bindings": [
+        {
+          "source": "Space"
+        },
+        {
+          "source": "PadA"
+        }
+      ]
+    },
+    {
+      "name": "Sprint",
+      "kind": "button",
+      "bindings": [
+        {
+          "source": "LeftShift"
+        },
+        {
+          "source": "PadLeftThumb"
+        }
+      ]
+    },
+    {
+      "name": "Crouch",
+      "kind": "button",
+      "bindings": [
+        {
+          "source": "C"
+        },
+        {
+          "source": "PadB"
+        }
+      ]
+    },
+    {
+      "name": "Walk",
+      "kind": "button",
+      "bindings": [
+        {
+          "source": "LeftAlt"
+        }
+      ]
+    },
+    {
+      "name": "Pause",
+      "kind": "button",
+      "bindings": [
+        {
+          "source": "P"
+        }
+      ]
+    }
+  ],
+  "entities": [
+    {
+      "id": 30,
+      "name": "Sun",
+      "position": [
+        0,
+        6,
+        0
+      ],
+      "rotation": [
+        -60,
+        52,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "light": {
+        "type": "directional",
+        "color": [
+          1,
+          0.9850000143051147,
+          0.9649999737739563
+        ],
+        "intensity": 1,
+        "shadows": true
+      }
+    },
+    {
+      "id": 31,
+      "name": "Ground",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        40,
+        1,
+        40
+      ],
+      "mesh": {
+        "shape": "Plane"
+      },
+      "material": {
+        "color": [
+          0.41999998688697815,
+          0.4399999976158142,
+          0.47999998927116394
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 32,
+      "name": "Player 1",
+      "position": [
+        0,
+        0.9143584370613098,
+        0
+      ],
+      "rotation": [
+        0,
+        180,
+        0
+      ],
+      "scale": [
+        1.9444539546966553,
+        1.9444539546966553,
+        1.9444539546966553
+      ],
+      "mesh": {
+        "model": "../assets/characters/mannequin.glb"
+      },
+      "material": {
+        "color": [
+          1,
+          1,
+          1
+        ],
+        "gradient": false,
+        "roughness": 0.44999998807907104,
+        "metallic": 0,
+        "emissive": 0,
+        "imported": true
+      },
+      "rigidBody": {
+        "type": "dynamic",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "player": {
+        "moveSpeed": 5.900000095367432,
+        "sprintSpeed": 8.800000190734863,
+        "walkSpeed": 1.100000023841858,
+        "crouchSpeed": 1.5,
+        "acceleration": 40,
+        "airControl": 0.30000001192092896,
+        "jumpHeight": 1.2000000476837158,
+        "jumpBuffer": 0.11999999731779099,
+        "coyoteTime": 0.10000000149011612,
+        "crouchHeight": 0.6499999761581421,
+        "stepHeight": 0.3499999940395355,
+        "maxSlope": 50,
+        "pushForce": 300,
+        "turnSpeed": 720
+      },
+      "animation": {
+        "parameters": [
+          {
+            "name": "speed",
+            "kind": "number",
+            "value": 0,
+            "source": "speed"
+          },
+          {
+            "name": "grounded",
+            "kind": "bool",
+            "value": 1,
+            "source": "grounded"
+          },
+          {
+            "name": "crouching",
+            "kind": "bool",
+            "value": 0,
+            "source": "crouching"
+          }
+        ],
+        "layers": [
+          {
+            "states": [
+              {
+                "name": "Move",
+                "blend": {
+                  "x": "speed",
+                  "points": [
+                    {
+                      "clip": "Idle_Loop",
+                      "at": [
+                        0
+                      ]
+                    },
+                    {
+                      "clip": "Walk_Loop",
+                      "at": [
+                        1.100000023841858
+                      ]
+                    },
+                    {
+                      "clip": "Jog_Fwd_Loop",
+                      "at": [
+                        5.900000095367432
+                      ]
+                    },
+                    {
+                      "clip": "Sprint_Loop",
+                      "at": [
+                        8.800000190734863
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "Air",
+                "clip": "Jump_Loop"
+              },
+              {
+                "name": "Crouch",
+                "clip": "Crouch_Idle_Loop"
+              },
+              {
+                "name": "Sneak",
+                "clip": "Crouch_Fwd_Loop",
+                "speed": 2
+              }
+            ],
+            "transitions": [
+              {
+                "from": "Air",
+                "to": "Crouch",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  },
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Air",
+                "to": "Move",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Sneak",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "above": 0.30000001192092896
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "below": 0.20000000298023224
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "ik": [
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.L"
+          },
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.R"
+          }
+        ]
+      }
+    },
+    {
+      "id": 33,
+      "name": "Camera 1",
+      "position": [
+        0,
+        2,
+        0
+      ],
+      "rotation": [
+        -20,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "camera": {
+        "mode": "thirdPerson",
+        "offset": [
+          0,
+          0.6000000238418579,
+          0
+        ],
+        "distance": 5,
+        "avoidWalls": true,
+        "sensitivity": 1,
+        "invertX": false,
+        "invertY": false,
+        "fov": 60,
+        "near": 0.05000000074505806,
+        "far": 500,
+        "automatic": true,
+        "startTime": 0,
+        "duration": 0,
+        "blend": 0
+      }
+    },
+    {
+      "id": 34,
+      "name": "Gem 1",
+      "position": [
+        0,
+        1,
+        -4
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.44999998807907104,
+        0.6000000238418579,
+        0.44999998807907104
+      ],
+      "mesh": {
+        "shape": "Sphere"
+      },
+      "material": {
+        "color": [
+          0.10000000149011612,
+          0.8500000238418579,
+          0.75
+        ],
+        "gradient": false,
+        "roughness": 0.15000000596046448,
+        "metallic": 0,
+        "emissive": 0.6000000238418579
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/gem.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": 35,
+      "name": "Wall left",
+      "position": [
+        -10,
+        1.25,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.5,
+        2.5,
+        20
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.5199999809265137,
+          0.44999998807907104,
+          0.3799999952316284
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 36,
+      "name": "Wall right",
+      "position": [
+        10,
+        1.25,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.5,
+        2.5,
+        20
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.5199999809265137,
+          0.44999998807907104,
+          0.3799999952316284
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 37,
+      "name": "Wall back",
+      "position": [
+        0,
+        1.25,
+        10
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        20.5,
+        2.5,
+        0.5
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.5199999809265137,
+          0.44999998807907104,
+          0.3799999952316284
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 38,
+      "name": "Wall front left",
+      "position": [
+        -5.75,
+        1.25,
+        -10
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        8.5,
+        2.5,
+        0.5
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.5199999809265137,
+          0.44999998807907104,
+          0.3799999952316284
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 39,
+      "name": "Wall front right",
+      "position": [
+        5.75,
+        1.25,
+        -10
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        8.5,
+        2.5,
+        0.5
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.5199999809265137,
+          0.44999998807907104,
+          0.3799999952316284
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 40,
+      "name": "Hiding place 1",
+      "position": [
+        -4,
+        1.25,
+        -5
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        4,
+        2.5,
+        0.5
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.5199999809265137,
+          0.44999998807907104,
+          0.3799999952316284
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 41,
+      "name": "Hiding place 2",
+      "position": [
+        5,
+        1.25,
+        2
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.5,
+        2.5,
+        5
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.5199999809265137,
+          0.44999998807907104,
+          0.3799999952316284
+        ],
+        "gradient": false,
+        "roughness": 0.8999999761581421,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      }
+    },
+    {
+      "id": 42,
+      "name": "Door",
+      "position": [
+        0,
+        1.25,
+        -10
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        3,
+        2.5,
+        0.30000001192092896
+      ],
+      "mesh": {
+        "shape": "Cube"
+      },
+      "material": {
+        "color": [
+          0.8500000238418579,
+          0.44999998807907104,
+          0.15000000596046448
+        ],
+        "gradient": false,
+        "roughness": 0.5,
+        "metallic": 0,
+        "emissive": 0
+      },
+      "rigidBody": {
+        "type": "static",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/door.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": 43,
+      "name": "Finish",
+      "position": [
+        0,
+        1,
+        -13
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        3,
+        2,
+        2
+      ],
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "particles": {
+        "effect": "sparks",
+        "active": true,
+        "rate": 30,
+        "burst": 0,
+        "duration": 0,
+        "warm": false,
+        "lifetime": 1,
+        "variation": 0.6000000238418579,
+        "area": [
+          0,
+          0,
+          0
+        ],
+        "speed": 5,
+        "spread": 80,
+        "gravity": 1,
+        "drag": 0.30000001192092896,
+        "turbulence": 0,
+        "size": 0.029999999329447746,
+        "endSize": 0.014999999664723873,
+        "stretch": 0.029999999329447746,
+        "spin": 0,
+        "color": [
+          1,
+          0.8500000238418579,
+          0.5
+        ],
+        "endColor": [
+          1,
+          0.3499999940395355,
+          0.05000000074505806
+        ],
+        "opacity": 1,
+        "fadeIn": 0,
+        "brightness": 2.5,
+        "additive": true,
+        "lit": false,
+        "detail": 0,
+        "attached": false,
+        "texture": ""
+      }
+    },
+    {
+      "id": 44,
+      "name": "Gem 2",
+      "position": [
+        -7,
+        1,
+        -7.5
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.44999998807907104,
+        0.6000000238418579,
+        0.44999998807907104
+      ],
+      "mesh": {
+        "shape": "Sphere"
+      },
+      "material": {
+        "color": [
+          0.10000000149011612,
+          0.8500000238418579,
+          0.75
+        ],
+        "gradient": false,
+        "roughness": 0.15000000596046448,
+        "metallic": 0,
+        "emissive": 0.6000000238418579
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/gem.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": 45,
+      "name": "Gem 3",
+      "position": [
+        7.5,
+        1,
+        2
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.44999998807907104,
+        0.6000000238418579,
+        0.44999998807907104
+      ],
+      "mesh": {
+        "shape": "Sphere"
+      },
+      "material": {
+        "color": [
+          0.10000000149011612,
+          0.8500000238418579,
+          0.75
+        ],
+        "gradient": false,
+        "roughness": 0.15000000596046448,
+        "metallic": 0,
+        "emissive": 0.6000000238418579
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/gem.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": 46,
+      "name": "Gem 4",
+      "position": [
+        -7,
+        1,
+        6
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.44999998807907104,
+        0.6000000238418579,
+        0.44999998807907104
+      ],
+      "mesh": {
+        "shape": "Sphere"
+      },
+      "material": {
+        "color": [
+          0.10000000149011612,
+          0.8500000238418579,
+          0.75
+        ],
+        "gradient": false,
+        "roughness": 0.15000000596046448,
+        "metallic": 0,
+        "emissive": 0.6000000238418579
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/gem.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": 47,
+      "name": "Gem 5",
+      "position": [
+        4,
+        1,
+        -7.5
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        0.44999998807907104,
+        0.6000000238418579,
+        0.44999998807907104
+      ],
+      "mesh": {
+        "shape": "Sphere"
+      },
+      "material": {
+        "color": [
+          0.10000000149011612,
+          0.8500000238418579,
+          0.75
+        ],
+        "gradient": false,
+        "roughness": 0.15000000596046448,
+        "metallic": 0,
+        "emissive": 0.6000000238418579
+      },
+      "rigidBody": {
+        "type": "trigger",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/gem.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": 48,
+      "name": "Score",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "ui": {
+        "kind": "text",
+        "visible": true,
+        "enabled": true,
+        "order": 0,
+        "anchor": [
+          0,
+          0
+        ],
+        "offset": [
+          40,
+          30
+        ],
+        "size": [
+          0,
+          0
+        ],
+        "stretch": [
+          0,
+          0
+        ],
+        "layout": "free",
+        "gap": 16,
+        "padding": 0,
+        "color": [
+          0.07000000029802322,
+          0.07999999821186066,
+          0.10999999940395355
+        ],
+        "opacity": 0,
+        "radius": 0,
+        "text": "Gems: 0 / 5",
+        "textColor": [
+          1,
+          1,
+          1
+        ],
+        "fontSize": 44,
+        "align": "center"
+      }
+    },
+    {
+      "id": 49,
+      "name": "Game",
+      "position": [
+        -13.5,
+        0.5,
+        -15.5
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/hunt.py",
+            "values": {
+              "display": {
+                "entity": 48
+              },
+              "door": {
+                "entity": 42
+              },
+              "finish": {
+                "entity": 43
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 50,
+      "name": "Guard",
+      "position": [
+        -7,
+        0.9200000166893005,
+        -2
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.9444539546966553,
+        1.9444539546966553,
+        1.9444539546966553
+      ],
+      "mesh": {
+        "model": "../assets/characters/mannequin.glb"
+      },
+      "material": {
+        "color": [
+          1,
+          0.3499999940395355,
+          0.30000001192092896
+        ],
+        "gradient": false,
+        "roughness": 0.44999998807907104,
+        "metallic": 0,
+        "emissive": 0,
+        "imported": true
+      },
+      "rigidBody": {
+        "type": "dynamic",
+        "mass": 1,
+        "friction": 0.6000000238418579,
+        "bounciness": 0.20000000298023224
+      },
+      "navigator": {
+        "speed": 3.200000047683716,
+        "acceleration": 20,
+        "turnSpeed": 720,
+        "stopDistance": 0.30000001192092896,
+        "target": null,
+        "avoid": true
+      },
+      "animation": {
+        "parameters": [
+          {
+            "name": "speed",
+            "kind": "number",
+            "value": 0,
+            "source": "speed"
+          },
+          {
+            "name": "grounded",
+            "kind": "bool",
+            "value": 1,
+            "source": "grounded"
+          },
+          {
+            "name": "crouching",
+            "kind": "bool",
+            "value": 0,
+            "source": "crouching"
+          }
+        ],
+        "layers": [
+          {
+            "states": [
+              {
+                "name": "Move",
+                "blend": {
+                  "x": "speed",
+                  "points": [
+                    {
+                      "clip": "Idle_Loop",
+                      "at": [
+                        0
+                      ]
+                    },
+                    {
+                      "clip": "Walk_Loop",
+                      "at": [
+                        1.100000023841858
+                      ]
+                    },
+                    {
+                      "clip": "Jog_Fwd_Loop",
+                      "at": [
+                        5.900000095367432
+                      ]
+                    },
+                    {
+                      "clip": "Sprint_Loop",
+                      "at": [
+                        8.800000190734863
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "Air",
+                "clip": "Jump_Loop"
+              },
+              {
+                "name": "Crouch",
+                "clip": "Crouch_Idle_Loop"
+              },
+              {
+                "name": "Sneak",
+                "clip": "Crouch_Fwd_Loop",
+                "speed": 2
+              }
+            ],
+            "transitions": [
+              {
+                "from": "Air",
+                "to": "Crouch",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  },
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Air",
+                "to": "Move",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Air",
+                "fade": 0.15000000596046448,
+                "when": [
+                  {
+                    "parameter": "grounded",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Move",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": true
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Move",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "crouching",
+                    "is": false
+                  }
+                ]
+              },
+              {
+                "from": "Crouch",
+                "to": "Sneak",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "above": 0.30000001192092896
+                  }
+                ]
+              },
+              {
+                "from": "Sneak",
+                "to": "Crouch",
+                "fade": 0.20000000298023224,
+                "when": [
+                  {
+                    "parameter": "speed",
+                    "below": 0.20000000298023224
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "ik": [
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.L"
+          },
+          {
+            "kind": "ground",
+            "bone": "DEF-foot.R"
+          }
+        ]
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/guard.py",
+            "values": {
+              "player": {
+                "entity": 32
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": 51,
+      "name": "Pause menu",
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "ui": {
+        "kind": "panel",
+        "visible": false,
+        "enabled": true,
+        "order": 0,
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "offset": [
+          0,
+          0
+        ],
+        "size": [
+          480,
+          0
+        ],
+        "stretch": [
+          0,
+          0
+        ],
+        "layout": "column",
+        "gap": 16,
+        "padding": 32,
+        "color": [
+          0.07000000029802322,
+          0.07999999821186066,
+          0.10999999940395355
+        ],
+        "opacity": 0.8500000238418579,
+        "radius": 16,
+        "text": "",
+        "textColor": [
+          1,
+          1,
+          1
+        ],
+        "fontSize": 32,
+        "align": "center"
+      },
+      "scripts": {
+        "files": [
+          {
+            "file": "../assets/scripts/pause_menu.py"
+          }
+        ]
+      }
+    },
+    {
+      "id": 52,
+      "name": "Resume",
+      "parent": 51,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "ui": {
+        "kind": "button",
+        "visible": true,
+        "enabled": true,
+        "order": 0,
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "offset": [
+          0,
+          0
+        ],
+        "size": [
+          320,
+          72
+        ],
+        "stretch": [
+          0,
+          0
+        ],
+        "layout": "free",
+        "gap": 16,
+        "padding": 12,
+        "color": [
+          0.23000000417232513,
+          0.5099999904632568,
+          0.9599999785423279
+        ],
+        "opacity": 1,
+        "radius": 12,
+        "text": "Resume",
+        "textColor": [
+          1,
+          1,
+          1
+        ],
+        "fontSize": 32,
+        "align": "center"
+      }
+    },
+    {
+      "id": 53,
+      "name": "Save",
+      "parent": 51,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "ui": {
+        "kind": "button",
+        "visible": true,
+        "enabled": true,
+        "order": 0,
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "offset": [
+          0,
+          0
+        ],
+        "size": [
+          320,
+          72
+        ],
+        "stretch": [
+          0,
+          0
+        ],
+        "layout": "free",
+        "gap": 16,
+        "padding": 12,
+        "color": [
+          0.23000000417232513,
+          0.5099999904632568,
+          0.9599999785423279
+        ],
+        "opacity": 1,
+        "radius": 12,
+        "text": "Save",
+        "textColor": [
+          1,
+          1,
+          1
+        ],
+        "fontSize": 32,
+        "align": "center"
+      }
+    },
+    {
+      "id": 54,
+      "name": "Load",
+      "parent": 51,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "ui": {
+        "kind": "button",
+        "visible": true,
+        "enabled": true,
+        "order": 0,
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "offset": [
+          0,
+          0
+        ],
+        "size": [
+          320,
+          72
+        ],
+        "stretch": [
+          0,
+          0
+        ],
+        "layout": "free",
+        "gap": 16,
+        "padding": 12,
+        "color": [
+          0.23000000417232513,
+          0.5099999904632568,
+          0.9599999785423279
+        ],
+        "opacity": 1,
+        "radius": 12,
+        "text": "Load",
+        "textColor": [
+          1,
+          1,
+          1
+        ],
+        "fontSize": 32,
+        "align": "center"
+      }
+    },
+    {
+      "id": 55,
+      "name": "Quit",
+      "parent": 51,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "ui": {
+        "kind": "button",
+        "visible": true,
+        "enabled": true,
+        "order": 0,
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "offset": [
+          0,
+          0
+        ],
+        "size": [
+          320,
+          72
+        ],
+        "stretch": [
+          0,
+          0
+        ],
+        "layout": "free",
+        "gap": 16,
+        "padding": 12,
+        "color": [
+          0.23000000417232513,
+          0.5099999904632568,
+          0.9599999785423279
+        ],
+        "opacity": 1,
+        "radius": 12,
+        "text": "Quit",
+        "textColor": [
+          1,
+          1,
+          1
+        ],
+        "fontSize": 32,
+        "align": "center"
+      }
+    }
+  ]
+}

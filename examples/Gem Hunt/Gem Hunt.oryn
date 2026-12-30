@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Gem Hunt",
+  "startScene": "scenes/Main.scene",
+  "assets": "assets",
+  "window": {
+    "width": 1280,
+    "height": 720,
+    "fullscreen": false
+  }
+}

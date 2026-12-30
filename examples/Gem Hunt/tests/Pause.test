@@ -1,0 +1,12 @@
+{
+  "about": "The pause menu opens with its key, and Resume closes it",
+  "scene": "scenes/Main.scene",
+  "steps": [
+    {"expect": {"entity": "Pause menu", "property": "ui.visible", "is": false}},
+    {"hold": {"Pause": 1}, "seconds": 0.1},
+    {"expect": {"entity": "Pause menu", "property": "ui.visible", "is": true}},
+    {"click": "Resume"},
+    {"seconds": 0.1},
+    {"expect": {"entity": "Pause menu", "property": "ui.visible", "is": false}}
+  ]
+}
