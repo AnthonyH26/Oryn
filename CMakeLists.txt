@@ -191,6 +191,9 @@ FetchContent_Declare(bc7e
     COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> -c advice.detachedHead=false checkout --quiet FETCH_HEAD
     SOURCE_SUBDIR _not_a_dir)
 
+# FSR 2 (AMD FidelityFX Super Resolution) - a large, steady picture out of small ones
+declare_sparse(fsr2 https://github.com/GPUOpen-Effects/FidelityFX-FSR2.git v2.2.1 "src/ffx-fsr2-api;tools" SOURCE_SUBDIR _not_a_dir)
+
 # GameNetworkingSockets - encrypted connections between players; protobuf - what it needs
 set(protobuf_BUILD_TESTS          OFF CACHE BOOL "" FORCE)
 set(protobuf_WITH_ZLIB            OFF CACHE BOOL "" FORCE)
@@ -235,7 +238,7 @@ function(protobuf_generate_cpp sources headers)
 endfunction()
 FetchContent_MakeAvailable(gamenetworkingsockets)
 
-FetchContent_MakeAvailable(bc7e vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu webp miniaudio python_dev python_embed nanobind recast yyjson fpng earcut)
+FetchContent_MakeAvailable(bc7e vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu webp miniaudio python_dev python_embed nanobind recast yyjson fpng earcut fsr2)
 
 add_library(recast STATIC
     ${recast_SOURCE_DIR}/Recast/Source/Recast.cpp
@@ -367,7 +370,7 @@ set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
 set(SHADER_FILES grass.vert mesh.vert mesh.frag shadow.vert shadow.frag cull.comp pyramid.comp lights.comp fog.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag
-    depth.frag resolve.comp bloom.comp ao.comp ao_blur.comp final.vert final.frag sky.frag sky.comp daysky.comp motion.vert motion.frag steady.comp particlesort.comp)
+    depth.frag resolve.comp bloom.comp ao.comp ao_blur.comp final.vert final.frag sky.frag sky.comp daysky.comp motion.vert motion.frag steady.comp way.comp particlesort.comp)
 file(GLOB SHADER_PARTS CONFIGURE_DEPENDS ${SHADER_SRC_DIR}/*.glsl)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})
@@ -380,6 +383,45 @@ foreach(shader ${SHADER_FILES})
     list(APPEND SPIRV_FILES ${out})
 endforeach()
 add_custom_target(shaders DEPENDS ${SPIRV_FILES})
+
+# FSR 2, with only the variants of its shaders that the engine uses. Its own CMake files would make eight times as many.
+set(FSR2_SOURCE ${fsr2_SOURCE_DIR}/src/ffx-fsr2-api)
+set(FSR2_FOLDER ${CMAKE_BINARY_DIR}/generated/fsr2)
+file(MAKE_DIRECTORY ${FSR2_FOLDER})
+file(READ ${FSR2_SOURCE}/vk/shaders/ffx_fsr2_shaders_vk.cpp text)
+foreach(option HDR_COLOR_INPUT LOW_RESOLUTION_MOTION_VECTORS JITTERED_MOTION_VECTORS INVERTED_DEPTH)  # always the same here
+    string(REGEX REPLACE "\n *key\\.FFX_FSR2_OPTION_${option} [^\n]*" "" text "${text}")
+endforeach()
+file(CONFIGURE OUTPUT ${FSR2_FOLDER}/ffx_fsr2_shaders_vk.cpp CONTENT "${text}" @ONLY)
+# Two pictures have another format than its shaders say, which Vulkan doesn't allow.
+file(COPY ${FSR2_SOURCE}/shaders DESTINATION ${FSR2_FOLDER} FILES_MATCHING PATTERN "*.h" PATTERN "*.glsl")
+file(READ ${FSR2_SOURCE}/shaders/ffx_fsr2_callbacks_glsl.h text)
+string(REGEX REPLACE "r16f\\)([a-z ]*image2D +rw_dilatedDepth;)" "r32f)\\1" text "${text}")
+string(REGEX REPLACE "rgba16\\)([a-z ]*image2D +rw_prepared_input_color;)" "rgba16f)\\1" text "${text}")
+file(CONFIGURE OUTPUT ${FSR2_FOLDER}/shaders/ffx_fsr2_callbacks_glsl.h CONTENT "${text}" @ONLY)
+set(FSR2_SHADERS)
+foreach(pass tcr_autogen autogen_reactive accumulate compute_luminance_pyramid depth_clip lock reconstruct_previous_depth rcas)
+    set(half {0,1})
+    if(pass STREQUAL compute_luminance_pyramid)
+        set(half 0)
+    endif()
+    add_custom_command(OUTPUT ${FSR2_FOLDER}/ffx_fsr2_${pass}_pass_permutations.h
+        COMMAND ${fsr2_SOURCE_DIR}/tools/sc/FidelityFX_SC.exe -reflection -deps=gcc -DFFX_GPU=1 -DFFX_FSR2_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0 -DFFX_FSR2_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0
+            -DFFX_FSR2_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=1 -DFFX_FSR2_OPTION_POSTPROCESSLOCKSTATUS_SAMPLERS_USE_DATA_HALF=0 -DFFX_FSR2_OPTION_UPSAMPLE_USE_LANCZOS_TYPE=2
+            -compiler=glslang -e main --target-env vulkan1.1 -S comp -Os -DFFX_GLSL=1 -DFFX_FSR2_OPTION_HDR_COLOR_INPUT=1 -DFFX_FSR2_OPTION_LOW_RESOLUTION_MOTION_VECTORS=1
+            -DFFX_FSR2_OPTION_JITTERED_MOTION_VECTORS=0 -DFFX_FSR2_OPTION_INVERTED_DEPTH=0 -DFFX_FSR2_OPTION_REPROJECT_USE_LANCZOS_TYPE={0,1} -DFFX_FSR2_OPTION_APPLY_SHARPENING={0,1} -DFFX_HALF=${half}
+            -name=ffx_fsr2_${pass}_pass -I${FSR2_FOLDER}/shaders -output=${FSR2_FOLDER} ${FSR2_FOLDER}/shaders/ffx_fsr2_${pass}_pass.glsl
+        DEPENDS ${FSR2_FOLDER}/shaders/ffx_fsr2_${pass}_pass.glsl ${FSR2_FOLDER}/shaders/ffx_fsr2_callbacks_glsl.h
+        WORKING_DIRECTORY ${FSR2_FOLDER}
+        COMMENT "Compiling FSR 2: ${pass}")
+    list(APPEND FSR2_SHADERS ${FSR2_FOLDER}/ffx_fsr2_${pass}_pass_permutations.h)
+endforeach()
+add_library(fsr2 STATIC ${FSR2_SOURCE}/ffx_fsr2.cpp ${FSR2_SOURCE}/ffx_assert.cpp ${FSR2_SOURCE}/vk/ffx_fsr2_vk.cpp ${FSR2_FOLDER}/ffx_fsr2_shaders_vk.cpp ${FSR2_SHADERS})
+target_include_directories(fsr2 SYSTEM PUBLIC ${FSR2_SOURCE} PRIVATE ${FSR2_FOLDER} ${FSR2_SOURCE}/vk/shaders)
+target_link_libraries(fsr2 PUBLIC volk)
+if(MSVC)
+    target_compile_options(fsr2 PRIVATE /w /FIvolk.h)
+endif()
 
 # ---------------------------------------------------------------------------
 # Runtime/: `runtime` plays games and needs no window or GPU, `graphics` shows them. Neither knows the editor.
@@ -472,6 +514,7 @@ add_library(graphics STATIC
     Runtime/render/VulkanContext.cpp
     Runtime/render/Swapchain.cpp
     Runtime/render/PostProcess.cpp
+    Runtime/render/Upscaler.cpp
     Runtime/render/SkyMap.cpp
     Runtime/render/DxgiPresenter.cpp
     Runtime/render/GpuMemory.cpp
@@ -482,7 +525,7 @@ add_library(graphics STATIC
     Runtime/render/Renderer.cpp)
 engine_settings(graphics)
 target_include_directories(graphics SYSTEM PUBLIC ${vma_SOURCE_DIR}/include)
-target_link_libraries(graphics PUBLIC runtime volk glfw imgui)
+target_link_libraries(graphics PUBLIC runtime volk glfw imgui PRIVATE fsr2)
 target_include_directories(graphics PRIVATE ${CMAKE_BINARY_DIR}/generated)
 if(WIN32)
     target_link_libraries(graphics PRIVATE dwmapi dxgi d3d11)  # dark title bar, and what the screen can show
@@ -529,7 +572,7 @@ foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
     endif()
 endforeach()
 set(LICENCES "This program contains the following libraries.\n")
-foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu webp miniaudio nanobind recast protobuf gamenetworkingsockets yyjson earcut)
+foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu webp miniaudio nanobind recast protobuf gamenetworkingsockets yyjson earcut fsr2)
     file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/License.txt ${${library}_SOURCE_DIR}/copying.txt ${${library}_SOURCE_DIR}/COPYING)
     if(licence)
         list(GET licence 0 licence)

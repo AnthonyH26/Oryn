@@ -10,7 +10,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer, Basis Universal, libwebp, miniaudio, nanobind, bc7e, yyjson, fpng, earcut, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
+meshoptimizer, Basis Universal, libwebp, miniaudio, nanobind, bc7e, AMD FidelityFX Super Resolution 2, yyjson, fpng, earcut, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
 Python does not have to be installed; what scripts need is copied beside the programs (16 MB in `python/`, and two DLLs).
 
 ```powershell
@@ -354,6 +354,9 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
   *Automatic*, which everyone starts with, goes by the memory of the graphics card. *Resolution scale* draws the scene smaller and enlarges it, with sharp menus.
 - **Steady picture**, on at first: each picture is shifted by a fraction of a pixel and mixed with those before it (`shaders/steady.comp`). Edges are smooth and thin things don't shimmer, and a scene that is
   drawn smaller has nearly the detail of the full size; *Low* and *Medium* count on that. What moves is followed, animated characters included; what was just uncovered starts anew. In the editor: *View > Steady Picture*.
+- **AMD FSR 2** as another way to make a small, steady picture large, chosen by players with *Upscaling* (`upscaling`), in the editor under *View > Resolution*, by agents with `set_quality`. Compared with finely drawn pictures while the
+  camera moves, it is about as close as the engine's own way at two thirds of the resolution, and visibly sharper at half of it or less; it takes 0.5 ms more in Full HD (RTX 3070 Ti Laptop). So the engine's own way stays the
+  standard. Its shaders are compiled with the engine, only in the variants that are used.
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.
 - **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.

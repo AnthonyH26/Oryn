@@ -37,6 +37,8 @@ public:
     static constexpr const char* kQuality     = "quality";  // "Automatic", or the name of a level; see Quality
     static constexpr const char* kSteady      = "steady_picture";  // mixes several pictures, so that edges are smooth and nothing shimmers
     static constexpr const char* kRenderScale = "render_scale";  // resolution of the scene, compared with that of the screen
+    static constexpr const char* kUpscaling   = "upscaling";     // how that becomes as large as the screen, while the picture is steady: "Built in" or kFsr
+    static constexpr const char* kFsr         = "AMD FSR 2";
     static constexpr const char* kHdr         = "hdr";             // these two only in projects that support HDR
     static constexpr const char* kHdrBrightness = "hdr_brightness";  // 1 = like everything else on the screen
     static constexpr const char* kVolume      = "volume";

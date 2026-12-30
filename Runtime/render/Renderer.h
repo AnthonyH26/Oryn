@@ -171,6 +171,7 @@ private:
         bool        behindMade = false;  // it still has the last picture
         uint32_t    mixed = 0;           // so many pictures belong together, see PostProcess::Steady
         glm::mat4   lastStill{1.0f};     // like lastViewProj, but without the shift
+        float       lastSeconds = 0.0f;
     };
     // What a camera of the scene draws into, to be used like a texture; or what a mirror shows, then with more levels and as light.
     struct CameraPicture {

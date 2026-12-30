@@ -514,7 +514,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
 void main() {
     int mode = int(material.params.x + 0.5);
     vec3 px = vec3(0.0), py = vec3(0.0);
-    if (frame.counts.y > 0u) px = dFdx(vWorldPos), py = dFdy(vWorldPos);
+    if (frame.counts.y > 0u) px = dFdx(vWorldPos) * exp2(frame.steady.y), py = dFdy(vWorldPos) * exp2(frame.steady.y);
     shadowAt = vWorldPos;
     if (!TERRAIN && !GRASS && material.pose == NO_POSE && material.skinOffset != 0u) {
         vec3 p = vObjectPos * material.scale;

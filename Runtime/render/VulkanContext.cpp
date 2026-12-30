@@ -239,7 +239,14 @@ void VulkanContext::createDevice() {
     f12.descriptorBindingSampledImageUpdateAfterBind  = VK_TRUE;
     f12.descriptorBindingUpdateUnusedWhilePending     = VK_TRUE;
     f13.pNext = &f12;
+    // FSR 2 uses short numbers if the graphics card can.
+    VkPhysicalDeviceVulkan12Features can12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceFeatures2        can{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    can.pNext = &can12;
+    vkGetPhysicalDeviceFeatures2(physicalDevice, &can);
+    f12.shaderFloat16 = can12.shaderFloat16;
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    f2.features.shaderInt16      = can.features.shaderInt16;
     f2.pNext                     = &f13;
     f2.features.multiDrawIndirect         = VK_TRUE;
     f2.features.drawIndirectFirstInstance = VK_TRUE;

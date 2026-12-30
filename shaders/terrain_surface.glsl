@@ -32,7 +32,7 @@ Ground groundAt(uint t, vec2 at, vec3 local) {
         for (int k = 0; k < 4; ++k) weights[4 + k] = w[k];
     }
 
-    vec3  px = dFdx(local), py = dFdy(local);
+    vec3  px = dFdx(local) * exp2(frame.steady.y), py = dFdy(local) * exp2(frame.steady.y);  // finer if several pictures are mixed
     float pixel = max(length(px), length(py));  // metres
     // Seen from above, and on steep slopes from the side, too, as the texture would be stretched there.
     vec3 sides = pow(abs(n), vec3(6.0));

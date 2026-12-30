@@ -1,9 +1,11 @@
 #pragma once
 
+#include "render/Upscaler.h"
 #include "render/VulkanContext.h"
 
 #include <glm/glm.hpp>
 
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -26,6 +28,7 @@ public:
         bool                  fineOcclusion = false;
         bool                  bloom   = false;
         bool                  steady  = false;  // mixed with the pictures before; needs the depth
+        bool                  fsr     = false;  // that by FSR 2
         bool                  behind  = false;  // a copy of what is drawn already, for what one sees through
         bool                  overlay = false;  // the menus of the game are drawn into a picture of their own
 
@@ -68,6 +71,7 @@ public:
         glm::mat4 back{1.0f};    // from a place in this picture to that in the last one
         glm::vec2 shift{0.0f};   // of what is seen, in parts of the picture
         uint32_t  before = 0;    // so many pictures belong together; 0 = it starts anew
+        float     seconds = 0.0f, near_ = 0.1f, far_ = 1000.0f, angle = 1.0f;  // since the last picture, and the camera; for FSR 2
     };
     // From `color`, just drawn, to `scene`, with its glow.
     void finishScene(VkCommandBuffer cmd, const Steady& steady);
@@ -103,6 +107,11 @@ private:
     VkPipeline            bloom_[3]{}, steady_ = VK_NULL_HANDLE;
     GpuImage              mixed_[2];  // takes the place of `scene` for what follows; the other one is that of the last picture
     int                   newest_ = 0;
+    std::unique_ptr<Upscaler> upscaler_;
+    GpuImage              way_;       // for it
+    VkImageView           reactive_ = VK_NULL_HANDLE;
+    VkDescriptorSet       waySet_ = VK_NULL_HANDLE;
+    VkPipeline            wayPass_ = VK_NULL_HANDLE;
     GpuImage              rawOcclusion_;
     VkExtent2D            occlusionSize_{};
     std::vector<Level>    down_, up_;  // of the glow; `up_[0]` is the result

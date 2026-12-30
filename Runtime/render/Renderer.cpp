@@ -1005,6 +1005,7 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     const bool reflects = env.reflections > 0.0f && quality_.reflections > 0;
     s.behind |= reflects;
     s.steady  = p.steadies;
+    s.fsr     = s.steady && quality_.fsr && !p.flat;
     s.depth  |= s.behind || s.steady || p.hits;
     if (p.culled >= (view_->post.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
     s.bloom   = env.bloom > 0.0f && !(picture_ && picture_->mirror);
@@ -1587,8 +1588,14 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         ubo.lens.z -= clip.x, ubo.lens.w -= clip.y;
         p.lens                = ubo.lens;
         ubo.lastStillViewProj = view_->mixed ? view_->lastStill : ubo.stillViewProj;
+        const float now       = seconds();
+        p.steady.seconds      = std::clamp(now - view_->lastSeconds, 0.0001f, 0.1f);
+        view_->lastSeconds    = now;
+        p.steady.near_        = std::max(camera.nearPlane, 0.01f);
+        p.steady.far_         = camera.farPlane;
+        p.steady.angle        = 2.0f * std::atan(1.0f / std::abs(proj[1][1]));
         p.steady.back         = glm::mat4(glm::dmat4(ubo.lastStillViewProj) * glm::inverse(glm::dmat4(ubo.stillViewProj)));
-        ubo.steady            = {5.588238f * static_cast<float>(view_->mixed % 64), std::log2(scale) - 0.4f, 0.0f, 0.0f};
+        ubo.steady            = {5.588238f * static_cast<float>(view_->mixed % 64), std::log2(scale) - (quality_.fsr ? 1.0f : 0.4f), 0.0f, 0.0f};
         view_->lastStill      = ubo.stillViewProj;
     }
     ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), static_cast<uint32_t>(decalJobs.size()), static_cast<uint32_t>(std::clamp(quality_.softShadows, 0, 64)), 0);

@@ -143,6 +143,9 @@ public:
     virtual std::string pictureQuality() const { return ""; }
     virtual bool        steadyPicture() const { return true; }
     virtual void        steadyPicture(bool) {}
+    virtual float       pictureScale() const { return 1.0f; }
+    virtual bool        fsrPicture() const { return false; }
+    virtual void        scalePicture(float, bool) {}
     virtual bool        setPictureQuality(const std::string&, std::string& message) { message = "not possible here"; return false; }
     virtual void      notify(const std::string& message, bool isError) = 0;
 };

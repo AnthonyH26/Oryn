@@ -37,6 +37,7 @@ std::vector<GameSetting> GameSettings::builtIn() {
             {kQuality, "Picture quality", Kind::Choice, std::string(kAutomatic), 0.0, 1.0, {kAutomatic, "Low", "Medium", "High", "Very high"}},
             amount(kRenderScale, "Resolution scale", 1.0, 0.5, 1.0),
             toggle(kSteady, "Steady picture", true),
+            {kUpscaling, "Upscaling", Kind::Choice, std::string("Built in"), 0.0, 1.0, {"Built in", kFsr}},
             toggle(kHdr, "HDR", true),
             amount(kHdrBrightness, "HDR brightness", 1.0, 0.4, 2.0),
             amount(kVolume, "Volume", 1.0, 0.0, 1.0),

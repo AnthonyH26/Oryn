@@ -414,6 +414,16 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Only of this editor. What players can choose is in Game Settings");
         if (ImGui::MenuItem("Steady Picture", nullptr, renderer_.settings.steady)) steadyPicture(!renderer_.settings.steady), saveRecents();
         ImGui::SetItemTooltip("Mixes each picture with those before it, so that edges are smooth and fine things don't shimmer.\nPlayers have a setting of their own for it");
+        if (ImGui::BeginMenu("Resolution")) {
+            for (const int percent : {100, 85, 75, 67, 50, 40}) {
+                if (ImGui::MenuItem((std::to_string(percent) + " %").c_str(), nullptr, std::lround(pictureScale_ * 100.0f) == percent)) scalePicture(static_cast<float>(percent) / 100.0f, fsrPicture_), saveRecents();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("AMD FSR 2", nullptr, fsrPicture_, renderer_.settings.steady)) scalePicture(pictureScale_, !fsrPicture_), saveRecents();
+            ImGui::SetItemTooltip("Makes the picture large again by FSR 2, if it is steady. At about 50 %% it is sharper than the engine's own way,\nbut takes the graphics card about half a millisecond more in Full HD");
+            ImGui::EndMenu();
+        }
+        ImGui::SetItemTooltip("Of the scene, compared with the window, on top of what the quality asks for. Less is faster");
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();

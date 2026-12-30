@@ -304,6 +304,9 @@ private:
     std::string pictureQuality() const override { return quality_; }
     bool        steadyPicture() const override { return renderer_.settings.steady; }
     void        steadyPicture(bool on) override;
+    float       pictureScale() const override { return pictureScale_; }
+    bool        fsrPicture() const override { return fsrPicture_; }
+    void        scalePicture(float scale, bool fsr) override;
     bool        setPictureQuality(const std::string& name, std::string& message) override;
     void        notify(const std::string& message, bool isError) override;
 
@@ -564,6 +567,8 @@ private:
     std::vector<std::string>            trustedFolders_, askTrust_;
     bool                                trustOnly_ = false, trustWaits_ = false;  // only: the question isn't part of Play
     std::chrono::steady_clock::time_point trustSeen_{};
+    float       pictureScale_ = 1.0f;
+    bool        fsrPicture_   = false;
 
     struct TestJob;
     std::shared_ptr<TestJob>            testJob_;

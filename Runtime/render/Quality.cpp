@@ -23,6 +23,14 @@ Quality Quality::withoutSteady() const {
     return q;
 }
 
+Quality Quality::scaled(double by, bool withFsr) const {
+    Quality q = *this;
+    q.scale *= static_cast<float>(std::clamp(by, 0.25, 1.0));
+    q.fsr = q.steady && withFsr;
+    if (q.fsr) q.samples = 1;  // it smooths the edges itself
+    return q;
+}
+
 const char* Quality::name(Level level) {
     switch (level) {
         case Level::Low: return "Low";
@@ -53,8 +61,8 @@ Quality Quality::chosen(const GameSettings& settings, Level suggested) {
     }
     Quality q = of(level);
     if (!settings.on(GameSettings::kSteady)) q = q.withoutSteady();
-    q.scale *= static_cast<float>(std::clamp(settings.number(GameSettings::kRenderScale, 1.0), 0.25, 1.0));
-    return q;
+    const auto upscaling = settings.value(GameSettings::kUpscaling);
+    return q.scaled(settings.number(GameSettings::kRenderScale, 1.0), upscaling && std::get<std::string>(*upscaling) == GameSettings::kFsr);
 }
 
 Quality::Level Quality::suggested(bool integrated, uint64_t videoMemory) {

@@ -13,6 +13,9 @@ constexpr uint32_t resolveComp[] = {
 constexpr uint32_t bloomComp[] = {
 #include "shaders/bloom.comp.inc"
 };
+constexpr uint32_t wayComp[] = {
+#include "shaders/way.comp.inc"
+};
 constexpr uint32_t steadyComp[] = {
 #include "shaders/steady.comp.inc"
 };
@@ -84,7 +87,7 @@ bool same(VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height ==
 
 bool PostProcess::Setup::operator==(const Setup& o) const {
     return same(window, o.window) && same(scene, o.scene) && samples == o.samples && output == o.output && depth == o.depth && occlusion == o.occlusion &&
-           fineOcclusion == o.fineOcclusion && bloom == o.bloom && behind == o.behind && steady == o.steady && overlay == o.overlay;
+           fineOcclusion == o.fineOcclusion && bloom == o.bloom && behind == o.behind && steady == o.steady && fsr == o.fsr && overlay == o.overlay;
 }
 
 PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
@@ -127,12 +130,13 @@ PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
     for (int i = 0; i < 3; ++i) bloom_[i] = computePipeline(shaders::bloomComp, i);
     blur_   = computePipeline(shaders::aoBlurComp, 0);
     steady_ = computePipeline(shaders::steadyComp, 0);
+    wayPass_ = computePipeline(shaders::wayComp, 0);
 }
 
 PostProcess::~PostProcess() {
     destroyTargets();
     destroyPipelines();
-    for (VkPipeline p : {bloom_[0], bloom_[1], bloom_[2], blur_, steady_}) vkDestroyPipeline(ctx_.device, p, nullptr);
+    for (VkPipeline p : {bloom_[0], bloom_[1], bloom_[2], blur_, steady_, wayPass_}) vkDestroyPipeline(ctx_.device, p, nullptr);
     vkDestroyPipelineLayout(ctx_.device, layout_, nullptr);
     vkDestroyDescriptorPool(ctx_.device, pool_, nullptr);
     vkDestroyDescriptorSetLayout(ctx_.device, setLayout_, nullptr);
@@ -141,7 +145,10 @@ PostProcess::~PostProcess() {
 }
 
 void PostProcess::destroyTargets() {
-    for (GpuImage* i : {&color, &depth, &early, &scene, &behind, &occlusion, &overlay, &rawOcclusion_, &motion, &mixed_[0], &mixed_[1]}) ctx_.destroy(*i);
+    upscaler_.reset();
+    vkDestroyImageView(ctx_.device, reactive_, nullptr);
+    reactive_ = VK_NULL_HANDLE;
+    for (GpuImage* i : {&color, &depth, &early, &scene, &behind, &occlusion, &overlay, &rawOcclusion_, &motion, &way_, &mixed_[0], &mixed_[1]}) ctx_.destroy(*i);
     for (auto* levels : {&down_, &up_}) {
         for (Level& l : *levels) ctx_.destroy(l.image);
         levels->clear();
@@ -197,6 +204,21 @@ bool PostProcess::prepare(const Setup& s) {
         motion = target(s.scene, VK_FORMAT_R16G16_SFLOAT, kDraw | kRead);
         for (GpuImage& i : mixed_) i = target(s.window, kColorFormat, kRead | kWrite);
         for (int i = 0; i < 2; ++i) steadySets_[i] = makeSet(scene.view, mixed_[1 - i].view, motion.view, VK_NULL_HANDLE, mixed_[i].view, VK_IMAGE_LAYOUT_GENERAL, early.view);
+        if (s.fsr) {
+            way_    = target(s.scene, kColorFormat, kRead | kWrite);
+            waySet_ = makeSet(scene.view, VK_NULL_HANDLE, motion.view, VK_NULL_HANDLE, way_.view, VK_IMAGE_LAYOUT_GENERAL, early.view);
+            VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            vi.image            = way_.image;
+            vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
+            vi.format           = kColorFormat;
+            vi.components.r     = VK_COMPONENT_SWIZZLE_B;
+            vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &reactive_));
+            try {
+                upscaler_ = std::make_unique<Upscaler>(ctx_, s.scene, s.window);
+            } catch (const std::exception&) {  // the engine's own way works everywhere
+            }
+        }
     }
     const VkExtent2D large = s.steady ? s.window : s.scene;
     if (s.bloom) {
@@ -411,6 +433,7 @@ void PostProcess::finishScene(VkCommandBuffer cmd, const Steady& steady) {
         images.push_back(mixed_[newest_].image);
         if (!steady.before) images.push_back(mixed_[1 - newest_].image);  // it has nothing yet
     }
+    if (upscaler_) images.push_back(way_.image);
     if (!images.empty()) discard(cmd, images);
     if (color.image) {
         run(cmd, resolve_, resolveSet_, {}, setup_.scene);
@@ -421,7 +444,24 @@ void PostProcess::finishScene(VkCommandBuffer cmd, const Steady& steady) {
         Push push;
         push.a = {steady.shift, static_cast<float>(steady.before), static_cast<float>(from.width) / static_cast<float>(setup_.window.width)};
         push.m = steady.back;
-        run(cmd, steady_, steadySets_[newest_], push, setup_.window);
+        if (upscaler_) {
+            run(cmd, wayPass_, waySet_, push, from);
+            VkImageMemoryBarrier2 readable{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+            readable.srcStageMask     = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            readable.srcAccessMask    = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            readable.dstStageMask     = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            readable.dstAccessMask    = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            readable.oldLayout        = VK_IMAGE_LAYOUT_GENERAL;
+            readable.newLayout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            readable.image            = way_.image;
+            readable.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            d.pImageMemoryBarriers    = &readable;
+            vkCmdPipelineBarrier2(cmd, &d);
+            upscaler_->run(cmd, {scene.image, early.image, way_.image, mixed_[newest_].image, scene.view, early.view, way_.view, reactive_, mixed_[newest_].view,
+                                 steady.shift * glm::vec2(from.width, from.height), steady.seconds, steady.near_, steady.far_, steady.angle, !steady.before});
+        } else {
+            run(cmd, steady_, steadySets_[newest_], push, setup_.window);
+        }
         written(cmd);
         from = setup_.window;
     }

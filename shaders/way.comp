@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "post.glsl"
+
+// What FSR 2 wants to know about each pixel of the scene: the way back to the last picture, and how little the last picture says about it.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 5) uniform sampler2D depths;
+// source = the scene, whose opacity tells where particles are; overlay = the way back for what moves by itself, 10 = the camera says it
+// m = from this picture to the last one
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result);
+    if (any(greaterThanEqual(id, size))) return;
+    vec2 way = texelFetch(overlay, id, 0).xy;
+    if (way.x > 9.0) {
+        vec2 uv = (vec2(id) + 0.5) / vec2(size);
+        vec4 last = pc.m * vec4(uv * 2.0 - 1.0, texelFetch(depths, id, 0).r, 1.0);
+        way = last.w > 0.0 ? last.xy / last.w * 0.5 + 0.5 - uv : vec2(4.0);
+    }
+    imageStore(result, id, vec4(way, min(1.0 - clamp(texelFetch(source, id, 0).a, 0.0, 1.0), 0.9), 0.0));
+}
