@@ -10,7 +10,7 @@ Quality Quality::of(Level level) {
     switch (level) {
         case Level::Low: return {.samples = 1, .scale = 0.75f, .sunShadows = 1024, .sunRanges = 2, .distance = 0.5f, .plants = 0.5f, .lightShadows = 512, .softShadows = 0, .fogSteps = 0, .occlusion = 0, .reflections = 0, .softParticles = false, .mirrors = 0.4f, .mirrorCount = 1, .textures = 1024};
         case Level::Medium: return {.samples = 2, .scale = 0.85f, .sunShadows = 1536, .sunRanges = 3, .distance = 0.75f, .plants = 0.75f, .lightShadows = 768, .softShadows = 10, .fogSteps = 48, .occlusion = 2, .reflections = 14, .mirrors = 0.5f, .mirrorCount = 2, .textures = 2048};
-        case Level::VeryHigh: return {.samples = 8, .sunShadows = 3072, .plants = 1.4f, .lightShadows = 1536, .softShadows = 28, .fogSteps = 96, .occlusion = 4, .reflections = 40, .fineOcclusion = true, .mirrors = 1.0f, .mirrorCount = 4};
+        case Level::VeryHigh: return {.samples = 8, .sunShadows = 3072, .plants = 1.4f, .lightShadows = 1536, .softShadows = 28, .fogSteps = 96, .occlusion = 3, .reflections = 40, .fineOcclusion = true, .mirrors = 1.0f, .mirrorCount = 4};
         default: return {};
     }
 }

@@ -999,6 +999,7 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     s.output        = picture_ ? kPictureFormat : swapchain_.format;
     s.occlusion     = env.occlusion > 0.0f ? quality_.occlusion : 0;
     s.fineOcclusion = s.occlusion && quality_.fineOcclusion;
+    s.gtao          = s.occlusion && !p.flat;
     // Particles come and go, but the depth for them stays until something else changes.
     s.depth   = s.occlusion || (quality_.softParticles && (!p.particles.empty() || view_->post.setup().depth));
     s.behind  = view_->post.setup().behind || std::ranges::any_of(p.blended, &Direct::clear);
@@ -2451,7 +2452,7 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
         b = toRead;
         vkCmdPipelineBarrier2(cmd, &dep);
     }
-    if (env.occlusion > 0.0f && view_->post.setup().occlusion) view_->post.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach, p.flat);
+    if (env.occlusion > 0.0f && view_->post.setup().occlusion) view_->post.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach, p.flat, view_->mixed);
 }
 
 // The picture goes on with the depth that is there already, while shaders read it. With several samples, it was drawn with them.

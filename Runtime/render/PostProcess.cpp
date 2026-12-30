@@ -87,7 +87,7 @@ bool same(VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height ==
 
 bool PostProcess::Setup::operator==(const Setup& o) const {
     return same(window, o.window) && same(scene, o.scene) && samples == o.samples && output == o.output && depth == o.depth && occlusion == o.occlusion &&
-           fineOcclusion == o.fineOcclusion && bloom == o.bloom && behind == o.behind && steady == o.steady && fsr == o.fsr && overlay == o.overlay;
+           fineOcclusion == o.fineOcclusion && gtao == o.gtao && bloom == o.bloom && behind == o.behind && steady == o.steady && fsr == o.fsr && overlay == o.overlay;
 }
 
 PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
@@ -146,6 +146,7 @@ PostProcess::~PostProcess() {
 
 void PostProcess::destroyTargets() {
     upscaler_.reset();
+    gtao_.reset();
     vkDestroyImageView(ctx_.device, reactive_, nullptr);
     reactive_ = VK_NULL_HANDLE;
     for (GpuImage* i : {&color, &depth, &early, &scene, &behind, &occlusion, &overlay, &rawOcclusion_, &motion, &way_, &mixed_[0], &mixed_[1]}) ctx_.destroy(*i);
@@ -196,6 +197,9 @@ bool PostProcess::prepare(const Setup& s) {
         const uint32_t part = s.fineOcclusion ? 1 : 2;
         occlusionSize_      = {std::max((s.scene.width + part - 1) / part, 1u), std::max((s.scene.height + part - 1) / part, 1u)};
         occlusion           = target(occlusionSize_, VK_FORMAT_R16G16_SFLOAT, kRead | kWrite);
+        if (s.gtao) gtao_ = std::make_unique<Gtao>(ctx_, occlusionSize_, !s.fineOcclusion, s.occlusion, s.fineOcclusion && s.steady ? 1 : 2, early.view, occlusion.view);
+    }
+    if (s.occlusion > 0 && !s.gtao) {
         rawOcclusion_       = target(occlusionSize_, VK_FORMAT_R16G16_SFLOAT, kRead | kWrite);
         occlusionSet_       = makeSet(early.view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, rawOcclusion_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         blurSet_            = makeSet(rawOcclusion_.view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, occlusion.view);
@@ -348,7 +352,8 @@ void PostProcess::run(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet 
     vkCmdDispatch(cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
 }
 
-void PostProcess::findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat) {
+void PostProcess::findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat, uint32_t picture) {
+    if (gtao_) return gtao_->run(cmd, lens, z, radius, picture, occlusion.image);
     const VkImage images[] = {rawOcclusion_.image, occlusion.image};
     discard(cmd, images);
     const Push push{lens, {z, radius, flat ? 1.0f : 0.0f},

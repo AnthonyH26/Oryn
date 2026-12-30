@@ -194,6 +194,16 @@ FetchContent_Declare(bc7e
 # FSR 2 (AMD FidelityFX Super Resolution) - a large, steady picture out of small ones
 declare_sparse(fsr2 https://github.com/GPUOpen-Effects/FidelityFX-FSR2.git v2.2.1 "src/ffx-fsr2-api;tools" SOURCE_SUBDIR _not_a_dir)
 
+# XeGTAO - ambient occlusion for each pixel
+FetchContent_Declare(xegtao
+    DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
+    COMMAND ${GIT_EXECUTABLE} init --quiet <SOURCE_DIR>
+    COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> remote add origin https://github.com/GameTechDev/XeGTAO.git
+    COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> sparse-checkout set Source/Rendering/Shaders
+    COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> fetch --quiet --depth 1 --filter=blob:none origin a5b1686c7ea37788eeb3576b5be47f7c03db532c
+    COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    SOURCE_SUBDIR _not_a_dir)
+
 # GameNetworkingSockets - encrypted connections between players; protobuf - what it needs
 set(protobuf_BUILD_TESTS          OFF CACHE BOOL "" FORCE)
 set(protobuf_WITH_ZLIB            OFF CACHE BOOL "" FORCE)
@@ -238,7 +248,7 @@ function(protobuf_generate_cpp sources headers)
 endfunction()
 FetchContent_MakeAvailable(gamenetworkingsockets)
 
-FetchContent_MakeAvailable(bc7e vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu webp miniaudio python_dev python_embed nanobind recast yyjson fpng earcut fsr2)
+FetchContent_MakeAvailable(bc7e vma glfw glm imgui imguizmo json jolt entt httplib stb cgltf meshoptimizer draco basisu webp miniaudio python_dev python_embed nanobind recast yyjson fpng earcut fsr2 xegtao)
 
 add_library(recast STATIC
     ${recast_SOURCE_DIR}/Recast/Source/Recast.cpp
@@ -382,6 +392,15 @@ foreach(shader ${SHADER_FILES})
         COMMENT "Compiling shader ${shader}")
     list(APPEND SPIRV_FILES ${out})
 endforeach()
+find_program(DXC dxc HINTS "${Vulkan_INCLUDE_DIR}/../Bin" REQUIRED)  # for the shaders of XeGTAO, which are written in HLSL
+foreach(pass 0 1 2 3 4)
+    add_custom_command(OUTPUT ${SHADER_OUT_DIR}/gtao${pass}.h
+        COMMAND ${DXC} -nologo -T cs_6_0 -E main -spirv -fspv-target-env=vulkan1.3 -O3 -D PASS=${pass} -I ${xegtao_SOURCE_DIR}/Source/Rendering/Shaders -Vn gtao${pass} -Fh ${SHADER_OUT_DIR}/gtao${pass}.h ${SHADER_SRC_DIR}/gtao.hlsl
+        DEPENDS ${SHADER_SRC_DIR}/gtao.hlsl
+        COMMENT "Compiling shader gtao.hlsl, pass ${pass}"
+        VERBATIM)
+    list(APPEND SPIRV_FILES ${SHADER_OUT_DIR}/gtao${pass}.h)
+endforeach()
 add_custom_target(shaders DEPENDS ${SPIRV_FILES})
 
 # FSR 2, with only the variants of its shaders that the engine uses. Its own CMake files would make eight times as many.
@@ -515,6 +534,7 @@ add_library(graphics STATIC
     Runtime/render/Swapchain.cpp
     Runtime/render/PostProcess.cpp
     Runtime/render/Upscaler.cpp
+    Runtime/render/Gtao.cpp
     Runtime/render/SkyMap.cpp
     Runtime/render/DxgiPresenter.cpp
     Runtime/render/GpuMemory.cpp
@@ -572,7 +592,7 @@ foreach(file ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
     endif()
 endforeach()
 set(LICENCES "This program contains the following libraries.\n")
-foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu webp miniaudio nanobind recast protobuf gamenetworkingsockets yyjson earcut fsr2)
+foreach(library glfw glm imgui json jolt entt vma cgltf stb meshoptimizer draco basisu webp miniaudio nanobind recast protobuf gamenetworkingsockets yyjson earcut fsr2 xegtao)
     file(GLOB licence LIST_DIRECTORIES false ${${library}_SOURCE_DIR}/LICENSE* ${${library}_SOURCE_DIR}/License.txt ${${library}_SOURCE_DIR}/copying.txt ${${library}_SOURCE_DIR}/COPYING)
     if(licence)
         list(GET licence 0 licence)

@@ -10,7 +10,7 @@ C++20 / Vulkan 1.3 engine with a real-time scene editor (Dear ImGui + ImGuizmo).
 
 Requires the [Vulkan SDK](https://vulkan.lunarg.com/) (headers, volk, glslc, validation layers).
 GLFW, GLM, EnTT, Dear ImGui (docking), ImGuizmo, nlohmann/json, Jolt Physics, cpp-httplib, cgltf, stb, Draco,
-meshoptimizer, Basis Universal, libwebp, miniaudio, nanobind, bc7e, AMD FidelityFX Super Resolution 2, yyjson, fpng, earcut, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
+meshoptimizer, Basis Universal, libwebp, miniaudio, nanobind, bc7e, AMD FidelityFX Super Resolution 2, Intel XeGTAO, yyjson, fpng, earcut, Recast/Detour, GameNetworkingSockets with Protocol Buffers, Python 3.14 (for scripts) and the Vulkan Memory Allocator are downloaded by CMake.
 Python does not have to be installed; what scripts need is copied beside the programs (16 MB in `python/`, and two DLLs).
 
 ```powershell
@@ -357,6 +357,8 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 - **AMD FSR 2** as another way to make a small, steady picture large, chosen by players with *Upscaling* (`upscaling`), in the editor under *View > Resolution*, by agents with `set_quality`. Compared with finely drawn pictures while the
   camera moves, it is about as close as the engine's own way at two thirds of the resolution, and visibly sharper at half of it or less; it takes 0.5 ms more in Full HD (RTX 3070 Ti Laptop). So the engine's own way stays the
   standard. Its shaders are compiled with the engine, only in the variants that are used.
+- **Ambient occlusion** comes from Intel's XeGTAO (`shaders/gtao.hlsl`): for every fourth pixel, or for each at *Very high*. It takes about as long as what the engine had before, and darkens places where things touch much more
+  like real light does. Cameras without perspective still use `shaders/ao.comp`.
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.
 - **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.
@@ -715,6 +717,7 @@ is reported. Results are only compared with those of the same computer, driver a
 | `Editor/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
 | `Plugins/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
 | `Plugins/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |
+| `Runtime/render/Gtao.*`, `Upscaler.*` | Ambient occlusion by XeGTAO and enlarging by FSR 2 |
 | `shaders/steady.comp`, `motion.*` | Mixes each picture with those before it; where things that move were in the last one |
 | `shaders/cull.comp`, `lights.comp` | Which objects are visible, which lights reach which cell |
 | `shaders/mesh.vert/.frag` | Lit / rainbow-gradient / unlit shading, normal maps |

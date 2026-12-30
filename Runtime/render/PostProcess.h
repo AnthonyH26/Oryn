@@ -1,5 +1,6 @@
 #pragma once
 
+#include "render/Gtao.h"
 #include "render/Upscaler.h"
 #include "render/VulkanContext.h"
 
@@ -26,6 +27,7 @@ public:
         bool                  depth   = false;  // of each pixel, before the scene is drawn
         int                   occlusion = 0;    // directions
         bool                  fineOcclusion = false;
+        bool                  gtao    = false;  // that by XeGTAO
         bool                  bloom   = false;
         bool                  steady  = false;  // mixed with the pictures before; needs the depth
         bool                  fsr     = false;  // that by FSR 2
@@ -60,7 +62,7 @@ public:
     VkImageView colorView() const { return color.image ? color.view : scene.view; }
 
     // `lens` and `z` are those of the projection. Reads `early`, which has to be readable for compute shaders.
-    void findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat);
+    void findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat, uint32_t picture);
     // Copies what has been drawn so far to `behind`. Between two rendering passes.
     void copyBehind(VkCommandBuffer cmd);
     // Copies a picture into the first level of another one, and that into the others. Afterwards, that is readable for fragment shaders,
@@ -112,6 +114,7 @@ private:
     VkImageView           reactive_ = VK_NULL_HANDLE;
     VkDescriptorSet       waySet_ = VK_NULL_HANDLE;
     VkPipeline            wayPass_ = VK_NULL_HANDLE;
+    std::unique_ptr<Gtao> gtao_;
     GpuImage              rawOcclusion_;
     VkExtent2D            occlusionSize_{};
     std::vector<Level>    down_, up_;  // of the glow; `up_[0]` is the result
