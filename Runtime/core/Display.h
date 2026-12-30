@@ -13,6 +13,9 @@ class Window;
 // Resolutions to offer for the display that the window is on, the smallest first after "Automatic".
 std::vector<std::string> displayResolutions(const Window& window);
 
+// Much more exact than std::this_thread::sleep_until(). `exactly` waits actively for the last half of a millisecond.
+void sleepUntil(std::chrono::steady_clock::time_point when, bool exactly = true);
+
 // Makes the window and the renderer do what the settings say: full screen, resolution, vertical sync and the limit of the frame rate,
 // the quality of the picture and HDR.
 class Display {

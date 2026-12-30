@@ -397,6 +397,7 @@ class Look(Script):
         }, 60);
         return n;
     }();
+    if (largest <= 0.03f || largest >= 0.45f || still >= 12) std::cout << "the largest step was " << largest << " m, and it stood still in " << still << " frames\n";
     CHECK(largest > 0.03f && largest < 0.45f && still < 12);
 
     // Somebody who walks, with the same steps everywhere.

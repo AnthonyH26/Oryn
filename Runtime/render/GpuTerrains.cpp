@@ -107,10 +107,12 @@ void GpuTerrains::upload(VkCommandBuffer cmd, GpuGarbage& garbage, Ground& g, co
     const TerrainPtr   shown = fits ? g.shown : nullptr;
     if (!fits) retire(g, garbage);
     bool wanted[Count] = {true, true, false, false};
-    for (const auto& p : d.paint) {
+    for (size_t i = 0; i < d.paint.size(); ++i) {
+        const auto& p = d.paint[i];
         if (!p) continue;
         wanted[PaintA] = true;
-        if (wanted[PaintB]) break;
+        if (wanted[PaintB] || g.maps[PaintB].image) break;  // once there, it stays
+        if (shown && shown->paint[i] == p) continue;        // looked at before
         for (const auto& w : p->at) if (w[4] | w[5] | w[6] | w[7]) { wanted[PaintB] = true; break; }
     }
 

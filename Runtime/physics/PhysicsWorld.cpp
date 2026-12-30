@@ -330,7 +330,7 @@ struct PhysicsWorld::Impl {
     const JPH::BodyInterface& interface() const { return system->physics.GetBodyInterface(); }
 
     void createSystem(size_t count) {
-        capacity                = std::max<size_t>(count, 1024);
+        capacity                = count + 1024;  // for what the game adds: once there is no room, all bodies have to be made again
         const auto maxBodies    = static_cast<JPH::uint>(capacity);
         system                  = std::make_unique<System>();
         // Running out of it is allowed, but slow.

@@ -13,12 +13,10 @@
 #include <windows.h>
 #endif
 
-namespace {
-
 // Windows only looks at the clock about 64 times per second unless one asks for more.
-void sleepUntil(std::chrono::steady_clock::time_point when) {
+void sleepUntil(std::chrono::steady_clock::time_point when, bool exactly) {
     using namespace std::chrono;
-    const auto margin = microseconds(500);  // the rest is spent waiting actively, to be exact
+    const auto margin = microseconds(exactly ? 500 : 0);  // the rest is spent waiting actively
 #ifdef _WIN32
     static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     const auto          left  = duration_cast<nanoseconds>(when - margin - steady_clock::now()).count() / 100;
@@ -32,8 +30,6 @@ void sleepUntil(std::chrono::steady_clock::time_point when) {
 #endif
     while (steady_clock::now() < when) std::this_thread::yield();
 }
-
-}  // namespace
 
 std::vector<std::string> displayResolutions(const Window& window) {
     std::vector<std::string> list{GameSettings::kAutomatic};

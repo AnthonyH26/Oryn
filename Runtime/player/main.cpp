@@ -188,7 +188,7 @@ void serve(const std::string& path, int port, bool local, bool console, ErrorLog
         }
         tell(runtime, told, log);
         next = std::max(next + kStep, Clock::now() - kStep);  // doesn't catch up on what took too long
-        std::this_thread::sleep_until(next);
+        sleepUntil(next, false);
     }
 }
 

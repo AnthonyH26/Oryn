@@ -15,6 +15,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 
 namespace {
 
@@ -213,7 +214,7 @@ void GpuScene::retire(Mesh& mesh, GpuGarbage& garbage) {
     mesh.vertices = mesh.indices = {};
 }
 
-// New buffers with room for this much. All meshes have to be copied again.
+// New buffers with room for this much, in which all meshes need a new place.
 void GpuScene::grow(GpuGarbage& garbage, size_t vertices, size_t indices) {
     garbage.buffers.push_back(vertices_);
     garbage.buffers.push_back(indices_);
@@ -227,8 +228,8 @@ void GpuScene::grow(GpuGarbage& garbage, size_t vertices, size_t indices) {
         VK_CHECK(vmaCreateVirtualBlock(&info, space));
     }
     ++generation_;
-    vertices_ = ctx_.createBuffer(vertices * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu);
-    indices_  = ctx_.createBuffer(indices * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu);
+    vertices_ = ctx_.createBuffer(vertices * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu);
+    indices_  = ctx_.createBuffer(indices * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu);
     for (Mesh& m : meshes_) m.vertices = m.indices = {};
 }
 
@@ -255,16 +256,44 @@ void GpuScene::updateMeshes(VkCommandBuffer cmd, GpuGarbage& garbage) {
     if (fresh.empty() && !changed) return;
 
     if (!std::all_of(fresh.begin(), fresh.end(), [&](Mesh* m) { return place(*m); })) {
-        size_t vertices = 0, indices = 0;
+        // What the GPU has already, it copies itself: with many models, sending them all again would take long.
+        struct Kept {
+            Mesh*        mesh;
+            VkDeviceSize vertices, indices;  // where they were
+        };
+        std::vector<Kept>               kept;
+        const std::unordered_set<Mesh*> unsent(fresh.begin(), fresh.end());
+        const VkBuffer                  before[] = {vertices_.buffer, indices_.buffer};
+        size_t                          vertices = 0, indices = 0;
         fresh.clear();
         for (Mesh& m : meshes_) {
             if (!m.data) continue;
             vertices += m.data->vertices.size();
             indices += m.data->indices.size() + m.data->lodIndices.size();
-            fresh.push_back(&m);
+            if (m.vertices.allocation && !unsent.contains(&m)) kept.push_back({&m, m.vertices.offset, m.indices.offset});
+            else fresh.push_back(&m);
         }
         grow(garbage, std::max<size_t>(vertices * 2, 1u << 17), std::max<size_t>(indices * 2, 1u << 19));
-        for (Mesh* m : fresh) if (!place(*m)) throw std::runtime_error("the models do not fit into GPU memory");
+        for (Mesh& m : meshes_) if (m.data && !place(m)) throw std::runtime_error("the models do not fit into GPU memory");
+        if (!kept.empty()) {
+            std::vector<VkBufferCopy> toVertices, toIndices;
+            const auto add = [](std::vector<VkBufferCopy>& copies, VkDeviceSize from, VkDeviceSize to, size_t count, VkDeviceSize each) { if (count) copies.push_back({from * each, to * each, count * each}); };
+            for (const Kept& k : kept) {
+                const MeshData& d = *k.mesh->data;
+                add(toVertices, k.vertices, k.mesh->vertices.offset, d.vertices.size(), sizeof(Vertex));
+                add(toIndices, k.indices, k.mesh->indices.offset, d.indices.size() + d.lodIndices.size(), sizeof(uint32_t));
+            }
+            VkMemoryBarrier2 sent{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            sent.srcStageMask  = sent.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            sent.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            sent.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            VkDependencyInfo wait{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            wait.memoryBarrierCount = 1;
+            wait.pMemoryBarriers    = &sent;
+            vkCmdPipelineBarrier2(cmd, &wait);
+            if (!toVertices.empty()) vkCmdCopyBuffer(cmd, before[0], vertices_.buffer, static_cast<uint32_t>(toVertices.size()), toVertices.data());
+            if (!toIndices.empty()) vkCmdCopyBuffer(cmd, before[1], indices_.buffer, static_cast<uint32_t>(toIndices.size()), toIndices.data());
+        }
     }
 
     VkDeviceSize size = 0;

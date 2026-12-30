@@ -613,8 +613,8 @@ void Runtime::update(float deltaSeconds, const RawInput& input, const std::optio
     RawInput                    raw = input;
     std::vector<GameUi::Action> actions;
     if (!textsFile().empty() && (textsAge_ += deltaSeconds) > 1.0f) textsAge_ = 0.0f, readTexts();
-    layoutUi();
-    if (listenForKey(raw)) {
+    if (session_.dedicated()) raw.fill(0.0f);  // nobody sees or presses anything here
+    else if (layoutUi(); listenForKey(raw)) {
         ui_.ignoreInput();
         raw.fill(0.0f);
     } else ui_.input(scene_, raw, pointer, deltaSeconds, actions);
@@ -755,11 +755,11 @@ void Runtime::advance(float realSeconds, const std::optional<glm::vec2>& worldMo
     deliver();
     updateView(deltaSeconds);
     updateAudio(realSeconds);
-    particles_.update(scene_, deltaSeconds, true);
+    if (!session_.dedicated()) particles_.update(scene_, deltaSeconds, true);
     if (shared_) shared_->send(realSeconds);
     if (!nextSave_.empty() || !nextGame_.empty()) changeGame();
     if (!nextScene_.empty() && !(loadsInBackground && updating_)) changeScene();
-    showSettings();
+    if (!session_.dedicated()) showSettings();
 }
 
 void Runtime::reportPhysics() {
@@ -1223,7 +1223,7 @@ void Entity::stop() {
 }
 void Entity::burst(int count, bool everybody) {
     ORYN_ENTITY();
-    runtime_->particles_.burst(scene, e, count);
+    if (!runtime_->session_.dedicated()) runtime_->particles_.burst(scene, e, count);
     if (everybody && runtime_->shared_) runtime_->shared_->burst(id_, count);
 }
 void Entity::shapeGround(const std::string& change, const std::string& folder, bool everybody) {

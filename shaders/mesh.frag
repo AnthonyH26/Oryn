@@ -127,10 +127,18 @@ float softShadow(vec2 uv, int layer, float depth, float away, float metre, float
     return seen / float(count);
 }
 
+// The average of 3 x 3 lookups, each of which mixes four pixels of the map. Of the 4 x 4 pixels in it, those in the middle count fully and those
+// at the edges in part, so that 2 x 2 lookups between the right pixels give the same.
+float around(sampler2DArrayShadow map, vec2 uv, float layer, float depth) {
+    vec2 size = vec2(textureSize(map, 0).xy), at = uv * size - 0.5, first = floor(at), f = at - first;
+    vec2 wa = 2.0 - f, wb = 1.0 + f, a = (first - 0.5 + 1.0 / wa) / size, b = (first + 1.5 + f / wb) / size;
+    return (textureGrad(map, vec4(a, layer, depth), vec2(0.0), vec2(0.0)) * wa.x * wa.y + textureGrad(map, vec4(b.x, a.y, layer, depth), vec2(0.0), vec2(0.0)) * wb.x * wa.y
+          + textureGrad(map, vec4(a.x, b.y, layer, depth), vec2(0.0), vec2(0.0)) * wa.x * wb.y + textureGrad(map, vec4(b, layer, depth), vec2(0.0), vec2(0.0)) * wb.x * wb.y) / 9.0;
+}
+
 // Fraction of sunlight that reaches the surface (1 = fully lit), with 3x3 filtering.
 float sunVisibility(vec3 N, float NdotL) {
     if (frame.toSun.w < 0.5 || NdotL <= 0.0) return 1.0;
-    vec2  texel = 1.0 / vec2(textureSize(shadowMap, 0).xy);
     float seen = 0.0, left = 1.0;
     // The first map that contains the place, and near its edge a mixture with the next one.
     for (int i = 0; i < int(frame.params.z) && left > 0.0; ++i) {
@@ -139,11 +147,9 @@ float sunVisibility(vec3 N, float NdotL) {
         float inside = clamp((0.99 - max(max(abs(p.x), abs(p.y)), p.z)) * 12.0, 0.0, 1.0);  // also not behind it
         if (inside <= 0.0) continue;
         float sum = 0.0;
-        if (!GRASS && frame.counts.z > 0u && frame.sunColor.w > 0.0) sum = 9.0 * softShadow(shadowMap, shadowDepths, frame.sunViewProj[i], p, float(i), N, frame.sunColor.w);
-        else for (int y = -1; y <= 1; ++y) {
-            for (int x = -1; x <= 1; ++x) sum += textureGrad(shadowMap, vec4(p.xy * 0.5 + 0.5 + vec2(x, y) * texel, float(i), p.z), vec2(0.0), vec2(0.0));
-        }
-        seen += min(inside, left) * sum / 9.0;
+        if (!GRASS && frame.counts.z > 0u && frame.sunColor.w > 0.0) sum = softShadow(shadowMap, shadowDepths, frame.sunViewProj[i], p, float(i), N, frame.sunColor.w);
+        else sum = around(shadowMap, p.xy * 0.5 + 0.5, float(i), p.z);
+        seen += min(inside, left) * sum;
         left -= min(inside, left);
     }
     return seen + left;
@@ -171,12 +177,7 @@ float lightVisibility(int i, vec3 N, vec3 fromLight, float NdotL) {
         if (type == LIGHT_DIRECTIONAL) return softShadow(lightShadowMaps, lightShadowDepths, frame.shadowViewProj[layer], p, float(layer), N, lights[i].params.w);
         return softShadow(uv, layer, p.z, clip.w, 1.0 / (lights[i].params.z * float(textureSize(lightShadowMaps, 0).x) * clip.w), lights[i].positionRange.w, lights[i].params.w);
     }
-    vec2  size = 1.0 / vec2(textureSize(lightShadowMaps, 0).xy);
-    float sum  = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) sum += texture(lightShadowMaps, vec4(uv + vec2(x, y) * size, float(layer), p.z));
-    }
-    return sum / 9.0;
+    return around(lightShadowMaps, uv, float(layer), p.z);
 }
 
 // Light that passes through skin, wax or leaves. What the light has to go through is known from the shadow maps, which show where it gets in.

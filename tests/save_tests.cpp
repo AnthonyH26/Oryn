@@ -434,5 +434,12 @@ void benchSaves() {
     time("save 5000 bodies", [&] { a.game->saveGame("Bench", problem); });
     time("load 5000 bodies", [&] { a.game->loadGame("Bench", problem); });
     time("list", [&] { a.game->game().savedGames(); });
+    float worst = 0.0f;
+    for (int i = 0; i < 60; ++i) {
+        const auto begin = std::chrono::steady_clock::now();
+        a.game->game().spawn(PrimitiveType::Sphere, {0, 20.0f + static_cast<float>(i), 0});
+        worst = std::max(worst, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begin).count());
+    }
+    std::cout << "create 60 more, the slowest: " << worst << " ms\n";
     std::cout << problem << fs::file_size(folder() / "games" / "Bench.save") / 1024 << " KB\n";
 }
