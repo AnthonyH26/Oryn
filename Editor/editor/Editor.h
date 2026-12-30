@@ -254,6 +254,8 @@ private:
     void        capture(const PictureRequest& picture, CaptureCallback done) override;
     PerformanceStats performance() const override { return perf_; }
     std::string pictureQuality() const override { return quality_; }
+    bool        steadyPicture() const override { return renderer_.settings.steady; }
+    void        steadyPicture(bool on) override;
     bool        setPictureQuality(const std::string& name, std::string& message) override;
     void        notify(const std::string& message, bool isError) override;
 

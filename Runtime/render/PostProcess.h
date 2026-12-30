@@ -25,6 +25,7 @@ public:
         int                   occlusion = 0;    // directions
         bool                  fineOcclusion = false;
         bool                  bloom   = false;
+        bool                  steady  = false;  // mixed with the pictures before; needs the depth
         bool                  behind  = false;  // a copy of what is drawn already, for what one sees through
         bool                  overlay = false;  // the menus of the game are drawn into a picture of their own
 
@@ -46,6 +47,7 @@ public:
     GpuImage depth;     // that belongs to it
     GpuImage early;     // depth with one sample, if Setup::depth
     GpuImage scene;     // one sample; always in the general layout
+    GpuImage motion;    // if Setup::steady: the way of each pixel since the last picture, or 10 if the camera says it. In the general layout
     GpuImage behind;    // if Setup::behind: readable for fragment shaders, the smaller the smoother
     uint32_t behindLevels = 0;
     GpuImage occlusion; // in the general layout: open part of the sky, distance
@@ -61,8 +63,14 @@ public:
     // Copies a picture into the first level of another one, and that into the others. Afterwards, that is readable for fragment shaders,
     // and `from` is in the same layout as before.
     static void copyDown(VkCommandBuffer cmd, VkImage from, VkImageLayout layout, VkExtent2D size, bool samples, VkImage to, VkExtent2D toSize, uint32_t levels);
+    // How this picture is mixed with those before it, if Setup::steady.
+    struct Steady {
+        glm::mat4 back{1.0f};    // from a place in this picture to that in the last one
+        glm::vec2 shift{0.0f};   // of what is seen, in parts of the picture
+        uint32_t  before = 0;    // so many pictures belong together; 0 = it starts anew
+    };
     // From `color`, just drawn, to `scene`, with its glow.
-    void finishScene(VkCommandBuffer cmd);
+    void finishScene(VkCommandBuffer cmd, const Steady& steady);
 
     struct Look {
         int   toneMapping = 0;
@@ -73,7 +81,7 @@ public:
     void draw(VkCommandBuffer cmd, const Look& look, bool withOverlay);  // the last pass, into the window
 
 private:
-    struct Push { glm::vec4 a{0.0f}, b{0.0f}, c{0.0f}, d{0.0f}; };
+    struct Push { glm::vec4 a{0.0f}, b{0.0f}, c{0.0f}, d{0.0f}; glm::mat4 m{1.0f}; };
     struct Level { GpuImage image; VkExtent2D size{}; };
 
     void            destroyTargets();
@@ -82,7 +90,7 @@ private:
     VkPipeline      computePipeline(std::span<const uint32_t> code, int constant);
     VkPipeline      finalPipeline(VkFormat format);
     // Null for what a pass doesn't need.
-    VkDescriptorSet makeSet(VkImageView source, VkImageView other, VkImageView overlay, VkImageView samples, VkImageView result, VkImageLayout sourceLayout = VK_IMAGE_LAYOUT_GENERAL);
+    VkDescriptorSet makeSet(VkImageView source, VkImageView other, VkImageView overlay, VkImageView samples, VkImageView result, VkImageLayout sourceLayout = VK_IMAGE_LAYOUT_GENERAL, VkImageView depth = VK_NULL_HANDLE);
     void            run(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet set, const Push& push, VkExtent2D size);
 
     VulkanContext&        ctx_;
@@ -92,11 +100,13 @@ private:
     VkDescriptorPool      pool_ = VK_NULL_HANDLE;
     VkPipelineLayout      layout_ = VK_NULL_HANDLE;
     VkPipeline            resolve_ = VK_NULL_HANDLE, occlusionPass_ = VK_NULL_HANDLE, blur_ = VK_NULL_HANDLE, final_ = VK_NULL_HANDLE;
-    VkPipeline            bloom_[3]{};
+    VkPipeline            bloom_[3]{}, steady_ = VK_NULL_HANDLE;
+    GpuImage              mixed_[2];  // takes the place of `scene` for what follows; the other one is that of the last picture
+    int                   newest_ = 0;
     GpuImage              rawOcclusion_;
     VkExtent2D            occlusionSize_{};
     std::vector<Level>    down_, up_;  // of the glow; `up_[0]` is the result
-    VkDescriptorSet       resolveSet_ = VK_NULL_HANDLE, occlusionSet_ = VK_NULL_HANDLE, blurSet_ = VK_NULL_HANDLE, finalSet_ = VK_NULL_HANDLE;
+    VkDescriptorSet       resolveSet_ = VK_NULL_HANDLE, occlusionSet_ = VK_NULL_HANDLE, blurSet_ = VK_NULL_HANDLE, steadySets_[2]{}, finalSets_[2]{}, firstDown_[2]{};  // the last ones for each of `mixed_`
     std::vector<VkDescriptorSet> downSets_, upSets_;
     float                        lastGlow_ = 1.0f;
 };

@@ -61,6 +61,9 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 fogShape;        // x = height up to which it is dense, y = 1 / metres over which it thins out or 0, z = light in it, w = how far the volume reaches, 0 = there is none
     vec4 daySun;          // where it is, also at night; w = clouds. If screen.w is 2, for a sky by the time of day
     vec4 dayDrift;        // xy = how far the clouds have moved, zw = cosine and sine of how the sky is turned
+    vec4 steady;          // for pictures that are mixed out of several: x = shifts what is random from one to the next, y = level of textures, 0 if they are not
+    mat4 stillViewProj;   // without the shift of the picture by less than a pixel
+    mat4 lastStillViewProj;
     uvec4 behind;         // x = texture with what has been drawn already, y = its levels, z = those of mirrors, w = steps for reflections; before anything is copied, it is the last picture
 } frame;
 

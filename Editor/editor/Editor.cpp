@@ -368,6 +368,8 @@ void Editor::drawMenuBar() {
             ImGui::EndMenu();
         }
         ImGui::SetItemTooltip("Only of this editor. What players can choose is in Game Settings");
+        if (ImGui::MenuItem("Steady Picture", nullptr, renderer_.settings.steady)) steadyPicture(!renderer_.settings.steady), saveRecents();
+        ImGui::SetItemTooltip("Mixes each picture with those before it, so that edges are smooth and fine things don't shimmer.\nPlayers have a setting of their own for it");
         ImGui::MenuItem("Grid", nullptr, &renderer_.settings.showGrid);
         ImGui::MenuItem("Selection Outline", nullptr, &renderer_.settings.showSelectionOutline);
         ImGui::Separator();

@@ -326,7 +326,7 @@ set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/generated/shaders)  # as lists of numbers
 file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 
 set(SHADER_FILES grass.vert mesh.vert mesh.frag shadow.vert shadow.frag cull.comp pyramid.comp lights.comp fog.comp ui.vert ui.frag lines.vert lines.frag particles.comp particles.vert particles.frag
-    depth.frag resolve.comp bloom.comp ao.comp ao_blur.comp final.vert final.frag sky.frag sky.comp daysky.comp)
+    depth.frag resolve.comp bloom.comp ao.comp ao_blur.comp final.vert final.frag sky.frag sky.comp daysky.comp motion.vert motion.frag steady.comp)
 file(GLOB SHADER_PARTS CONFIGURE_DEPENDS ${SHADER_SRC_DIR}/*.glsl)
 set(SPIRV_FILES)
 foreach(shader ${SHADER_FILES})

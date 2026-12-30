@@ -10,5 +10,5 @@ layout(location = 6) flat in uint vInstance;
 layout(set = 1, binding = 0) uniform sampler2D textures[];
 
 void main() {
-    if (texture(textures[nonuniformEXT(instances[vInstance].maps.x)], vUv).a * instances[vInstance].color.a * vColor.a < instances[vInstance].emissive.w) discard;
+    if (texture(textures[nonuniformEXT(instances[vInstance].maps.x)], vUv, frame.steady.y).a * instances[vInstance].color.a * vColor.a < instances[vInstance].emissive.w) discard;
 }

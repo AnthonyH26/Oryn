@@ -136,6 +136,8 @@ public:
     virtual PerformanceStats performance() const = 0;
     // Of the viewport only: "Automatic" or the name of a Quality. Players have a setting of their own.
     virtual std::string pictureQuality() const { return ""; }
+    virtual bool        steadyPicture() const { return true; }
+    virtual void        steadyPicture(bool) {}
     virtual bool        setPictureQuality(const std::string&, std::string& message) { message = "not possible here"; return false; }
     virtual void      notify(const std::string& message, bool isError) = 0;
 };

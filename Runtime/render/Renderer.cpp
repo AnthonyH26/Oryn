@@ -33,6 +33,12 @@ constexpr uint32_t meshVert[] = {
 constexpr uint32_t meshFrag[] = {
 #include "shaders/mesh.frag.inc"
 };
+constexpr uint32_t motionVert[] = {
+#include "shaders/motion.vert.inc"
+};
+constexpr uint32_t motionFrag[] = {
+#include "shaders/motion.frag.inc"
+};
 constexpr uint32_t depthFrag[] = {
 #include "shaders/depth.frag.inc"
 };
@@ -145,6 +151,8 @@ struct FrameUBO {
     glm::vec4  fogShape;
     glm::vec4  daySun;    // clouds
     glm::vec4  dayDrift;  // of the clouds, cosine and sine of how it is turned
+    glm::vec4  steady;    // shifts what is random, level of textures
+    glm::mat4  stillViewProj, lastStillViewProj;
     glm::uvec4 behind;  // its texture, its levels, those of mirrors
 };
 
@@ -628,7 +636,7 @@ VkShaderModule Renderer::loadShader(std::span<const uint32_t> code) {
 }
 
 void Renderer::destroyPipelines() {
-    for (VkPipeline* p : {&solidPipeline_, &cutoutPipeline_, &grassPipeline_, &terrainPipeline_, &earlyTerrainPipeline_, &shadowTerrainPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_,
+    for (VkPipeline* p : {&motionPipeline_, &solidPipeline_, &cutoutPipeline_, &grassPipeline_, &terrainPipeline_, &earlyTerrainPipeline_, &shadowTerrainPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_,
                           &cullPipeline_, &pyramidPipeline_, &lightsPipeline_, &fogPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &particlesPipeline_}) {
         vkDestroyPipeline(ctx_.device, *p, nullptr);
         *p = VK_NULL_HANDLE;
@@ -647,6 +655,9 @@ void Renderer::createPipelines() {
     VkShaderModule depthFrag = loadShader(shaders::depthFrag);
     earlyPipeline_           = createPipeline({.early = true}, vert, VK_NULL_HANDLE);
     earlyCutoutPipeline_     = createPipeline({.early = true}, vert, depthFrag);
+    VkShaderModule motionVert = loadShader(shaders::motionVert), motionFrag = loadShader(shaders::motionFrag);
+    motionPipeline_           = createPipeline({.depthBias = true, .motion = true}, motionVert, motionFrag);
+    for (VkShaderModule m : {motionVert, motionFrag}) vkDestroyShaderModule(ctx_.device, m, nullptr);
     linePipeline_   = createPipeline({.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST}, vert, frag);
     if (ctx_.wireframeSupported) wirePipeline_ = createPipeline({.polygonMode = VK_POLYGON_MODE_LINE, .depthBias = true}, vert, frag);
     shadowPipeline_       = createPipeline({.shadowMap = true}, shadow, VK_NULL_HANDLE);
@@ -717,7 +728,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     vertexInput.vertexBindingDescriptionCount   = 1;
     vertexInput.pVertexBindingDescriptions      = &binding;
     const VkVertexInputAttributeDescription shadowAttributes[] = {attributes[0], attributes[2], attributes[4]};
-    vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(desc.shadowMap ? std::size(shadowAttributes) : std::size(attributes));
+    vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(desc.motion ? 1 : desc.shadowMap ? std::size(shadowAttributes) : std::size(attributes));
     vertexInput.pVertexAttributeDescriptions    = desc.shadowMap ? shadowAttributes : attributes;
     if (desc.overlay || desc.particles || desc.sky || desc.grass) vertexInput.vertexBindingDescriptionCount = vertexInput.vertexAttributeDescriptionCount = 0;
     const VkVertexInputAttributeDescription lineAttributes[] = {
@@ -757,11 +768,11 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     }
 
     VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    multisample.rasterizationSamples = desc.shadowMap || desc.early || desc.overlay ? VK_SAMPLE_COUNT_1_BIT : samples_;
+    multisample.rasterizationSamples = desc.shadowMap || desc.early || desc.overlay || desc.motion ? VK_SAMPLE_COUNT_1_BIT : samples_;
 
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depth.depthTestEnable  = desc.overlay ? VK_FALSE : VK_TRUE;
-    depth.depthWriteEnable = desc.blend || desc.sky ? VK_FALSE : VK_TRUE;
+    depth.depthWriteEnable = desc.blend || desc.sky || desc.motion ? VK_FALSE : VK_TRUE;
     depth.depthCompareOp   = desc.behind ? VK_COMPARE_OP_GREATER : VK_COMPARE_OP_LESS_OR_EQUAL;
 
     VkPipelineColorBlendAttachmentState blendAttachment{};
@@ -787,7 +798,8 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
 
     VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     renderingInfo.colorAttachmentCount    = desc.shadowMap || desc.early ? 0 : 1;
-    renderingInfo.pColorAttachmentFormats = desc.overlay ? &overlayFormat_ : &PostProcess::kColorFormat;
+    const VkFormat motionFormat           = VK_FORMAT_R16G16_SFLOAT;
+    renderingInfo.pColorAttachmentFormats = desc.motion ? &motionFormat : desc.overlay ? &overlayFormat_ : &PostProcess::kColorFormat;
     renderingInfo.depthAttachmentFormat   = desc.overlay ? VK_FORMAT_UNDEFINED : desc.shadowMap ? kShadowFormat : PostProcess::kDepthFormat;
 
     VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
@@ -925,11 +937,14 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     s.behind  = view_->post.setup().behind || std::ranges::any_of(p.blended, &Direct::clear);
     const bool reflects = env.reflections > 0.0f && quality_.reflections > 0;
     s.behind |= reflects;
-    s.depth  |= s.behind;
+    s.steady  = p.steadies;
+    s.depth  |= s.behind || s.steady;
     if (p.culled >= (view_->post.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
     s.bloom   = env.bloom > 0.0f && !(picture_ && picture_->mirror);
     s.overlay = !picture_ && hdr();
-    if (view_->post.prepare(s)) ++pictures_;
+    if (view_->post.prepare(s)) ++pictures_, view_->mixed = 0;
+    p.steady.before = view_->mixed;
+    view_->mixed    = p.steadies ? view_->mixed + 1 : 0;
     if (view_->behind != view_->post.behind.view) {
         if (view_->behindSlot) frame.garbage.textureSlots.push_back(view_->behindSlot);
         view_->behind     = view_->post.behind.view;
@@ -1166,10 +1181,6 @@ void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& pa
 void Renderer::drawPicture(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, const Settings& own, std::vector<DebugLine> ownLines, CaptureCallback done) {
     if (swapchain_.hdr) return done({}, "there are no pictures in HDR");
     if (!swapchain_.extent.width || !swapchain_.extent.height) return done({}, "the window has not been shown yet");
-    Frame& frame = frames_[frameIndex_];
-    VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
-    beginFrame(frame);
-
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType   = VK_IMAGE_TYPE_2D;
     ii.format      = swapchain_.format;  // that the pipelines are for
@@ -1182,24 +1193,38 @@ void Renderer::drawPicture(const Scene& scene, const Camera& camera, Particles& 
 
     std::vector<Capture> others = std::exchange(captures_, {});  // these want the next frame of the window
     captures_.push_back({{}, std::move(done)});
-    const Settings usual = std::exchange(settings, own);
+    const bool     steady  = quality_.steady && own.steady && settings.steady;
+    const Settings usual   = std::exchange(settings, own);
+    settings.steady        = steady;
+    std::vector<Capture> last = std::exchange(captures_, {});
     lines.swap(ownLines);
-    VK_CHECK(vkResetFences(ctx_.device, 1, &frame.inFlight));
-    VK_CHECK(vkResetCommandBuffer(frame.cmd, 0));
-    recordCommands(frame, {image.image, image.view, -1}, scene, camera, particles, overlay, nullptr);
+    main_.mixed = 0;  // it is seen from somewhere else
+    // Several of them, if the picture is mixed out of what is seen over time.
+    for (int left = !steady ? 0 : quality_.samples >= 4 ? 7 : 15;; --left) {
+        Frame& frame = frames_[frameIndex_];
+        VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
+        beginFrame(frame);
+        if (!left) captures_ = std::move(last);
+        complete_ = left > 0;
+        VK_CHECK(vkResetFences(ctx_.device, 1, &frame.inFlight));
+        VK_CHECK(vkResetCommandBuffer(frame.cmd, 0));
+        recordCommands(frame, {image.image, image.view, -1}, scene, camera, particles, overlay, nullptr);
+
+        VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        cmdInfo.commandBuffer = frame.cmd;
+        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos    = &cmdInfo;
+        VK_CHECK(vkQueueSubmit2(ctx_.queue, 1, &submit, frame.inFlight));
+        if (!left) finishCaptures(frame);  // waits
+        frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
+        if (!left) break;
+    }
     settings = usual;
     lines.swap(ownLines);
-
-    VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cmdInfo.commandBuffer = frame.cmd;
-    VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    submit.commandBufferInfoCount = 1;
-    submit.pCommandBufferInfos    = &cmdInfo;
-    VK_CHECK(vkQueueSubmit2(ctx_.queue, 1, &submit, frame.inFlight));
-    finishCaptures(frame);  // waits
+    main_.mixed = 0;
     ctx_.destroy(image);
     captures_.insert(captures_.begin(), std::make_move_iterator(others.begin()), std::make_move_iterator(others.end()));
-    frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
 }
 
 // Works out what the GPU needs to know about this frame, and writes it into the buffers of the frame.
@@ -1461,6 +1486,27 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
     frame.stats.decals = static_cast<uint32_t>(decalJobs.size());
 
+    // Each picture is shifted by less than a pixel. Only here, so that shadow maps and what is culled stay as they are.
+    p.steadies        = steadies();
+    ubo.stillViewProj = ubo.viewProj;
+    if (p.steadies) {
+        const float    scale = float(ext.width) / float(viewExtent().width);
+        const uint32_t count = static_cast<uint32_t>(std::clamp(std::ceil(8.0f / (scale * scale)), 8.0f, 64.0f)), n = view_->mixed % count + 1;
+        const auto     spread = [&](uint32_t base) {  // evenly between -0.5 and 0.5 (Halton)
+            float f = 1.0f, sum = 0.0f;
+            for (uint32_t i = n; i; i /= base) f /= static_cast<float>(base), sum += f * static_cast<float>(i % base);
+            return sum - 0.5f;
+        };
+        p.steady.shift = glm::vec2(spread(2), spread(3)) / glm::vec2(ext.width, ext.height);
+        const glm::vec2 clip = p.steady.shift * 2.0f;
+        ubo.viewProj         = glm::translate(glm::mat4(1.0f), glm::vec3(clip, 0.0f)) * ubo.viewProj;
+        ubo.lens.z -= clip.x, ubo.lens.w -= clip.y;
+        p.lens                = ubo.lens;
+        ubo.lastStillViewProj = view_->mixed ? view_->lastStill : ubo.stillViewProj;
+        p.steady.back         = glm::mat4(glm::dmat4(ubo.lastStillViewProj) * glm::inverse(glm::dmat4(ubo.stillViewProj)));
+        ubo.steady            = {5.588238f * static_cast<float>(view_->mixed % 64), std::log2(scale) - 0.4f, 0.0f, 0.0f};
+        view_->lastStill      = ubo.stillViewProj;
+    }
     ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), static_cast<uint32_t>(decalJobs.size()), static_cast<uint32_t>(std::clamp(quality_.softShadows, 0, 64)), 0);
     std::memcpy(frame.uniforms.mapped, &ubo, sizeof(ubo));
 
@@ -1490,7 +1536,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             order.push_back(&pose);
         }
     }
-    reserve(frame, frame.palettes, 9, std::max<size_t>(paletteSize, 1) * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    const size_t oldPalettes = p.steadies ? lastPalettes_.size() : 0;  // come after those of now
+    reserve(frame, frame.palettes, 9, std::max<size_t>(paletteSize + oldPalettes, 1) * sizeof(glm::vec4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     if (frame.skins != gpuScene_.skins()) bind(frame, frame.skins = gpuScene_.skins(), 10);
     if (frame.morphs != gpuScene_.morphs()) bind(frame, frame.morphs = gpuScene_.morphs(), 11);
     size_t paletteAt = 0;
@@ -1498,6 +1545,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         std::memcpy(frame.palettes.mapped + paletteAt * sizeof(glm::vec4), pose->palette.data(), pose->palette.size() * sizeof(glm::vec4));
         paletteAt += pose->palette.size();
     }
+    if (oldPalettes) std::memcpy(frame.palettes.mapped + paletteSize * sizeof(glm::vec4), lastPalettes_.data(), oldPalettes * sizeof(glm::vec4));
     auto poseOf = [&](entt::entity e) {
         const size_t index = entt::to_entity(e);
         return index < posed.size() ? posed[index] : std::pair<const AnimationPose*, uint32_t>{nullptr, 0};
@@ -1511,8 +1559,10 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         std::vector<uint64_t> checksums;  // per reach
         std::vector<Instance> blended;
         std::vector<Direct>   blendedDraws;
+        std::vector<std::pair<entt::entity, WorldTransform>> moved;  // since the last picture, and how it was
     };
     std::vector<Chunk> chunks((entities + grain - 1) / grain);
+    if (const auto* all = registry.storage<entt::entity>(); p.steadies && all && before_.size() < all->size()) before_.resize(all->size());
     jobs::parallelFor(entities, grain, [&](size_t begin, size_t end) {
         Chunk& c = chunks[begin / grain];
         c.counts.assign(levels, 0);
@@ -1520,7 +1570,15 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             const entt::entity  e    = meshes->data()[k];
             const MeshRenderer& mesh = meshes->get(e);
             const WorldTransform& t  = world_[e];
-            const float         r    = InstanceWriter::radius(t, mesh, poseOf(e).first);
+            const AnimationPose* pose = poseOf(e).first;
+            const float         r    = InstanceWriter::radius(t, mesh, pose);
+            if (p.steadies) {
+                const size_t index = entt::to_entity(e);
+                Before&      b     = before_[index];
+                if (b.entity == e && view.contains(t.position, r) &&
+                    (b.at.position != t.position || b.at.rotation != t.rotation || b.at.scale != t.scale || (pose && index < posedBefore_.size() && posedBefore_[index].hash != pose->hash))) c.moved.push_back({e, b.at});
+                b = {e, t};
+            }
             writer.drawables(mesh, surfaceOf(e), [&](uint32_t d) {
                 if (writer.blends(mesh, surfaceOf(e), d)) return;
                 ++c.counts[d * kMaxLods + writer.lod(d, t, r)];
@@ -1540,7 +1598,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         uint32_t level;
         Instance instance;
     };
-    if (!picture_) gpuPlants_.update(frame.cmd, frame.garbage, scene, world_, eye, quality_.plants, !captures_.empty());  // those near the camera of the window
+    if (!picture_) gpuPlants_.update(frame.cmd, frame.garbage, scene, world_, eye, quality_.plants, complete_ || !captures_.empty());  // those near the camera of the window
     if (gpuPlants_.tufts() && frame.tufts != gpuPlants_.tufts()) bind(frame, frame.tufts = gpuPlants_.tufts(), 22);
     std::vector<std::pair<const GpuPlants::Group*, const GpuPlants::Cell*>> plantCells;
     std::vector<Instance>                                                   grassSettings;
@@ -1680,7 +1738,11 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         blendedMax = 0;
         for (const size_t n : perChunk) blendedMax += n;
     }
-    reserve(frame, frame.instances, 3, (p.culled + blendedMax + maxOutline + 3 + grassSettings.size()) * sizeof(Instance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+    const size_t maxMoving = 4096;
+    size_t       moving    = 0;
+    for (const Chunk& c : chunks) for (const auto& [e, was] : c.moved) writer.drawables(meshes->get(e), surfaceOf(e), [&](uint32_t) { ++moving; });
+    moving = std::min(moving, maxMoving);
+    reserve(frame, frame.instances, 3, (p.culled + blendedMax + maxOutline + 3 + 2 * moving + grassSettings.size()) * sizeof(Instance), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     auto store = [&](uint32_t index, const Instance& i) { std::memcpy(frame.instances.mapped + size_t(index) * sizeof(Instance), &i, sizeof(i)); };
 
     const uint32_t hidden = settings.gameView ? entt::to_integral(settings.hidden) : kNobody;
@@ -1832,6 +1894,41 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
                 store(next, i);
                 p.outline.push_back({d, writer.lod(d, t, i.radius), next++, 0.0f});
             });
+        }
+    }
+
+    // ---- What has moved, as it is and as it was, so that the picture can be mixed with the last one ----
+    if (p.steadies) {
+        for (const Chunk& c : chunks) {
+            for (const auto& [e, was] : c.moved) {
+                if (p.moving.size() >= moving) break;
+                if (entt::to_integral(e) == hidden) continue;
+                const WorldTransform& t    = world_[e];
+                const size_t          index = entt::to_entity(e);
+                const auto [pose, palette]  = poseOf(e);
+                uint32_t oldPalette         = palette;
+                if (pose && index < posedBefore_.size() && posedBefore_[index].entity == e && posedBefore_[index].size == pose->palette.size()) oldPalette = static_cast<uint32_t>(paletteSize) + posedBefore_[index].first;
+                writer.write(e, t, meshes->get(e), surfaceOf(e), pose, palette, [&](Instance i, uint32_t d) {
+                    if (p.moving.size() >= moving) return;
+                    p.moving.push_back({d, writer.lod(d, t, i.radius), next, 0.0f});
+                    store(next++, i);
+                    i.position = was.position;
+                    i.rotation = {was.rotation.x, was.rotation.y, was.rotation.z, was.rotation.w};
+                    i.scale    = was.scale;
+                    i.pose     = pose ? oldPalette : kNoPose;
+                    store(next++, i);
+                });
+            }
+        }
+        posedBefore_.assign(posed.size(), {});
+        lastPalettes_.resize(paletteSize);
+        if (poses) {
+            for (const auto [e, pose] : poses->each()) {
+                const size_t index = entt::to_entity(e);
+                if (index >= posed.size() || posed[index].first != &pose) continue;
+                posedBefore_[index] = {e, posed[index].second, static_cast<uint32_t>(pose.palette.size()), pose.hash};
+                std::copy(pose.palette.begin(), pose.palette.end(), lastPalettes_.begin() + posed[index].second);
+            }
         }
     }
 
@@ -2187,6 +2284,64 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
     if (env.occlusion > 0.0f && view_->post.setup().occlusion) view_->post.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach, p.flat);
 }
 
+// Where everything was in the last picture that has moved by itself. The rest only seems to move with the camera.
+void Renderer::recordMotion(VkCommandBuffer cmd, const Prepared& p) {
+    constexpr VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkPipelineStageFlags2 kReaders     = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    VkImageMemoryBarrier2 b[2]{{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2}, {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2}};
+    b[0] = colorBarrier(view_->post.motion.image, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    b[0].srcStageMask |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;  // that has read the last one
+    b[1].srcStageMask     = kReaders | kDepthStages;
+    b[1].srcAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    b[1].dstStageMask     = kDepthStages;
+    b[1].dstAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    b[1].oldLayout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    b[1].newLayout        = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    b[1].image            = view_->post.early.image;
+    b[1].subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 2;
+    dep.pImageMemoryBarriers    = b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    VkRenderingAttachmentInfo way{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    way.imageView        = view_->post.motion.view;
+    way.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    way.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    way.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
+    way.clearValue.color = {{10.0f, 10.0f, 0.0f, 0.0f}};
+    depth.imageView      = view_->post.early.view;
+    depth.imageLayout    = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    depth.loadOp         = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp        = VK_ATTACHMENT_STORE_OP_NONE;
+    VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    pass.renderArea           = {{0, 0}, view_->post.setup().scene};
+    pass.layerCount           = 1;
+    pass.colorAttachmentCount = 1;
+    pass.pColorAttachments    = &way;
+    pass.pDepthAttachment     = &depth;
+    vkCmdBeginRendering(cmd, &pass);
+    const VkViewport viewport{0.0f, 0.0f, float(pass.renderArea.extent.width), float(pass.renderArea.extent.height), 0.0f, 1.0f};
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
+    drawDirect(cmd, motionPipeline_, p.moving);
+    vkCmdEndRendering(cmd);
+
+    b[0].srcStageMask  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    b[0].dstStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    b[0].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    b[0].oldLayout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    b[0].newLayout     = VK_IMAGE_LAYOUT_GENERAL;
+    b[1].srcStageMask  = kDepthStages;
+    b[1].srcAccessMask = VK_ACCESS_2_NONE;
+    b[1].dstStageMask  = kReaders;
+    b[1].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    b[1].oldLayout     = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    b[1].newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
 // Everything from what is visible to the finished scene with its light, in the pictures of the view.
 void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     VkCommandBuffer  cmd = frame.cmd;
@@ -2251,6 +2406,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     }
     timestamp(2);
     if (view_->post.setup().depth) recordEarlyDepth(cmd, frame, p, env);
+    if (p.steadies) recordMotion(cmd, p);
     if (p.commandCount && !picture_) {
         const VkDeviceSize one    = VkDeviceSize(p.commandCount) * sizeof(VkDrawIndexedIndirectCommand);
         const VkBufferCopy main[] = {{0, 0, one}, {one * cull.viewCount, one, one}};
@@ -2344,7 +2500,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     drawLines(cmd, frame, ext);
     vkCmdEndRendering(cmd);
     timestamp(4);
-    view_->post.finishScene(cmd);
+    view_->post.finishScene(cmd, p.steady);
 }
 
 // ---------------------------------------------------------------------------
@@ -2425,7 +2581,7 @@ std::vector<Renderer::Shot> Renderer::chooseShots(Frame& frame, const Scene& sce
         if (!picture) picture = makeCameraPicture(frame.cmd, size);
         picture->unused = 0;
         Shot s{picture.get(), texture};
-        const bool soon = c.pictureRate > 0.0f && picture->ready && captures_.empty() && std::chrono::duration<float>(now - picture->drawn).count() < 1.0f / c.pictureRate - 0.002f;
+        const bool soon = c.pictureRate > 0.0f && picture->ready && captures_.empty() && !complete_ && std::chrono::duration<float>(now - picture->drawn).count() < 1.0f / c.pictureRate - 0.002f;
         s.due           = !soon && seen(texture);
         if (s.due) picture->drawn = now, picture->ready = true;
         CameraDirector::preview(scene, e).applyTo(s.camera);
@@ -2612,8 +2768,8 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
     for (Shot& m : chooseMirrors(frame, scene, camera)) shots.push_back(std::move(m)), ++frame.stats.mirrors;
     std::vector<TextureSizes::View> eyes{looks(camera, ext)};
     for (const Shot& s : shots) eyes.push_back(looks(s.camera, s.picture->size));
-    textureSizes_.look(scene, world_, eyes, !captures_.empty() || gpuScene_.newTextures());
-    gpuScene_.update(cmd, frame.garbage, textureSizes_, !captures_.empty());
+    textureSizes_.look(scene, world_, eyes, complete_ || !captures_.empty() || gpuScene_.newTextures());
+    gpuScene_.update(cmd, frame.garbage, textureSizes_, complete_ || !captures_.empty());
     for (const Shot& s : shots) if (s.texture >= 0) gpuScene_.show(s.texture, s.picture->slot);
     std::tie(frame.stats.textureMemory, frame.stats.textureMemoryWhole) = gpuScene_.textureMemory();
     gpuTerrains_.update(cmd, frame.garbage, scene);

@@ -508,7 +508,8 @@ json makeDefinitions() {
         tool("get_performance", "Get performance",
              "Returns frame rate, CPU and GPU time per frame in milliseconds, how much is drawn, and memory use. Averages and counts of the last half second.", {}, none, true),
         tool("set_quality", "Set picture quality", "Chooses how well the user's viewport is drawn, for example to see what a game looks like on weak computers, or how much time it takes; see get_performance. It is not saved in the scene or game: what players can choose is the setting quality in set_project.",
-             {{"quality", choice("Automatic suits the graphics card", {"Automatic", "Low", "Medium", "High", "Very high"})}}, {"quality"}),
+             {{"quality", choice("Automatic suits the graphics card", {"Automatic", "Low", "Medium", "High", "Very high"})},
+              {"steady", flag("Default stays as it is, at first true: mixes each picture with those before it, so that edges are smooth and nothing shimmers. Players have the setting steady_picture")}}, {"quality"}),
         tool("screenshot", "Take screenshot", "Returns an image of the 3D viewport as the user sees it, or of the scene from anywhere else, without moving the view of the user. Also while the window is minimized. Look at your work from several sides.",
              {{"full_window", flag("Include the editor's panels; not together with another view")},
               {"camera", {{"type", {"string", "integer"}}, {"description", "Another view: what this camera of the scene sees"}}}, {"player", text("What this test player sees in their copy of the game, without particles; see multiplayer")},
@@ -548,7 +549,7 @@ json makeDefinitions() {
                                                {"version", text("Of the game; only players with the same one can play together")}}}}},
               {"include", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All files and folders for the finished game that no scene uses and no script names, such as those whose names scripts put together"}}},
               {"leaveOut", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "All scenes that do not belong to the finished game"}}},
-              {"settings", {{"type", "array"}, {"description", "Adds or changes settings of the players, which are kept for each of them. Known to the engine, which does what they say: fullscreen and resolution (they start as in window), vsync, fps_limit (\"None\", 30, 60...), quality (Automatic, Low, Medium, High, Very high; options says which of them there are), render_scale (0.5 to 1), hdr and hdr_brightness (only if hdr of the project is true), volume and volume:<sound group> (0 to 1), sensitivity (0.1 to 3), invert_x, invert_y, keys (whether players can change the input mapping; no start). Others are the game's own, such as difficulty, for scripts: game.settings[\"difficulty\"]"},
+              {"settings", {{"type", "array"}, {"description", "Adds or changes settings of the players, which are kept for each of them. Known to the engine, which does what they say: fullscreen and resolution (they start as in window), vsync, fps_limit (\"None\", 30, 60...), quality (Automatic, Low, Medium, High, Very high; options says which of them there are), render_scale (0.5 to 1), steady_picture (true: mixes several pictures, so that nothing shimmers), hdr and hdr_brightness (only if hdr of the project is true), volume and volume:<sound group> (0 to 1), sensitivity (0.1 to 3), invert_x, invert_y, keys (whether players can change the input mapping; no start). Others are the game's own, such as difficulty, for scripts: game.settings[\"difficulty\"]"},
                             {"items", {{"type", "object"}, {"required", {"name"}}, {"additionalProperties", false},
                                        {"properties", {{"name", text("Such as volume or difficulty")}, {"label", text("For people, in menus")},
                                                        {"kind", choice("Own settings; otherwise as start and options say", {"toggle", "number", "choice"})},
@@ -841,8 +842,9 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "set_quality") {
         std::string message;
         if (!host_.setPictureQuality(args.at("quality").get<std::string>(), message)) throw std::runtime_error(message);
+        if (args.contains("steady")) host_.steadyPicture(args["steady"].get<bool>());
         summary = "set the picture quality to " + host_.pictureQuality();
-        return {{"quality", host_.pictureQuality()}};
+        return {{"quality", host_.pictureQuality()}, {"steady", host_.steadyPicture()}};
     }
     if (name == "get_performance") {
         summary = "read the performance";

@@ -7,7 +7,7 @@
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 result;
 
-// a = tone mapping, contrast, saturation, glow; b = size of a pixel of the scene, 1 = it is smaller than the window;
+// a = tone mapping, contrast, saturation, glow; b = size of a pixel of the scene, 1 = it is smaller than the window, how much sharper;
 // c = kind of screen, light of white paper in nits, the brightest that the screen can show, 1 = with overlay
 const int NORMAL = 0, LINEAR = 1, PQ = 2;
 
@@ -28,8 +28,19 @@ vec3 toPq(vec3 nits) {
 }
 const mat3 TO_BT2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);
 
+// Of pictures that are mixed out of several: what that has blurred. Never brighter or darker than what is around it.
+vec3 sharper(ivec2 at) {
+    vec3  c = texelFetch(source, at, 0).rgb, low = c, high = c, sum = vec3(0.0);
+    ivec2 last = textureSize(source, 0) - 1;
+    for (int i = 0; i < 4; ++i) {
+        vec3 n = texelFetch(source, clamp(at + ivec2((i & 1) * (i - 2), (1 - (i & 1)) * (i - 1)), ivec2(0), last), 0).rgb;
+        sum += n, low = min(low, n), high = max(high, n);
+    }
+    return clamp(c + (c * 4.0 - sum) * pc.b.w, low, high);
+}
+
 void main() {
-    vec3 c = pc.b.z > 0.5 ? enlarged(uv) : texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb;
+    vec3 c = pc.b.z > 0.5 ? enlarged(uv) : pc.b.w > 0.0 ? sharper(ivec2(gl_FragCoord.xy)) : texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb;
     if (pc.a.w > 0.0) c += textureLod(other, uv, 0.0).rgb * pc.a.w;
     float grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c          = max(mix(vec3(grey), c, pc.a.z), vec3(0.0));

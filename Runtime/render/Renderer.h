@@ -45,6 +45,7 @@ public:
         // the one whose eyes it is) is not drawn, though it still casts shadows.
         bool         gameView = false;
         entt::entity hidden   = entt::null;
+        bool         steady   = true;  // if the quality has it, too
     };
 
     Renderer(VulkanContext& ctx, Window& window);
@@ -164,6 +165,8 @@ private:
         GpuImage    fog;            // light in it, as far as it is worked out
         uint32_t    fogSteps = 0;   // its layers
         bool        behindMade = false;  // it still has the last picture
+        uint32_t    mixed = 0;           // so many pictures belong together, see PostProcess::Steady
+        glm::mat4   lastStill{1.0f};     // like lastViewProj, but without the shift
     };
     // What a camera of the scene draws into, to be used like a texture; or what a mirror shows, then with more levels and as light.
     struct CameraPicture {
@@ -208,6 +211,9 @@ private:
         uint32_t                commandCount = 0, opaqueCommands = 0, cutoutCommands = 0;  // those of terrains come last
         std::vector<ShadowView> shadows;
         std::vector<Direct>     blended, grid, outline;
+        std::vector<Direct>     moving;  // since the last picture; each with a second instance for how it was
+        bool                    steadies = false;
+        PostProcess::Steady     steady;
         std::vector<Tufts>      grass;
         std::vector<Direct>     particles;           // drawable = emitter, instance = how many
         uint32_t                particleGroups = 0;  // to be moved
@@ -228,6 +234,7 @@ private:
         bool                grass       = false;  // no vertices
         bool                overlay     = false;  // no vertices and no depth
         bool                sky         = false;  // behind everything, without vertices
+        bool                motion      = false;  // the way since the last picture, where it is seen
         bool                early       = false;  // only the depth, with one sample
         bool                lines       = false;  // of DebugLines
         bool                behind      = false;  // only where something is in front of it
@@ -241,6 +248,8 @@ private:
     void           destroyPipelines();
     void           preparePictures(Frame& frame, const Environment& environment, Prepared& p);
     void           recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepared& p, const Environment& environment);
+    void           recordMotion(VkCommandBuffer cmd, const Prepared& p);
+    bool           steadies() const { return quality_.steady && settings.steady && !picture_; }
     PostProcess::Screen screen() const;
     void           createPipelines();
     VkPipeline     createPipeline(const PipelineDesc& desc, VkShaderModule vert, VkShaderModule frag);
@@ -305,6 +314,20 @@ private:
     std::vector<std::pair<entt::entity, uint32_t>>          mirrorOf_;  // in this frame: which entity shows which, sorted
     glm::vec4                                              clip_{0.0f, 0.0f, 0.0f, 1.0f};  // see Shot
     SkyMap         sky_;
+    // How everything was in the last picture of the window, by the index of the entity.
+    struct Before {
+        entt::entity   entity = entt::null;
+        WorldTransform at;
+    };
+    struct PosedBefore {
+        entt::entity entity = entt::null;
+        uint32_t     first = 0, size = 0;  // in lastPalettes_
+        uint64_t     hash  = 0;
+    };
+    std::vector<Before>      before_;
+    std::vector<PosedBefore> posedBefore_;
+    std::vector<glm::vec4>   lastPalettes_;
+    bool                     complete_ = false;  // for a picture that somebody has asked for
     uint32_t       pictures_ = 1;  // goes up when shadow maps or the pictures of a view are replaced
 
     Quality               quality_;
@@ -319,6 +342,7 @@ private:
     VkPipeline            cutoutPipeline_       = VK_NULL_HANDLE;
     VkPipeline            blendPipeline_        = VK_NULL_HANDLE;
     VkPipeline            skyPipeline_          = VK_NULL_HANDLE;  // made when the first sky is shown
+    VkPipeline            motionPipeline_       = VK_NULL_HANDLE;
     VkPipeline            earlyPipeline_        = VK_NULL_HANDLE, earlyCutoutPipeline_ = VK_NULL_HANDLE;
     VkPipeline            wirePipeline_         = VK_NULL_HANDLE;  // null if fillModeNonSolid unsupported
     VkPipeline            linePipeline_         = VK_NULL_HANDLE;

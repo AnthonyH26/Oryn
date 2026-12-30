@@ -82,6 +82,7 @@ void Editor::initProjects() {
         const auto    j = nlohmann::json::parse(in);
         std::string   ignored;
         setPictureQuality(j.value("quality", quality_), ignored);
+        steadyPicture(j.value("steady", true));
         for (const auto& r : j.at("recent")) recents_.push_back({r.at("file").get<std::string>(), r.at("scenes").get<std::vector<std::string>>(), r.value("flySpeed", 0.0f)});
     } catch (const std::exception&) {
         recents_.clear();  // not worth a message
@@ -96,8 +97,15 @@ bool Editor::setPictureQuality(const std::string& name, std::string& message) {
         return false;
     }
     quality_ = name;
-    renderer_.setQuality(Quality::of(level.value_or(renderer_.suggestedQuality())));
+    const Quality q = Quality::of(level.value_or(renderer_.suggestedQuality()));
+    renderer_.setQuality(renderer_.settings.steady ? q : q.withoutSteady());
     return true;
+}
+
+void Editor::steadyPicture(bool on) {
+    renderer_.settings.steady = on;
+    std::string ignored;
+    setPictureQuality(quality_, ignored);
 }
 
 void Editor::loadFlySpeed() {
@@ -117,7 +125,7 @@ void Editor::saveFlySpeed() {
 
 void Editor::saveRecents() {
     if (recents_.size() > kMaxRecent) recents_.resize(kMaxRecent);
-    nlohmann::json j = {{"open", project_.filePath()}, {"quality", quality_}, {"recent", nlohmann::json::array()}};
+    nlohmann::json j = {{"open", project_.filePath()}, {"quality", quality_}, {"steady", steadyPicture()}, {"recent", nlohmann::json::array()}};
     for (const RecentProject& r : recents_) {
         nlohmann::json& entry = j["recent"].emplace_back(nlohmann::json{{"file", r.file}, {"scenes", r.scenes}});
         if (r.flySpeed > 0.0f) entry["flySpeed"] = r.flySpeed;

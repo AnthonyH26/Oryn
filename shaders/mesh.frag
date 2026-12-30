@@ -39,7 +39,7 @@ vec3 shadowAt;  // where this place is in the shadow maps: plants stand still th
 #include "terrain_surface.glsl"
 
 #define material instances[vInstance]
-vec4 map(uint index) { return texture(textures[nonuniformEXT(index)], vUv); }
+vec4 map(uint index) { return texture(textures[nonuniformEXT(index)], vUv, frame.steady.y); }
 
 const float TAU = 6.28318530718;
 
@@ -68,7 +68,7 @@ vec3 sky(vec3 dir, float roughness) {
 
 // Shadows of lights that have a size: the farther away what casts them is, the softer.
 const int MOST_BLOCKERS = 14;
-float turned() { return TAU * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))); }
+float turned() { return TAU * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy) + frame.steady.x, vec2(0.06711056, 0.00583715)))); }
 vec2  onDisk(int i, int count, float turn) {
     float r = sqrt((float(i) + 0.5) / float(count)), a = float(i) * 2.39996323 + turn;
     return vec2(cos(a), sin(a)) * r;
@@ -296,7 +296,7 @@ vec4 reflected(vec3 N, vec3 V, float roughness, float strength, bool current) {
     vec2  edge = (sign(way.xy) - from.xy) / (abs(way.xy) + 1e-6) * sign(way.xy);
     float most = clamp(min(edge.x, edge.y), 0.0, 1.0);
     int   steps  = int(frame.behind.w);
-    float jitter = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    float jitter = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy) + frame.steady.x, vec2(0.06711056, 0.00583715))));
     float before = 0.0, last = here;
     for (int i = 0; i < steps; ++i) {
         float t    = most * pow((float(i) + 0.6 + 0.4 * jitter) / float(steps), 1.4);

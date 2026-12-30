@@ -12,6 +12,7 @@ struct Quality {
     enum class Level : int { Low, Medium, High, VeryHigh, Count };
 
     int   samples     = 4;     // anti-aliasing; fewer if the graphics card can't
+    bool  steady      = true;  // mixes each picture with those before it, so that nothing shimmers. With a smaller scale, the result is still as large as the window
     float scale       = 1.0f;  // resolution of the scene, compared with that of the window. Menus are always sharp
     int   sunShadows  = 2048;  // pixels along one side of each shadow map of the sun
     int   sunRanges   = 4;     // near ones have more detail; at most kMaxSunRanges
@@ -32,6 +33,7 @@ struct Quality {
 
     static constexpr int kMaxSunRanges = 4;
     static Quality       of(Level level);
+    Quality              withoutSteady() const;  // and with what takes its place
     static const char*   name(Level level);  // "Very high"
     static std::optional<Level> find(const std::string& name);
     // What the player has chosen. "Automatic" is what suits the graphics card, or the nearest that the project offers.

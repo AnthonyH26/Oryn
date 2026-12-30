@@ -1,0 +1,75 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "post.glsl"
+
+// One picture out of this one and those before it, as large as the window: each was drawn from a slightly different place, so that together they show more than
+// one alone. What is old is only kept as far as it fits to what is around it now.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D result;
+layout(set = 0, binding = 5) uniform sampler2D depths;
+// source = the scene, other = the last result, overlay = the way back to the last picture for what moves by itself, 10 = the camera says it
+// m = from this picture to the last one; a = shift of this one, pictures so far, scene pixels for each of the window
+
+vec3 tone(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
+vec3 untone(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4); }
+vec3 toYcc(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), dot(c, vec3(0.5, 0.0, -0.5)), dot(c, vec3(-0.25, 0.5, -0.25))); }
+vec3 toRgb(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+
+vec3 lastAt(vec2 at) {  // Catmull-Rom in 5 places
+    vec2 size = vec2(textureSize(other, 0)), p = at * size, c = floor(p - 0.5) + 0.5, f = p - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2, p0 = (c - 1.0) / size, p3 = (c + 2.0) / size, p12 = (c + w2 / w12) / size;
+    vec4 sum = vec4(textureLod(other, vec2(p12.x, p0.y), 0.0).rgb, 1.0) * w12.x * w0.y + vec4(textureLod(other, vec2(p0.x, p12.y), 0.0).rgb, 1.0) * w0.x * w12.y +
+               vec4(textureLod(other, p12, 0.0).rgb, 1.0) * w12.x * w12.y + vec4(textureLod(other, vec2(p3.x, p12.y), 0.0).rgb, 1.0) * w3.x * w12.y +
+               vec4(textureLod(other, vec2(p12.x, p3.y), 0.0).rgb, 1.0) * w12.x * w3.y;
+    return max(sum.rgb / sum.w, vec3(0.0));
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy), size = imageSize(result), from = textureSize(source, 0);
+    if (any(greaterThanEqual(id, size))) return;
+    vec2  uv = (vec2(id) + 0.5) / vec2(size), at = (uv + pc.a.xy) * vec2(from);
+    ivec2 base = ivec2(floor(at)), nearest = base;
+    float depth = 2.0, total = 0.0, narrow = 2.3 / pc.a.w;
+    vec3  sum = vec3(0.0), mean = vec3(0.0), square = vec3(0.0), low = vec3(1e9), high = vec3(-1e9);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 p = clamp(base + ivec2(x, y), ivec2(0), from - 1);
+            vec3  c = toYcc(tone(max(texelFetch(source, p, 0).rgb, vec3(0.0))));
+            vec2  d = vec2(base + ivec2(x, y)) + 0.5 - at;
+            float weight = exp(-narrow * dot(d, d)), z = texelFetch(depths, p, 0).r;
+            sum    += c * weight;
+            total  += weight;
+            mean   += c;
+            square += c * c;
+            low     = min(low, c);
+            high    = max(high, c);
+            if (z < depth) depth = z, nearest = p;  // edges move with what is in front
+        }
+    }
+    vec3  now   = sum / total;
+    vec2  way   = texelFetch(overlay, nearest, 0).xy;
+    bool  moves = way.x < 9.0;
+    float close = max(1.0 - depth, 0.0);  // 0 = as far as one can see; kept with the color, below 0 if it moves
+    if (pc.a.z > 0.5) {
+        vec4 last = pc.m * vec4(uv * 2.0 - 1.0, min(depth, 1.0), 1.0);
+        if (!moves) way = last.w > 0.0 ? last.xy / last.w * 0.5 + 0.5 - uv : vec2(4.0);
+        vec2 there = uv + way;
+        // What something that moves has just uncovered has nothing to do with what was here.
+        float was       = texelFetch(other, clamp(ivec2(there * vec2(size)), ivec2(0), size - 1), 0).a;
+        bool  uncovered = !moves && was < 0.0 && last.w > 0.0 && -was > 1.05 * (1.0 - last.z / last.w) + 1e-5;
+        if (!uncovered && all(greaterThanEqual(there, vec2(0.0))) && all(lessThanEqual(there, vec2(1.0)))) {
+            vec3  old   = toYcc(tone(lastAt(there)));
+            float speed = length(way * vec2(size));
+            mean /= 9.0;
+            vec3 spread = sqrt(max(square / 9.0 - mean * mean, vec3(0.0))) * mix(1.6, 1.0, clamp(speed, 0.0, 1.0));
+            low  = max(low, mean - spread), high = min(high, mean + spread);
+            vec3  middle = 0.5 * (low + high), half_ = 0.5 * (high - low) + 1e-5, away = old - middle, part = abs(away / half_);
+            float most   = max(part.x, max(part.y, part.z));
+            if (most > 1.0) old = middle + away / most;
+            now = mix(old, now, max(clamp(total, 0.3, 1.0) * mix(0.08, 0.14, clamp(speed * 0.1, 0.0, 1.0)), 1.0 / (pc.a.z + 1.0)));
+        }
+    }
+    vec3 c = untone(clamp(toRgb(now), vec3(0.0), vec3(0.9998)));
+    imageStore(result, id, vec4(any(isnan(c)) ? vec3(0.0) : c, moves ? -close : close));
+}

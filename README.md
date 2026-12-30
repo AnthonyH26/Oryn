@@ -314,6 +314,8 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 - **In the editor**, window, resolution, vertical sync and frame rate are remembered, but only change something in `OrynPlayer` and finished games.
 - **Quality**: *Low*, *Medium*, *High* and *Very high* decide about anti-aliasing, resolution, shadows, ambient occlusion, reflections, soft shadows, light in fog and the size of textures. A project can leave some of them out.
   *Automatic*, which everyone starts with, goes by the memory of the graphics card. *Resolution scale* draws the scene smaller and enlarges it, with sharp menus.
+- **Steady picture**, on at first: each picture is shifted by a fraction of a pixel and mixed with those before it (`shaders/steady.comp`). Edges are smooth and thin things don't shimmer, and a scene that is
+  drawn smaller has nearly the detail of the full size; *Low* and *Medium* count on that. What moves is followed, animated characters included; what was just uncovered starts anew. In the editor: *View > Steady Picture*.
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.
 - **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.
@@ -620,5 +622,6 @@ ctest --test-dir build -C Debug -j4
 | `Editor/editor/Theme.*` | Editor palette, fonts, DPI scaling, vector icons, custom widgets |
 | `Plugins/plugins/` | Plugin interface, ribbon, the AI Agent plugin |
 | `Plugins/agent/` | MCP server, agent tools, and `EngineHost`, the interface between plugins and the editor |
+| `shaders/steady.comp`, `motion.*` | Mixes each picture with those before it; where things that move were in the last one |
 | `shaders/cull.comp`, `lights.comp` | Which objects are visible, which lights reach which cell |
 | `shaders/mesh.vert/.frag` | Lit / rainbow-gradient / unlit shading, normal maps |

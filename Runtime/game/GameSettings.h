@@ -35,6 +35,7 @@ public:
     static constexpr const char* kVsync       = "vsync";
     static constexpr const char* kFpsLimit    = "fps_limit";  // "None", or a number
     static constexpr const char* kQuality     = "quality";  // "Automatic", or the name of a level; see Quality
+    static constexpr const char* kSteady      = "steady_picture";  // mixes several pictures, so that edges are smooth and nothing shimmers
     static constexpr const char* kRenderScale = "render_scale";  // resolution of the scene, compared with that of the screen
     static constexpr const char* kHdr         = "hdr";             // these two only in projects that support HDR
     static constexpr const char* kHdrBrightness = "hdr_brightness";  // 1 = like everything else on the screen

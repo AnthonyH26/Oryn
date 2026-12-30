@@ -71,6 +71,10 @@ void testLevels() {
     CHECK(s.set("quality", std::string("Very high"), why) && Quality::chosen(s, Level::Low) == Quality::of(Level::VeryHigh) && !s.set("quality", std::string("Best"), why));
     CHECK(s.set("render_scale", 0.5, why) && Quality::chosen(s, Level::Low).scale == 0.5f && s.set("quality", std::string("Low"), why) && Quality::chosen(s, Level::High).scale == 0.375f);
 
+    // Without mixing pictures, other means take its place.
+    CHECK(s.set("render_scale", 1.0, why) && Quality::chosen(s, Level::Low).steady && s.set("steady_picture", false, why));
+    CHECK(!Quality::chosen(s, Level::Low).steady && Quality::chosen(s, Level::Low).samples == 2 && Quality::of(Level::Medium).withoutSteady().scale == 1.0f && Quality::of(Level::High).withoutSteady().samples == 4);
+
     // Only what the project offers; "Automatic" stays, and takes the nearest one, rather a lower one.
     const GameSetting some = SceneJson::readSetting({{"name", "quality"}, {"options", {"Low", "High"}}, {"players", true}});
     CHECK(some.options.size() == 3 && some.options[0] == "Automatic" && some.start == ScriptValue(std::string("Automatic")));

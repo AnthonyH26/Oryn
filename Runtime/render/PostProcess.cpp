@@ -13,6 +13,9 @@ constexpr uint32_t resolveComp[] = {
 constexpr uint32_t bloomComp[] = {
 #include "shaders/bloom.comp.inc"
 };
+constexpr uint32_t steadyComp[] = {
+#include "shaders/steady.comp.inc"
+};
 constexpr uint32_t aoComp[] = {
 #include "shaders/ao.comp.inc"
 };
@@ -81,7 +84,7 @@ bool same(VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height ==
 
 bool PostProcess::Setup::operator==(const Setup& o) const {
     return same(window, o.window) && same(scene, o.scene) && samples == o.samples && output == o.output && depth == o.depth && occlusion == o.occlusion &&
-           fineOcclusion == o.fineOcclusion && bloom == o.bloom && behind == o.behind && overlay == o.overlay;
+           fineOcclusion == o.fineOcclusion && bloom == o.bloom && behind == o.behind && steady == o.steady && overlay == o.overlay;
 }
 
 PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
@@ -94,7 +97,7 @@ PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
     constexpr VkDescriptorType     kPicture = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     const VkDescriptorSetLayoutBinding bindings[] = {
         {0, kPicture, 1, kStages, nullptr}, {1, kPicture, 1, kStages, nullptr}, {2, kPicture, 1, kStages, nullptr}, {3, kPicture, 1, kStages, nullptr},
-        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}, {5, kPicture, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     std::array<VkDescriptorBindingFlags, std::size(bindings)> flags;
     flags.fill(VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);  // each pass has only some of them
     VkDescriptorSetLayoutBindingFlagsCreateInfo fi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
@@ -106,7 +109,7 @@ PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
     li.pBindings    = bindings;
     VK_CHECK(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &setLayout_));
 
-    const VkDescriptorPoolSize sizes[] = {{kPicture, 4 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets}};
+    const VkDescriptorPoolSize sizes[] = {{kPicture, 5 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kSets;
     pi.poolSizeCount = 2;
@@ -122,13 +125,14 @@ PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
     VK_CHECK(vkCreatePipelineLayout(ctx_.device, &pl, nullptr, &layout_));
 
     for (int i = 0; i < 3; ++i) bloom_[i] = computePipeline(shaders::bloomComp, i);
-    blur_ = computePipeline(shaders::aoBlurComp, 0);
+    blur_   = computePipeline(shaders::aoBlurComp, 0);
+    steady_ = computePipeline(shaders::steadyComp, 0);
 }
 
 PostProcess::~PostProcess() {
     destroyTargets();
     destroyPipelines();
-    for (VkPipeline p : {bloom_[0], bloom_[1], bloom_[2], blur_}) vkDestroyPipeline(ctx_.device, p, nullptr);
+    for (VkPipeline p : {bloom_[0], bloom_[1], bloom_[2], blur_, steady_}) vkDestroyPipeline(ctx_.device, p, nullptr);
     vkDestroyPipelineLayout(ctx_.device, layout_, nullptr);
     vkDestroyDescriptorPool(ctx_.device, pool_, nullptr);
     vkDestroyDescriptorSetLayout(ctx_.device, setLayout_, nullptr);
@@ -137,7 +141,7 @@ PostProcess::~PostProcess() {
 }
 
 void PostProcess::destroyTargets() {
-    for (GpuImage* i : {&color, &depth, &early, &scene, &behind, &occlusion, &overlay, &rawOcclusion_}) ctx_.destroy(*i);
+    for (GpuImage* i : {&color, &depth, &early, &scene, &behind, &occlusion, &overlay, &rawOcclusion_, &motion, &mixed_[0], &mixed_[1]}) ctx_.destroy(*i);
     for (auto* levels : {&down_, &up_}) {
         for (Level& l : *levels) ctx_.destroy(l.image);
         levels->clear();
@@ -189,23 +193,30 @@ bool PostProcess::prepare(const Setup& s) {
         occlusionSet_       = makeSet(early.view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, rawOcclusion_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         blurSet_            = makeSet(rawOcclusion_.view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, occlusion.view);
     }
+    if (s.steady) {
+        motion = target(s.scene, VK_FORMAT_R16G16_SFLOAT, kDraw | kRead);
+        for (GpuImage& i : mixed_) i = target(s.window, kColorFormat, kRead | kWrite);
+        for (int i = 0; i < 2; ++i) steadySets_[i] = makeSet(scene.view, mixed_[1 - i].view, motion.view, VK_NULL_HANDLE, mixed_[i].view, VK_IMAGE_LAYOUT_GENERAL, early.view);
+    }
+    const VkExtent2D large = s.steady ? s.window : s.scene;
     if (s.bloom) {
         // Down to about 8 pixels, so that the glow reaches equally far at each resolution. The last step counts for as much as it is needed.
-        const float steps = std::clamp(std::log2(static_cast<float>(std::min(s.scene.width, s.scene.height)) / 8.0f), 2.0f, 9.0f);
+        const float steps = std::clamp(std::log2(static_cast<float>(std::min(large.width, large.height)) / 8.0f), 2.0f, 9.0f);
         lastGlow_         = steps - std::ceil(steps) + 1.0f;
-        VkExtent2D size = s.scene;
+        VkExtent2D size = large;
         do {
             size = {std::max(size.width / 2, 1u), std::max(size.height / 2, 1u)};
             down_.push_back({target(size, kColorFormat, kRead | kWrite), size});
         } while (static_cast<float>(down_.size()) < std::ceil(steps));
         for (size_t i = 0; i + 1 < down_.size(); ++i) up_.push_back({target(down_[i].size, kColorFormat, kRead | kWrite), down_[i].size});
         for (size_t i = 0; i < down_.size(); ++i) downSets_.push_back(makeSet(i ? down_[i - 1].image.view : scene.view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, down_[i].image.view));
+        if (s.steady) for (int i = 0; i < 2; ++i) firstDown_[i] = makeSet(mixed_[i].view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, down_[0].image.view);
         for (size_t i = 0; i < up_.size(); ++i) {
             upSets_.push_back(makeSet(i + 1 < up_.size() ? up_[i + 1].image.view : down_.back().image.view, down_[i].image.view, VK_NULL_HANDLE, VK_NULL_HANDLE, up_[i].image.view));
         }
     }
     if (s.overlay) overlay = target(s.window, kOverlayFormat, kDraw | kRead);
-    finalSet_ = makeSet(scene.view, s.bloom ? up_[0].image.view : VK_NULL_HANDLE, overlay.view, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    for (int i = 0; i < 2; ++i) finalSets_[i] = makeSet(s.steady ? mixed_[i].view : scene.view, s.bloom ? up_[0].image.view : VK_NULL_HANDLE, overlay.view, VK_NULL_HANDLE, VK_NULL_HANDLE);
     return true;
 }
 
@@ -222,7 +233,7 @@ GpuImage PostProcess::target(VkExtent2D size, VkFormat format, VkImageUsageFlags
     return ctx_.createImage(ii, aspect);
 }
 
-VkDescriptorSet PostProcess::makeSet(VkImageView source, VkImageView other, VkImageView overlayView, VkImageView samples, VkImageView result, VkImageLayout sourceLayout) {
+VkDescriptorSet PostProcess::makeSet(VkImageView source, VkImageView other, VkImageView overlayView, VkImageView samples, VkImageView result, VkImageLayout sourceLayout, VkImageView depthView) {
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     ai.descriptorPool     = pool_;
     ai.descriptorSetCount = 1;
@@ -230,7 +241,7 @@ VkDescriptorSet PostProcess::makeSet(VkImageView source, VkImageView other, VkIm
     VkDescriptorSet set;
     VK_CHECK(vkAllocateDescriptorSets(ctx_.device, &ai, &set));
     const VkDescriptorImageInfo images[] = {{sampler_, source, sourceLayout}, {sampler_, other, VK_IMAGE_LAYOUT_GENERAL}, {sampler_, overlayView, VK_IMAGE_LAYOUT_GENERAL},
-                                            {nearest_, samples, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {VK_NULL_HANDLE, result, VK_IMAGE_LAYOUT_GENERAL}};
+                                            {nearest_, samples, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {VK_NULL_HANDLE, result, VK_IMAGE_LAYOUT_GENERAL}, {nearest_, depthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     for (uint32_t i = 0; i < std::size(images); ++i) {
         if (!images[i].imageView) continue;
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -377,7 +388,7 @@ void PostProcess::copyDown(VkCommandBuffer cmd, VkImage from, VkImageLayout layo
     turn(from, 0, 1, kSource, layout, false, true);
 }
 
-void PostProcess::finishScene(VkCommandBuffer cmd) {
+void PostProcess::finishScene(VkCommandBuffer cmd, const Steady& steady) {
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask     = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
     b.srcAccessMask    = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -395,14 +406,27 @@ void PostProcess::finishScene(VkCommandBuffer cmd) {
     std::vector<VkImage> images;
     if (color.image) images.push_back(scene.image);
     for (const auto* levels : {&down_, &up_}) for (const Level& l : *levels) images.push_back(l.image.image);
+    if (setup_.steady) {
+        newest_ = 1 - newest_;
+        images.push_back(mixed_[newest_].image);
+        if (!steady.before) images.push_back(mixed_[1 - newest_].image);  // it has nothing yet
+    }
     if (!images.empty()) discard(cmd, images);
     if (color.image) {
         run(cmd, resolve_, resolveSet_, {}, setup_.scene);
         written(cmd);
     }
     VkExtent2D from = setup_.scene;
+    if (setup_.steady) {
+        Push push;
+        push.a = {steady.shift, static_cast<float>(steady.before), static_cast<float>(from.width) / static_cast<float>(setup_.window.width)};
+        push.m = steady.back;
+        run(cmd, steady_, steadySets_[newest_], push, setup_.window);
+        written(cmd);
+        from = setup_.window;
+    }
     for (size_t i = 0; i < down_.size(); ++i) {
-        run(cmd, bloom_[i ? 1 : 0], downSets_[i], {{1.0f / float(from.width), 1.0f / float(from.height), 0.0f, 0.0f}}, down_[i].size);
+        run(cmd, bloom_[i ? 1 : 0], !i && setup_.steady ? firstDown_[newest_] : downSets_[i], {{1.0f / float(from.width), 1.0f / float(from.height), 0.0f, 0.0f}}, down_[i].size);
         written(cmd);
         from = down_[i].size;
     }
@@ -415,10 +439,11 @@ void PostProcess::finishScene(VkCommandBuffer cmd) {
 
 void PostProcess::draw(VkCommandBuffer cmd, const Look& look, bool withOverlay) {
     const Push push{{float(look.toneMapping), look.contrast, look.saturation, setup_.bloom ? look.bloom : 0.0f},
-                    {1.0f / float(setup_.scene.width), 1.0f / float(setup_.scene.height), same(setup_.scene, setup_.window) ? 0.0f : 1.0f, 0.0f},
+                    {1.0f / float(setup_.scene.width), 1.0f / float(setup_.scene.height), same(setup_.scene, setup_.window) || setup_.steady ? 0.0f : 1.0f,
+                     setup_.steady ? glm::mix(0.3f, 0.1f, float(setup_.scene.width) / float(setup_.window.width)) : 0.0f},
                     {float(look.screen), look.white, look.peak, withOverlay ? 1.0f : 0.0f}};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, final_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &finalSet_, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &finalSets_[newest_], 0, nullptr);
     vkCmdPushConstants(cmd, layout_, kStages, 0, sizeof(push), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }

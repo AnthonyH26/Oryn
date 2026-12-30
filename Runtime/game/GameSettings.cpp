@@ -34,6 +34,7 @@ std::vector<GameSetting> GameSettings::builtIn() {
             {kFpsLimit, "Frame rate limit", Kind::Choice, std::string("None"), 0.0, 1.0, {"None", "30", "60", "75", "90", "120", "144", "165", "240"}},
             {kQuality, "Picture quality", Kind::Choice, std::string(kAutomatic), 0.0, 1.0, {kAutomatic, "Low", "Medium", "High", "Very high"}},
             amount(kRenderScale, "Resolution scale", 1.0, 0.5, 1.0),
+            toggle(kSteady, "Steady picture", true),
             toggle(kHdr, "HDR", true),
             amount(kHdrBrightness, "HDR brightness", 1.0, 0.4, 2.0),
             amount(kVolume, "Volume", 1.0, 0.0, 1.0),
