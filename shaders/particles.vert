@@ -80,6 +80,7 @@ void main() {
     vUv = CORNERS[gl_VertexIndex % 6];
     vColor = vec4(0.0), vLook = vec4(0.0), vTexture = 0u, vSize = 0.0;
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);  // nothing
+    gl_ClipDistance[0] = 1.0;
     if (t >= 1.0) return;
 
     float size  = mix(e.look.x, e.look.y, t) * (1.0 - 0.5 * e.motion.w * random(seed)) * 0.5;
@@ -117,4 +118,5 @@ void main() {
     vTexture    = e.extra.z;
     vSize       = size;
     gl_Position = frame.viewProj * vec4(at + right * vUv.x * size + up * vUv.y * along, 1.0);
+    gl_ClipDistance[0] = dot(frame.clipPlane, vec4(at + right * vUv.x * size + up * vUv.y * along, 1.0));
 }

@@ -7,6 +7,7 @@
 #include "navigation/NavMesh.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/Placement.h"
+#include "render/MeshLibrary.h"
 #include "scene/Materials.h"
 #include "scene/Decals.h"
 #include "scene/SceneJson.h"
@@ -63,6 +64,13 @@ public:
             }
             if (const auto* u = scene_.find<UiElement>(e); u && !u->image.empty() && u->imageId < 0) missing(e, u->image, "picture");
             if (const auto* p = scene_.find<ParticleEmitter>(e); p && !p->texture.empty() && p->textureId < 0) missing(e, p->texture, "texture");
+        }
+        for (const auto [e, s, mesh] : scene_.registry().view<const Surface, const MeshRenderer>().each()) {
+            if (!s.mirror || (s.imported && mesh.hasMaterials())) continue;
+            glm::vec3 size = mesh.modelId >= 0 ? MeshLibrary::get(mesh.modelId).halfExtents : mesh.shape == PrimitiveType::Plane ? glm::vec3(0.5f, 0.0f, 0.5f) : glm::vec3(0.5f);
+            size *= glm::abs(scene_.world(e).scale);
+            const float thin = std::min({size.x, size.y, size.z}), wide = std::max({size.x, size.y, size.z}), middle = size.x + size.y + size.z - thin - wide;
+            if (thin > middle * 0.5f) add(Level::Hint, "material", e, name(e) + " is a mirror, but not flat: only one side of its box shows the scene");
         }
         const auto drawn = [&](entt::entity e, const std::string& path) {
             if (!::files::ofCamera(path)) return;

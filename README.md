@@ -69,6 +69,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Cameras**: *Fixed*, *Follow*, *First person* or *Third person*. Add one with *Camera* in the Hierarchy, and *Look through* it in the
   Inspector. In first and third person, click into the game to look around with the mouse; Esc frees it. See [below](#cameras-and-cutscenes).
 - **Screens and maps**: a camera with a *Picture* draws what it sees into it, to be used wherever a texture is, in materials and menus. Without *Perspective*, a camera shows a map, a strategy game or a 2D game; see [below](#cameras-that-draw-into-a-picture).
+- **Mirrors, glass and water**: *Mirror*, *Opacity*, *Refraction*, *Clarity* and *Waves* of a material, or *Water* and *Mirror* in the list of what to add; see [below](#mirrors-glass-and-water).
 - **Lighting**: every new scene has a *Sun*, a directional light that can be moved, changed and deleted like anything else (also under
   *Environment*). The ambient light of the sky comes with it: without any light, a scene is dark. Scenes from before get their sun when opened.
   Soft shadows; point, spot and directional lights with optional shadows; ambient light, fog and exposure.
@@ -488,6 +489,19 @@ list of a texture, for the material of a screen or for a picture in a menu.
 - **Without perspective** (*Height* = metres from top to bottom; `orthographic` in files) works for each camera, whether it has a picture or not.
 
 What belongs to one view (pictures before the last pass, shadow maps, lists of what is visible) is in `Renderer::View`; the window and each camera with a picture have their own.
+
+### Mirrors, glass and water
+
+All of it is part of a material, so it can be in a material file, and scripts and agents can change it.
+
+- **Mirror** is for flat things. The scene is drawn once more for each plane, from behind it, and only the largest and shiniest planes in view get that: 1 to 4, by the picture
+  quality (`Quality::mirrorCount`). The others reflect the sky, as everything else does. Things in the same plane share one picture. Roughness blurs it, and from about 0.8 none is seen.
+- **Opacity**, **Refraction** and **Clarity** make a surface clear. It is drawn after everything else and looks up what is behind it in a copy of the picture, bent by its index of
+  refraction. The copy is renewed for the first clear thing and the nearest ones, at most four times, so that one sees glass through glass.
+- **Waves** only tilt the light: the surface stays flat, and nothing swims by itself.
+
+Limits: a mirror within a mirror, or on the screen of a camera, reflects the sky. Clear things cast no shadow. What is outside of the window cannot be seen through glass. The materials of
+imported models cannot be clear yet: choose *Custom* for them.
 
 ## Plugins and AI agents
 

@@ -21,6 +21,8 @@ struct Quality {
     int   occlusion   = 3;     // directions in which ambient occlusion looks; 0 = none
     bool  fineOcclusion = false;  // for each pixel instead of every fourth
     bool  softParticles = true;
+    float mirrors     = 0.75f;  // resolution of what mirrors show, compared with that of the scene
+    int   mirrorCount = 3;      // different planes at once; the others only reflect the sky
     int   textures    = 4096;  // the longest side; for those that are loaded from then on
 
     bool operator==(const Quality&) const = default;

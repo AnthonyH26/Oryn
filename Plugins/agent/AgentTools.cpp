@@ -267,6 +267,11 @@ json makeEntityProperties() {
                  {"occlusionMap", text("Red = how much light of the sky reaches cracks. \"\" removes it")},
                  {"emissiveMap", text("The colours in which it glows, times `emissive`, which becomes 1 if it was 0. \"\" removes it")},
                  {"tiling", number("Texture repetitions, default 1", 0.01, 1000)},
+                 {"mirror", flag("Reflects the scene, for flat things only: the large side of a thin box, or a Plane. Looks like a mirror with metallic 1, roughness 0.05 and a white color; like a polished floor with metallic 0 and roughness 0.1 to 0.4. Draws the scene once more for each plane, and only the 1 to 4 largest in view (by picture quality) do it: use it sparingly")},
+                 {"opacity", number("Default 1. Glass: 0.05 to 0.3, with refraction 1.5 and roughness 0.05 (more = frosted); color then tints what is behind", 0, 1)},
+                 {"refraction", number("How much what is behind it is bent: 1 (default) not at all, 1.33 water, 1.5 glass", 1, 3)},
+                 {"clarity", number("Metres that one can see into it, after which its color covers all. Water: opacity 0, clarity 2 to 10, refraction 1.33, roughness 0.05, waves 0.3, on a Plane; with mirror for calm water. 0 (default) = any distance", 0, 10000)},
+                 {"waves", number("Small moving waves on its upper side: 0 (default) none, 0.3 a lake, 1 rough. They bend light, but the surface stays flat", 0, 1)},
                  {"file", text("Shares the material of this .material file; give no other values with it. Changing values of an entity that has one changes the file and everything that uses it. \"\" gives the entity its own copy. See the tool material")}})},
             {"light", component("Light at the entity",
                 {{"type", choice("Default point. spot (a cone) and directional (evenly; the oldest one is the sun) shine along the entity's -Z: rotation [-90,0,0] is straight down, [0,0,0] towards -Z", {"point", "spot", "directional"})},
@@ -602,9 +607,9 @@ json makeDefinitions() {
         tool("material", "Materials", "Materials as files, which many entities share: change it once, and all of them change, in all scenes. make: writes a new file from the material of an entity, which then uses it, or from values. change: changes values in a file, also if nothing in the scene uses it. show: its values and who uses it. "
              "To use one, set material: {\"file\": …} with create_entities or update_entities. Undo brings back a change if something in the scene uses the material.",
              {{"action", choice("", {"make", "change", "show"})}, {"file", text("A .material in the asset folder, such as \"materials/brick.material\"")}, {"entity", {{"type", {"string", "integer"}}, {"description", "For make: name or id of the entity whose material it is"}}},
-              {"values", {{"type", "object"}, {"description", "For make and change: color, roughness, metallic, emissive, gradient, tiling, colorMap, normalMap, metallicRoughnessMap, occlusionMap, emissiveMap, as in create_entities"}}}}, {"action", "file"}),
+              {"values", {{"type", "object"}, {"description", "For make and change: color, roughness, metallic, emissive, gradient, tiling, mirror, opacity, refraction, clarity, waves, colorMap, normalMap, metallicRoughnessMap, occlusionMap, emissiveMap, as in create_entities"}}}}, {"action", "file"}),
         tool("check_scene", "Check scene",
-             "Looks for mistakes: missing files, references to entities that are gone, scripts with errors or values that don't fit, bodies inside of each other, things that float a little or lie below the floor, cameras inside of something, no light, areas and goals that nobody can walk to, parts of menus that cannot be clicked or reach out of the screen. Call it after building a level. A hint may be intended.",
+             "Looks for mistakes: missing files, references to entities that are gone, scripts with errors or values that don't fit, bodies inside of each other, things that float a little or lie below the floor, cameras inside of something, mirrors that are not flat, no light, areas and goals that nobody can walk to, parts of menus that cannot be clicked or reach out of the screen. Call it after building a level. A hint may be intended.",
              nullptr, none, true),
         tool("delete_entities", "Delete entities", "Removes entities with everything beneath them in the hierarchy. Can be undone.",
              {{"entities", {{"type", "array"}, {"items", entityRef()}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
@@ -840,7 +845,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
                 {"gpuMs", {{"total", ms(r.gpuMs)}, {"cameraPictures", ms(r.gpuPicturesMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}, {"scene", ms(r.gpuSceneMs)}, {"effects", ms(r.gpuEffectsMs)}}},
                 {"picture", {{"quality", p.quality}, {"width", p.width}, {"height", p.height}, {"antiAliasing", p.samples}}},
                 {"objects", r.objects}, {"objectsDrawn", r.drawn}, {"trianglesDrawn", r.triangles}, {"drawCalls", r.drawCalls},
-                {"particles", r.particles}, {"lightsInView", r.lights}, {"decalsInView", r.decals}, {"cameraPicturesDrawn", r.pictures}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
+                {"particles", r.particles}, {"lightsInView", r.lights}, {"decalsInView", r.decals}, {"cameraPicturesDrawn", r.pictures}, {"mirrorsDrawn", r.mirrors}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
                 {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations},
                                {"textures", mb(r.textureMemory)}, {"texturesInFullSize", mb(r.textureMemoryWhole)}}}};
     }

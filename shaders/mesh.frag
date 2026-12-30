@@ -19,6 +19,7 @@ layout(set = 0, binding = 1) uniform sampler2DArrayShadow shadowMap;
 layout(set = 0, binding = 2) uniform sampler2DArrayShadow lightShadowMaps;
 
 layout(set = 0, binding = 17) uniform sampler2D occlusionMap;
+layout(set = 0, binding = 18) uniform sampler2D sceneDepth;  // of what one doesn't see through
 
 layout(std430, set = 0, binding = 6) readonly buffer Cells { Cell cells[]; };
 layout(std430, set = 0, binding = 26) readonly buffer DecalCells { DecalCell decalCells[]; };
@@ -166,6 +167,67 @@ vec3 surfaceNormal() {
     return normalize(T * n.x + B * n.y + N * max(n.z, 1e-3));
 }
 
+// What is seen through the surface, times how much of it gets here, and how much of the own colour covers it.
+vec3 through = vec3(0.0), covered = vec3(1.0);
+
+vec2 placeInPicture(vec3 at) {
+    vec4 p = frame.viewProj * vec4(at, 1.0);
+    return p.xy / max(p.w, 1e-4) * 0.5 + 0.5;
+}
+
+// The slope of small waves, which run with the wind and a little across it. Those that are smaller than a pixel are left out.
+vec3 withWaves(vec3 N, vec2 at, float pixel, float strength) {
+    float speed = length(frame.wind.xy), blows = speed > 0.01 ? atan(frame.wind.y, frame.wind.x) : 0.6;
+    vec2  slope = vec2(0.0);
+    float size  = 5.3, turn = 0.35;
+    for (int i = 0; i < 7; ++i) {
+        vec2  d    = vec2(cos(blows + turn), sin(blows + turn));
+        float k    = TAU / size, phase = dot(d, at) * k - sqrt(9.81 * k) * frame.wind.w + float(i) * 1.7;
+        phase     += 0.8 * sin(dot(vec2(-d.y, d.x), at) * k * 0.37 + float(i));  // no straight lines
+        slope     += d * cos(phase) * smoothstep(1.0, 3.0, size / max(pixel, 1e-5));
+        size      *= 0.61;
+        turn       = -turn * 1.35;
+    }
+    return normalize(N + vec3(-slope.x, 0.0, -slope.y) * strength * 0.09);
+}
+
+// What a flat mirror shows, and how much of the reflection it is.
+vec4 mirrored(vec3 N, vec3 V, float roughness) {
+    uint which = (material.emissiveMap >> 28) & 7u;
+    if (which == 0u) return vec4(0.0);
+    vec4 plane = frame.mirrorPlanes[which - 1u];
+    vec3 flatN = normalize(vNormal);
+    if (abs(dot(flatN, plane.xyz)) < 0.99 || abs(dot(plane, vec4(vWorldPos, 1.0))) > 0.02) return vec4(0.0);  // another side of it
+    // Follows the light a little further, and looks for that place in the picture.
+    vec3 at = vWorldPos + reflect(-V, N) * 6.0;
+    vec2 uv = gl_FragCoord.xy / frame.clusters.xy;
+    if (dot(N, plane.xyz) < 0.99999) uv = placeInPicture(at - 2.0 * dot(plane, vec4(at, 1.0)) * plane.xyz);
+    uv = clamp(vec2(1.0 - uv.x, uv.y), 0.001, 0.999);
+    float level = min(9.0 * pow(roughness, 1.3) - 0.2, float(frame.behind.z) - 1.0);
+    return vec4(textureLod(textures[nonuniformEXT(frame.mirrorSlots[which - 1u])], uv, max(level, 0.0)).rgb / max(frame.params.w, 1e-4), 1.0 - smoothstep(0.45, 0.8, roughness));
+}
+
+// Finds out what is behind something clear, bent by its surface.
+void seeThrough(vec3 N, vec3 V, vec3 albedo, float roughness) {
+    float opacity = material.clear.x, bends = material.clear.y, clarity = material.clear.w, thick = material.emissive.w;
+    vec2  uv      = gl_FragCoord.xy / frame.clusters.xy;
+    float here    = dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz), slant = max(dot(-V, frame.cameraForward.xyz), 0.05);
+    float far     = max(distanceOf(textureLod(sceneDepth, uv, 0.0).r) - here, 0.0) / slant;  // up to what is behind it
+    if (bends > 1.001) {
+        vec3  into = refract(-V, N, 1.0 / bends);
+        float way  = clarity > 0.0 ? min(far, 6.0) : min(far, thick);
+        vec2  bent = clamp(placeInPicture(vWorldPos + into * way), 0.001, 0.999);
+        float there = max(distanceOf(textureLod(sceneDepth, bent, 0.0).r) - here, 0.0) / slant;
+        if (there > 0.0) uv = bent, far = there;  // not what is in front of it
+    }
+    vec3 seen = textureLod(textures[nonuniformEXT(frame.behind.x)], uv, min(9.0 * pow(max(roughness - 0.05, 0.0), 1.2), float(frame.behind.y) - 1.0)).rgb / max(frame.params.w, 1e-4);
+    vec3 left = vec3(1.0 - opacity);
+    if (clarity > 0.0) left *= exp(-(thick > 0.0 ? min(far, thick / slant) : far) / clarity * (1.4 - albedo));  // its own colour gets the furthest
+    else left *= mix(vec3(1.0), albedo, min(thick * 8.0 + 0.5, 1.0));
+    covered = 1.0 - (clarity > 0.0 ? left : vec3(1.0 - opacity));
+    through = seen * left;
+}
+
 uint cellAt(float depth) {
     float slice = log(max(depth, 1e-4) / frame.clusters.z) / log(frame.clusters.w / frame.clusters.z) * float(GRID.z);
     uvec3 at    = min(uvec3(gl_FragCoord.xy / frame.clusters.xy * vec2(GRID.xy), max(slice, 0.0)), GRID - 1u);
@@ -215,7 +277,8 @@ void cover(vec3 px, vec3 py, inout vec3 N, inout vec3 albedo, inout float roughn
 
 // Everything that arrives at the camera from a surface.
 vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, bool transparent, vec3 glow) {
-    vec3  F0        = mix(vec3(0.04), albedo, metallic);
+    float own       = material.clear.y > 1.0 ? pow((material.clear.y - 1.0) / (material.clear.y + 1.0), 2.0) : 0.04;
+    vec3  F0        = mix(vec3(own), albedo, metallic);
     float alpha     = roughness * roughness;
 
     if (!GRASS && !gl_FrontFacing) N = -N;  // two-sided (planes seen from below)
@@ -226,7 +289,10 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
     // Ambient: diffuse sky light plus a cheap reflection of the same sky.
     vec3 fresnel = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
     vec3 R       = mix(reflect(-V, N), N, roughness);
-    vec3 color   = (albedo * (1.0 - metallic) * sky(N, -1.0) + fresnel * sky(R, roughness)) * occlusion;
+    vec4 mirror  = !TERRAIN && !GRASS ? mirrored(N, V, roughness) : vec4(0.0);
+    albedo      *= covered;
+    vec3 color   = (albedo * (1.0 - metallic) * sky(N, -1.0) + fresnel * mix(sky(R, roughness), mirror.rgb, mirror.a)) * occlusion;
+    color       += through * (1.0 - fresnel);
 
     vec3 L = frame.toSun.xyz;
     color += shade(N, V, L, albedo, F0, metallic, alpha) * frame.sunColor.rgb * sunVisibility(N, dot(N, L));
@@ -293,12 +359,16 @@ void main() {
 
     vec4 base = material.color * vColor * map(material.maps.x);
     vec3 N    = surfaceNormal();
+    float pixel = max(length(dFdx(vWorldPos.xz)), length(dFdy(vWorldPos.xz)));
     vec3 mr   = map(material.maps.y).rgb;
-    vec3 glow = material.emissive.rgb * map(material.emissiveMap & ~MOVING).rgb;
+    vec3 glow = material.emissive.rgb * map(material.emissiveMap & MAP_BITS).rgb;
     float occlusion = mix(1.0, map(material.maps.w).r, material.extra.y);
+    bool  clear = material.extra.w == CLEAR;
+    if (clear && material.emissive.w > 0.0 && !gl_FrontFacing) discard;  // only its near side
+    if (material.clear.z > 0.0 && abs(vNormal.y) > 0.7 * length(vNormal)) N = withWaves(N, vWorldPos.xz, pixel, material.clear.z);
     if (CUTOUT && base.a < material.emissive.w) discard;
     if (mode == MODE_RAINBOW) base.rgb = toLinear(rainbow(vObjectPos));
-    float opacity = material.extra.w > 0.5 ? base.a : 1.0;
+    float opacity = material.extra.w > 0.5 && !clear ? base.a : 1.0;
     if (mode == MODE_UNLIT) {
         outColor = vec4(finish(base.rgb + glow), opacity);
         return;
@@ -307,5 +377,6 @@ void main() {
     glow += base.rgb * material.extra.z;
     float roughness = clamp(material.params.y * mr.g, 0.05, 1.0), metallic = clamp(material.params.z * mr.b, 0.0, 1.0);
     if (frame.counts.y > 0u && material.extra.w < 0.5) cover(px, py, N, base.rgb, roughness, metallic, occlusion, glow);
+    if (clear) seeThrough(gl_FrontFacing ? N : -N, normalize(toEye(vWorldPos)), base.rgb, roughness);
     outColor = vec4(lit(N, base.rgb, roughness, metallic, occlusion, material.extra.w > 0.5, glow), opacity);
 }

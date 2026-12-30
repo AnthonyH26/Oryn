@@ -19,6 +19,7 @@
 
 #include <array>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -95,6 +96,7 @@ public:
 
 private:
     static constexpr uint32_t kFramesInFlight = 2;
+    static constexpr size_t   kMaxMirrors     = 4;
     static constexpr int      kShadowLayers   = 32;  // for the lights of the scene: a point light needs 6, others 1
 
     struct Frame {
@@ -156,8 +158,10 @@ private:
         ShadowMap  lightMaps;  // of the other lights: one layer per view
         std::array<ShadowState, Quality::kMaxSunRanges> sunShadows{};
         std::array<ShadowState, kShadowLayers>          layerShadows{};
+        VkImageView behind     = VK_NULL_HANDLE;  // of `post`, that is a texture for the shaders
+        uint32_t    behindSlot = 0;
     };
-    // What a camera of the scene draws into, to be used like a texture.
+    // What a camera of the scene draws into, to be used like a texture; or what a mirror shows, then with more levels and as light.
     struct CameraPicture {
         explicit CameraPicture(VulkanContext& ctx) : view(ctx) {}
 
@@ -168,6 +172,9 @@ private:
         GpuImage                           image;  // readable for shaders, except while it is drawn
         VkImageView                        shown = VK_NULL_HANDLE;  // as other textures
         uint32_t                           slot  = 0;
+        bool                               mirror = false;
+        uint32_t                           levels = 1;
+        glm::vec4                          plane{0.0f};    // of the mirror
         bool                               ready = false;  // has been drawn
         int                                unused = 0;     // frames without a camera that draws it
         std::chrono::steady_clock::time_point drawn;
@@ -178,11 +185,13 @@ private:
         bool           due     = false;
         Camera         camera;
         entt::entity   hidden = entt::null;
+        glm::vec4      clip{0.0f, 0.0f, 0.0f, 1.0f};  // only what is on this side of the plane
     };
 
     struct Direct {
         uint32_t drawable = 0, lod = 0, instance = 0;
         float    distance = 0.0f;
+        bool     clear    = false;  // shows what is behind it
     };
     // Everything that the CPU works out for a frame.
     // Tufts of grass of one cell.
@@ -238,7 +247,8 @@ private:
     VkDescriptorPool createPool();
     void           destroy(View& view);
     void           destroy(CameraPicture& picture, GpuGarbage& garbage);  // the GPU must not use it anymore
-    std::unique_ptr<CameraPicture> makeCameraPicture(VkCommandBuffer cmd, VkExtent2D size);
+    std::unique_ptr<CameraPicture> makeCameraPicture(VkCommandBuffer cmd, VkExtent2D size, bool mirror = false);
+    std::vector<Shot> chooseMirrors(Frame& frame, const Scene& scene, const Camera& camera);
     std::vector<Shot> chooseShots(Frame& frame, const Scene& scene, const Camera& camera, const Overlay& overlay);
     void           draw(Frame& frame, const Shot& shot, const Scene& scene, const Particles::Frame& particles);
     void           drawView(Frame& frame, Prepared& p, const Environment& environment);
@@ -251,7 +261,7 @@ private:
     Prepared prepare(Frame& frame, const Scene& scene, const Camera& camera);
     void     prepareParticles(Frame& frame, Particles::Frame& now, Prepared& p);
     void     seeParticles(const Particles::Frame& now, const Camera& camera, Prepared& p);
-    void     drawTransparent(VkCommandBuffer cmd, const Prepared& p);
+    void     drawTransparent(VkCommandBuffer cmd, const Prepared& p, const std::function<void()>& copyBehind);
     struct Target {
         VkImage     image = VK_NULL_HANDLE;
         VkImageView view  = VK_NULL_HANDLE;
@@ -286,6 +296,9 @@ private:
     View*          view_    = &main_;   // that is being drawn
     const CameraPicture* picture_ = nullptr;  // that it belongs to; null = the window
     std::map<std::string, std::unique_ptr<CameraPicture>> cameraPictures_;  // by name
+    std::array<std::unique_ptr<CameraPicture>, kMaxMirrors> mirrors_;
+    std::vector<std::pair<entt::entity, uint32_t>>          mirrorOf_;  // in this frame: which entity shows which, sorted
+    glm::vec4                                              clip_{0.0f, 0.0f, 0.0f, 1.0f};  // see Shot
     SkyMap         sky_;
     uint32_t       pictures_ = 1;  // goes up when shadow maps or the pictures of a view are replaced
 

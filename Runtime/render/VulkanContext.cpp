@@ -153,7 +153,7 @@ void VulkanContext::pickPhysicalDevice() {
         vkGetPhysicalDeviceFeatures2(pd, &f2);
         if (!f13.dynamicRendering || !f13.synchronization2) continue;
         // For letting the GPU decide what to draw, and for reaching all textures from one shader.
-        if (!f2.features.multiDrawIndirect || !f2.features.drawIndirectFirstInstance) continue;
+        if (!f2.features.multiDrawIndirect || !f2.features.drawIndirectFirstInstance || !f2.features.shaderClipDistance) continue;
         if (!f12.descriptorIndexing || !f12.runtimeDescriptorArray || !f12.shaderSampledImageArrayNonUniformIndexing || !f12.descriptorBindingPartiallyBound ||
             !f12.descriptorBindingSampledImageUpdateAfterBind || !f12.descriptorBindingUpdateUnusedWhilePending) continue;
 
@@ -242,6 +242,7 @@ void VulkanContext::createDevice() {
     f2.pNext                     = &f13;
     f2.features.multiDrawIndirect         = VK_TRUE;
     f2.features.drawIndirectFirstInstance = VK_TRUE;
+    f2.features.shaderClipDistance        = VK_TRUE;  // what is behind a mirror isn't in it
     f2.features.fillModeNonSolid  = wireframeSupported ? VK_TRUE : VK_FALSE;
     f2.features.textureCompressionBC = bc7Supported ? VK_TRUE : VK_FALSE;
     f2.features.samplerAnisotropy = maxAnisotropy > 1.0f ? VK_TRUE : VK_FALSE;

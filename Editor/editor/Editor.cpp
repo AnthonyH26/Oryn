@@ -306,6 +306,10 @@ void Editor::drawMenuBar() {
         ImGui::SetItemTooltip("Ground with hills and several materials, to be shaped and painted with brushes");
         if (ImGui::MenuItem("Decal")) addDecal("", nullptr);
         ImGui::SetItemTooltip("Dirt, signs, cracks and other pictures on what is there already");
+        if (ImGui::MenuItem("Water")) addWater();
+        ImGui::SetItemTooltip("A flat surface with waves, that one sees into and that reflects. It is a material: change it, or use it for other shapes");
+        if (ImGui::MenuItem("Mirror")) addMirror();
+        ImGui::SetItemTooltip("A pane that shows what is in front of it");
         if (ImGui::BeginMenu("Particles")) {
             drawAddParticlesMenu();
             ImGui::EndMenu();
@@ -1097,6 +1101,28 @@ void Editor::drawMaterial(Surface& s, const MeshRenderer* mesh) {
     ImGui::SliderFloat("##metallic", &s.metallic, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ui::propertyLabel("Glow");
     ImGui::SliderFloat("##emissive", &s.emissive, 0.0f, 3.0f, "%.2f");
+    const auto toggle = [](const char* id, bool* value) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::Checkbox(id, value);
+        ImGui::PopStyleVar();
+    };
+    ui::propertyLabel("Mirror");
+    toggle("##mirror", &s.mirror);
+    ImGui::SetItemTooltip("Reflects what is in front of it, for flat things: walls, floors, water. Best with little roughness.\nEach plane draws the scene once more, so only the largest ones in view do it");
+    ui::propertyLabel("Opacity");
+    ImGui::SliderFloat("##opacity", &s.opacity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Less than 1: one sees through, as with glass. The color tints what is behind");
+    if (s.clear()) {
+        ui::propertyLabel("Refraction");
+        ImGui::SliderFloat("##refraction", &s.refraction, 1.0f, 2.5f, s.refraction > 1.0f ? "%.2f" : "None", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How much what is behind it is bent: water 1.33, glass 1.5, diamond 2.4");
+        ui::propertyLabel("Clarity");
+        ImGui::DragFloat("##clarity", &s.clarity, 0.05f, 0.0f, 10000.0f, s.clarity > 0.0f ? "%.2f m" : "Any depth", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("How far one can see into it, as with water: what is deeper takes on its color");
+    }
+    ui::propertyLabel("Waves");
+    ImGui::SliderFloat("##waves", &s.waves, 0.0f, 1.0f, s.waves > 0.0f ? "%.2f" : "None", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Small waves on the upper side, that run with the wind of the Environment");
     drawTextureSlot(s, TextureSlot::Color, "Color map");
     drawTextureSlot(s, TextureSlot::Normal, "Normal map");
     drawTextureSlot(s, TextureSlot::MetallicRoughness, "Metal/rough");
@@ -1458,7 +1484,7 @@ void Editor::drawPerformance() {
             row("Frame", number("%.2f ms", static_cast<double>(perf_.frameMs)), "Time between two pictures; never shorter than the screen needs");
             row("CPU drawing", number("%.2f ms", static_cast<double>(r.cpuMs)), "Preparing the picture on the processor");
             row("GPU", number("%.2f ms", static_cast<double>(r.gpuMs)), "Everything that the graphics card does");
-            if (r.pictures) row("GPU pictures", number("%.2f ms", static_cast<double>(r.gpuPicturesMs)), "What cameras draw for screens and maps");
+            if (r.pictures || r.mirrors) row("GPU pictures", number("%.2f ms", static_cast<double>(r.gpuPicturesMs)), "What cameras draw for screens and maps, and what is seen in mirrors");
             row("GPU culling", number("%.2f ms", static_cast<double>(r.gpuCullMs)), "Finding out what is visible, and which lights matter where");
             row("GPU shadows", number("%.2f ms", static_cast<double>(r.gpuShadowMs)), "Only shadow maps in which something has changed");
             row("GPU scene", number("%.2f ms", static_cast<double>(r.gpuSceneMs)), "Objects, light and particles");
@@ -1469,6 +1495,7 @@ void Editor::drawPerformance() {
             row("Draw calls", grouped(r.drawCalls), "Objects with the same mesh are drawn together");
             row("Lights", grouped(r.lights), "That reach into the picture");
             if (r.decals) row("Decals", grouped(r.decals), "In the picture");
+            if (r.mirrors) row("Mirrors", grouped(r.mirrors), "Planes in which the scene is seen once more. How many there can be depends on the picture quality");
             if (r.pictures) row("Camera pictures", grouped(r.pictures), "Drawn in this frame, for screens and maps");
             if (r.particles) row("Particles", grouped(r.particles), "Moved and drawn by the graphics card");
             row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
@@ -1981,6 +2008,34 @@ glm::vec3 Editor::freeSpot(float radius) const {
 void Editor::addPrimitive(PrimitiveType type) {
     const bool plane = type == PrimitiveType::Plane;
     scene_.add(type, freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0.0f, plane ? 0.001f : 0.5f, 0.0f));
+}
+
+// Clear water, some metres above the ground if there is any below, as it needs something to be seen in it.
+void Editor::addWater() {
+    const entt::entity e = scene_.add(PrimitiveType::Plane, freeSpot(5.0f) + glm::vec3(0.0f, 0.3f, 0.0f));
+    scene_.name(e)            = scene_.uniqueName("Water");
+    scene_.transform(e).scale = glm::vec3(10.0f, 1.0f, 10.0f);
+    scene_.registry().remove<RigidBody>(e);
+    Surface& s   = scene_.registry().get_or_emplace<Surface>(e);
+    s.color      = {0.10f, 0.38f, 0.42f};
+    s.roughness  = 0.05f;
+    s.opacity    = 0.0f;
+    s.refraction = 1.33f;
+    s.clarity    = 3.0f;
+    s.waves      = 0.3f;
+    s.mirror     = true;
+}
+
+void Editor::addMirror() {
+    const entt::entity e = scene_.add(PrimitiveType::Cube, freeSpot(1.0f) + glm::vec3(0.0f, 1.0f, 0.0f));
+    scene_.name(e)            = scene_.uniqueName("Mirror");
+    scene_.transform(e).scale = {1.5f, 2.0f, 0.05f};
+    if (RigidBody* body = scene_.find<RigidBody>(e)) body->type = RigidBody::Type::Static;
+    Surface& s  = scene_.registry().get_or_emplace<Surface>(e);
+    s.color     = glm::vec3(0.95f);
+    s.roughness = 0.0f;
+    s.metallic  = 1.0f;
+    s.mirror    = true;
 }
 
 void Editor::addLight(Light::Type type) {

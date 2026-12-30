@@ -101,6 +101,14 @@ struct Surface {
     TextureRef emissiveMap;           // the colours in which it glows, instead of its own
     float      tiling = 1.0f;         // texture repetitions
 
+    bool  mirror     = false;  // reflects what is in front of it, if it is flat: the side of its box that is seen, of a floor or a pane the large one
+    float opacity    = 1.0f;   // less: one sees through, as with glass
+    float refraction = 1.0f;   // how much what is behind it is bent: 1 = not at all, 1.33 = water, 1.5 = glass
+    float clarity    = 0.0f;   // so many metres one can see into it, as with water; 0 = any distance
+    float waves      = 0.0f;   // on the upper side, moved by the wind: 0 = none, 1 = rough water
+
+    bool clear() const { return !imported && (opacity < 1.0f || refraction > 1.0f || clarity > 0.0f); }
+
     std::string file;  // of a material that others share, see Materials.h: absolute, UTF-8; "" = its own values
 
     // Use the materials of the model file; of the values above, only colour (as a tint) and glow then apply.

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <bit>
 #include <iterator>
 
 namespace shaders {
@@ -80,7 +81,7 @@ bool same(VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height ==
 
 bool PostProcess::Setup::operator==(const Setup& o) const {
     return same(window, o.window) && same(scene, o.scene) && samples == o.samples && output == o.output && depth == o.depth && occlusion == o.occlusion &&
-           fineOcclusion == o.fineOcclusion && bloom == o.bloom && overlay == o.overlay;
+           fineOcclusion == o.fineOcclusion && bloom == o.bloom && behind == o.behind && overlay == o.overlay;
 }
 
 PostProcess::PostProcess(VulkanContext& ctx) : ctx_(ctx) {
@@ -136,7 +137,7 @@ PostProcess::~PostProcess() {
 }
 
 void PostProcess::destroyTargets() {
-    for (GpuImage* i : {&color, &depth, &early, &scene, &occlusion, &overlay, &rawOcclusion_}) ctx_.destroy(*i);
+    for (GpuImage* i : {&color, &depth, &early, &scene, &behind, &occlusion, &overlay, &rawOcclusion_}) ctx_.destroy(*i);
     for (auto* levels : {&down_, &up_}) {
         for (Level& l : *levels) ctx_.destroy(l.image);
         levels->clear();
@@ -167,10 +168,15 @@ bool PostProcess::prepare(const Setup& s) {
     setup_ = s;
 
     constexpr VkImageUsageFlags kDraw = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, kRead = VK_IMAGE_USAGE_SAMPLED_BIT, kWrite = VK_IMAGE_USAGE_STORAGE_BIT;
+    constexpr VkImageUsageFlags kCopy = VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     constexpr VkImageUsageFlags kDepth = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    scene = target(s.scene, kColorFormat, kDraw | kRead | kWrite);
+    scene = target(s.scene, kColorFormat, kDraw | kRead | kWrite | kCopy);
+    if (s.behind) {
+        behindLevels = std::min(static_cast<uint32_t>(std::bit_width(std::max(s.scene.width, s.scene.height))), 7u);
+        behind       = target(s.scene, kColorFormat, kRead | kCopy | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_SAMPLE_COUNT_1_BIT, behindLevels);
+    }
     if (multisampled) {
-        color       = target(s.scene, kColorFormat, kDraw | kRead, VK_IMAGE_ASPECT_COLOR_BIT, s.samples);
+        color       = target(s.scene, kColorFormat, kDraw | kRead | kCopy, VK_IMAGE_ASPECT_COLOR_BIT, s.samples);
         resolveSet_ = makeSet(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, color.view, scene.view);
     }
     depth = target(s.scene, kDepthFormat, kDepth, VK_IMAGE_ASPECT_DEPTH_BIT, s.samples);
@@ -203,12 +209,12 @@ bool PostProcess::prepare(const Setup& s) {
     return true;
 }
 
-GpuImage PostProcess::target(VkExtent2D size, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkSampleCountFlagBits samples) {
+GpuImage PostProcess::target(VkExtent2D size, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkSampleCountFlagBits samples, uint32_t levels) {
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType   = VK_IMAGE_TYPE_2D;
     ii.format      = format;
     ii.extent      = {size.width, size.height, 1};
-    ii.mipLevels   = 1;
+    ii.mipLevels   = levels;
     ii.arrayLayers = 1;
     ii.samples     = samples;
     ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
@@ -318,6 +324,57 @@ void PostProcess::findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, cons
     written(cmd);
     run(cmd, blur_, blurSet_, {}, occlusionSize_);
     written(cmd);
+}
+
+void PostProcess::copyBehind(VkCommandBuffer cmd) {
+    copyDown(cmd, colorImage(), color.image ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL, setup_.scene, color.image != VK_NULL_HANDLE, behind.image, setup_.scene, behindLevels);
+}
+
+void PostProcess::copyDown(VkCommandBuffer cmd, VkImage from, VkImageLayout layout, VkExtent2D size, bool samples, VkImage to, VkExtent2D toSize, uint32_t levels) {
+    constexpr VkPipelineStageFlags2 kUsers = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    constexpr VkAccessFlags2        kUse   = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    const auto turn = [&](VkImage image, uint32_t level, uint32_t count, VkImageLayout before, VkImageLayout after, bool used, bool willBeUsed) {
+        VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        b.srcStageMask     = used ? kUsers : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        b.srcAccessMask    = used ? kUse : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.dstStageMask     = willBeUsed ? kUsers : VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        b.dstAccessMask    = willBeUsed ? kUse : VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.oldLayout        = before;
+        b.newLayout        = after;
+        b.image            = image;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, count, 0, 1};
+        VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        d.imageMemoryBarrierCount = 1;
+        d.pImageMemoryBarriers    = &b;
+        vkCmdPipelineBarrier2(cmd, &d);
+    };
+    constexpr VkImageLayout kSource = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kTarget = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kReadable = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const auto at = [&](uint32_t level) { return VkOffset3D{static_cast<int32_t>(std::max(toSize.width >> level, 1u)), static_cast<int32_t>(std::max(toSize.height >> level, 1u)), 1}; };
+    const auto blit = [&](VkImage source, uint32_t level, VkOffset3D sourceSize, uint32_t target) {
+        VkImageBlit part{};
+        part.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+        part.srcOffsets[1]  = sourceSize;
+        part.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, target, 0, 1};
+        part.dstOffsets[1]  = at(target);
+        vkCmdBlitImage(cmd, source, kSource, to, kTarget, 1, &part, VK_FILTER_LINEAR);
+    };
+    turn(from, 0, 1, layout, kSource, true, false);
+    turn(to, 0, levels, VK_IMAGE_LAYOUT_UNDEFINED, kTarget, true, false);
+    if (samples) {
+        VkImageResolve all{};
+        all.srcSubresource = all.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        all.extent         = {size.width, size.height, 1};
+        vkCmdResolveImage(cmd, from, kSource, to, kTarget, 1, &all);
+    } else {
+        blit(from, 0, {static_cast<int32_t>(size.width), static_cast<int32_t>(size.height), 1}, 0);
+    }
+    for (uint32_t i = 1; i < levels; ++i) {
+        turn(to, i - 1, 1, kTarget, kSource, false, false);
+        blit(to, i - 1, at(i - 1), i);
+    }
+    if (levels > 1) turn(to, 0, levels - 1, kSource, kReadable, false, true);
+    turn(to, levels - 1, 1, kTarget, kReadable, false, true);
+    turn(from, 0, 1, kSource, layout, false, true);
 }
 
 void PostProcess::finishScene(VkCommandBuffer cmd) {

@@ -5,7 +5,7 @@ and be saved in scenes, covered by undo and tested.
 
 | | Topic | What it brings |
 |---|---|---|
-| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Mirrors and screens, water and glass |
+| **1** | [More for the picture](#1-more-for-the-picture) | **Next.** Reflections of what is near, light in fog, softer shadows |
 | 2 | [Editor](#2-editor) | Working faster, and visual tools |
 | 3 | [Automatic builds and tests](#3-automatic-builds-and-tests) | Comes last |
 | – | [Alongside the rest](#alongside-the-rest) | Small steps that protect the work; best done soon |
@@ -19,10 +19,8 @@ them it uses, and a game without them neither shows nor pays for them.
 What is left of picture quality; the rest is [done](#picture-quality-and-hdr).
 
 - [ ] **Temporal anti-aliasing or upscaling**, for shimmering surfaces and weaker graphics cards.
-- [ ] **Water and glass**: transparent surfaces do not bend what is behind them.
 - [ ] **Particles that hit something**, such as sparks that bounce, and sorting smoke within one emitter.
-- [ ] **Reflections of what is near**: metals reflect the sky picture, but not the objects around them. Planar reflections for flat floors, mirrors and calm water; probes or the picture on the screen
-      for everything else. Planar ones draw the scene a second time, so they are chosen for each surface, and can use what draws the pictures of cameras.
+- [ ] **Reflections of what is near** on everything that isn't a flat mirror: metals reflect the sky picture, but not the objects around them. Probes, or the picture on the screen.
 - [ ] **Volumetric light**: beams of the sun and of lamps in fog and dust, and fog that lies low or only in some places. Fog only depends on the distance today.
 - [ ] **Shadows that get softer with distance** from what casts them, by the size of the light. Their edges are equally soft everywhere today.
 - [ ] **Subsurface scattering** for skin, wax and leaves, through which some light passes.
@@ -96,7 +94,7 @@ agents; and objects hidden behind others are no longer drawn.
 - [ ] **Plants that can be cut down**, or placed and removed one by one. Today they only follow the paint and the rules.
 - [ ] **Leaves and distant trees**: crowns are closed shapes without single leaves, and far trees are simpler models instead of pictures.
 - [ ] **Hidden grass** behind hills is still drawn, and shadow maps draw what is hidden.
-- [ ] **Water** for lakes and rivers; see step 1.
+- [ ] **Water** for lakes and rivers: a flat surface with waves is there, but no shores with foam, no streams, and nothing swims.
 
 ### Multiplayer
 
@@ -209,8 +207,10 @@ Done: menus and displays, particles on the GPU, walkable ground with characters 
 ### Picture quality and HDR
 
 Done: light in full range with one last pass for tone mapping, contrast and colours; four levels of quality, and a resolution scale; shadow maps only as large and as many as
-needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; decals; cameras that draw into a picture, for screens and maps; and views without perspective.
+needed; HDR screens; glow; pictures of the sky that light the scene; ambient occlusion; sun shadows in up to four ranges; soft particles; materials as files, with glow and occlusion maps; decals; cameras that draw into a picture, for screens and maps; views without perspective; flat mirrors; and glass and water that bend what is behind them.
 
+- [ ] **Glass in imported models** (transmission and index of refraction of glTF); only materials of the engine can be clear.
+- [ ] **Shadows of glass**, coloured by it, and bright patterns below water.
 - [ ] **Decals on glass and grass**, and on characters without sliding when they move.
 - [ ] **Try HDR on other screens**, and turning it on and off in Windows while a game runs.
 - [ ] **Try weaker graphics cards**: what suits them is decided by their memory, not by measuring.

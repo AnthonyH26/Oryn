@@ -199,6 +199,9 @@ class Interface(Script):
         raises(RuntimeError, lambda: light.intensity)
         me.material = {"color": (1, 0, 0)}
         assert me.material.color_map is None and me.material.color == (1, 0, 0)
+        assert me.material.opacity == 1 and me.material.clarity == 0 and me.material.mirror is False
+        me.material.clarity += 2
+        assert me.material.clarity == 2
 
         # Making things.
         ball = game.spawn("Sphere", (0, 10, 0), scale=0.5, name="Ball", material={"emissive": 2}, light={"intensity": 5})

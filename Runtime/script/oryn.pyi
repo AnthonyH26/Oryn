@@ -169,13 +169,18 @@ class Material(Component):
     roughness: float
     metallic: float
     emissive: float
-    imported: bool | None  # uses the materials of the model
+    imported: bool  # uses the materials of the model
     color_map: str | None
     normal_map: str | None
     metallic_roughness_map: str | None
     occlusion_map: str | None
     emissive_map: str | None  # the colours in which it glows, times emissive
-    tiling: float | None
+    tiling: float
+    mirror: bool  # shows what is in front of it; for flat things
+    opacity: float  # below 1, one sees through
+    refraction: float  # how much it bends what is behind: 1 = not, 1.33 = water, 1.5 = glass
+    clarity: float  # metres that one can see into it, as with water; 0 = any
+    waves: float  # 0 to 1, on the upper side
     file: str | None  # a .material file, whose values it takes. Changes of other values are only about this entity
 
 class Light(Component):

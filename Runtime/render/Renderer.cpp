@@ -97,8 +97,12 @@ constexpr uint32_t kMoving          = 0x80000000u, kDecalStill = 0xffffffffu, kD
 constexpr uint32_t kNobody          = 0xffffffffu;
 constexpr uint32_t kNoPose          = 0xffffffffu;
 constexpr uint32_t kTimestamps      = 7;
+constexpr float    kClear           = 2.0f;  // in Instance::extra: shows what is behind it
+constexpr uint32_t kMirrorShift     = 28;    // in Instance::emissiveMap
+constexpr int      kMostCopies      = 4;     // of what is behind clear things, in one picture
 constexpr VkFormat kPictureFormat   = VK_FORMAT_R8G8B8A8_UNORM;  // of cameras of the scene
 constexpr size_t   kMaxPictures     = 8;
+constexpr VkFormat kMirrorFormat    = PostProcess::kColorFormat;
 constexpr int      kPicturePatience = 300;  // frames until one that no camera draws is given back
 constexpr size_t   kEntitiesPerJob  = 512;
 
@@ -131,6 +135,10 @@ struct FrameUBO {
     glm::mat4  lastViewProj;
     glm::uvec4 pyramid;
     glm::mat4  shadowViewProj[32];
+    glm::vec4  clip;
+    glm::vec4  mirrorPlanes[4];
+    glm::uvec4 mirrorSlots;
+    glm::uvec4 behind;  // its texture, its levels, those of mirrors
 };
 
 struct Instance {
@@ -145,8 +153,9 @@ struct Instance {
     float      radius;
     uint32_t   pose;
     uint32_t   skinOffset;
+    glm::vec4  clear;
 };
-static_assert(sizeof(Instance) == 144);
+static_assert(sizeof(Instance) == 160);
 
 struct GpuDecal {
     glm::vec4  rotation, position, halfSize, color, params, emissive;
@@ -244,7 +253,7 @@ uint64_t shadowChecksum(const Instance& i, uint32_t command) {
     words[3] = mix(static_cast<uint32_t>(words[3]), command);
     uint64_t h = 0x8f1bbcdc;
     for (const uint64_t w : words) h = mix(h, w);
-    if (i.emissive.w > 0.0f) {  // cut-outs
+    if (i.emissive.w > 0.0f && i.extra.w == 0.0f) {  // cut-outs
         const float    values[] = {i.color.a, i.emissive.w, i.extra.x};
         uint32_t       bits[3];
         std::memcpy(bits, values, sizeof(bits));
@@ -258,8 +267,8 @@ uint64_t shadowChecksum(const Instance& i, uint32_t command) {
 class InstanceWriter {
 public:
     // `movers`: null if nobody asks for what moves, as there are no decals.
-    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane, bool flat, const Scene* movers)
-        : scene_(scene), movers_(movers), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane), flat_(flat) {}
+    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane, bool flat, const Scene* movers, const std::vector<std::pair<entt::entity, uint32_t>>* mirrors = nullptr)
+        : scene_(scene), movers_(movers), mirrors_(mirrors), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane), flat_(flat) {}
 
     // The simplest version that is off by less than a pixel in the picture.
     uint32_t lod(uint32_t drawable, const WorldTransform& t, float radius) const {
@@ -287,6 +296,17 @@ public:
         if (!(surface ? surface->imported : true) || !mesh.hasMaterials()) return f(whole);
         const auto parts = static_cast<uint32_t>(MeshLibrary::get(mesh.modelId).data.parts.size());
         for (uint32_t p = 0; p < parts; ++p) f(whole + 1 + p);
+    }
+
+    // Half of the size of its box, before it is scaled.
+    static glm::vec3 halfExtents(const MeshRenderer& mesh) {
+        if (mesh.modelId >= 0) return MeshLibrary::get(mesh.modelId).halfExtents;
+        return mesh.shape == PrimitiveType::Plane ? glm::vec3(0.5f, 0.0f, 0.5f) : glm::vec3(0.5f);
+    }
+
+    // Drawn after everything else, from back to front, as one sees through.
+    bool blends(const MeshRenderer& mesh, const Surface* surface, uint32_t drawable) const {
+        return scene_.drawables()[drawable].alphaMode == AlphaMode::Blend || (surface && surface->clear() && !(surface->imported && mesh.hasMaterials()));
     }
 
     // Calls f(instance, drawable) in the same order. Without a surface: the materials of the model, or plain grey.
@@ -319,6 +339,17 @@ public:
             i.emissiveMap = scene_.textureSlot(s.emissiveMap.id) | moving;
             if (s.occlusionMap.id >= 0) i.extra.y = 1.0f;
             if (s.emissiveMap.id >= 0) i.emissive = glm::vec4(glm::vec3(s.emissive), 0.0f), i.extra.z = 0.0f;
+            i.clear.z = s.waves;
+            if (s.clear()) {
+                const glm::vec3 size = 2.0f * halfExtents(mesh) * glm::abs(t.scale);
+                i.extra.w    = kClear;
+                i.clear      = {s.opacity, s.refraction, s.waves, s.clarity};
+                i.emissive.w = std::min({size.x, size.y, size.z});  // how thick it is; 0 = open
+            }
+            if (s.mirror && mirrors_) {
+                const auto it = std::lower_bound(mirrors_->begin(), mirrors_->end(), std::pair{e, 0u});
+                if (it != mirrors_->end() && it->first == e) i.emissiveMap |= (it->second + 1) << kMirrorShift;
+            }
             return drawables(mesh, surface, [&](uint32_t drawable) { f(i, drawable); });
         }
         const MeshLibrary::Asset& asset = MeshLibrary::get(mesh.modelId);
@@ -339,6 +370,7 @@ public:
 private:
     const GpuScene& scene_;
     const Scene*    movers_;
+    const std::vector<std::pair<entt::entity, uint32_t>>* mirrors_;  // null: they show none
     glm::vec3       eye_;
     float           pixels_, near_;
     bool            flat_;
@@ -422,6 +454,7 @@ void Renderer::destroy(CameraPicture& picture, GpuGarbage& garbage) {
     vkDestroyImageView(ctx_.device, picture.shown, nullptr);
     ctx_.destroy(picture.image);
     garbage.textureSlots.push_back(picture.slot);
+    if (picture.view.behindSlot) garbage.textureSlots.push_back(picture.view.behindSlot);
 }
 
 Renderer::~Renderer() {
@@ -429,6 +462,7 @@ Renderer::~Renderer() {
     vkDeviceWaitIdle(d);
 
     for (auto& [name, picture] : cameraPictures_) if (picture) destroy(*picture, frames_[0].garbage);
+    for (auto& picture : mirrors_) if (picture) destroy(*picture, frames_[0].garbage);
     for (Frame& f : frames_) {
         gpuScene_.free(f.garbage);
         vkDestroyFence(d, f.inFlight, nullptr);
@@ -874,10 +908,19 @@ void Renderer::preparePictures(Frame& frame, const Environment& env, Prepared& p
     s.fineOcclusion = s.occlusion && quality_.fineOcclusion;
     // Particles come and go, but the depth for them stays until something else changes.
     s.depth   = s.occlusion || (quality_.softParticles && (!p.particles.empty() || view_->post.setup().depth));
+    s.behind  = view_->post.setup().behind || std::ranges::any_of(p.blended, &Direct::clear);
+    s.depth |= s.behind;
     if (p.culled >= (view_->post.setup().depth ? 500u : 1000u)) s.depth = true;  // to leave out what is hidden
-    s.bloom   = env.bloom > 0.0f;
+    s.bloom   = env.bloom > 0.0f && !(picture_ && picture_->mirror);
     s.overlay = !picture_ && hdr();
     if (view_->post.prepare(s)) ++pictures_;
+    if (view_->behind != view_->post.behind.view) {
+        if (view_->behindSlot) frame.garbage.textureSlots.push_back(view_->behindSlot);
+        view_->behind     = view_->post.behind.view;
+        view_->behindSlot = view_->behind ? gpuScene_.addTexture(view_->post.behind, {.wrapU = SamplerDesc::Clamp, .wrapV = SamplerDesc::Clamp}) : 0;
+    }
+    auto& known = reinterpret_cast<FrameUBO*>(frame.uniforms.mapped)->behind;
+    known.x     = view_->behindSlot, known.y = view_->post.behindLevels;
     const glm::uvec2 finest(std::bit_floor(std::max(s.scene.width, 2u)) / 2, std::bit_floor(std::max(s.scene.height, 2u)) / 2);
     if (s.depth && finest != view_->pyramidSize) {
         if (view_->pyramid.buffer) frame.garbage.buffers.push_back(view_->pyramid);
@@ -1019,6 +1062,7 @@ void Renderer::finishCaptures(Frame& frame) {
 void Renderer::beginFrame(Frame& frame) {
     gpuScene_.free(frame.garbage);
     for (auto& [name, picture] : cameraPictures_) if (picture) gpuScene_.free(picture->frames[frameIndex_].garbage);
+    for (auto& picture : mirrors_) if (picture) gpuScene_.free(picture->frames[frameIndex_].garbage);
     readStats(frame);
 }
 
@@ -1149,7 +1193,8 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     p.depthLens       = glm::vec2(ubo.depthLens);
     const float lastSlice = std::max(camera.farPlane, 1.0f);
     ubo.clusters          = {float(ext.width), float(ext.height), std::min(std::max(camera.nearPlane, 0.5f), lastSlice * 0.5f), lastSlice};
-    const Frustum view(ubo.viewProj);
+    Frustum view(ubo.viewProj);
+    if (glm::dot(glm::vec3(clip_), glm::vec3(clip_)) > 0.0f) view.planes[4] = clip_;  // nothing behind the mirror
 
     // The shadow maps of the sun: the farther away, the larger the part of the view that shares one.
     const uint32_t ranges = sunShadows ? static_cast<uint32_t>(std::clamp(quality_.sunRanges, 1, Quality::kMaxSunRanges)) : 0;
@@ -1304,6 +1349,11 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         std::memcpy(frame.lights.mapped + n * sizeof(GpuLight), &out, sizeof(out));
     }
     ubo.params = glm::vec4(scene.skyLight(), static_cast<float>(lights.size()), static_cast<float>(ranges), env.exposure);
+    ubo.clip = clip_;
+    ubo.mirrorSlots = glm::uvec4(0);
+    if (!picture_) {
+        for (size_t i = 0; i < kMaxMirrors; ++i) if (mirrors_[i]) ubo.mirrorPlanes[i] = mirrors_[i]->plane, ubo.mirrorSlots[static_cast<int>(i)] = mirrors_[i]->slot, ubo.behind.z = mirrors_[i]->levels;
+    }
     ubo.screen = {quality_.occlusion > 0 ? env.occlusion : 0.0f, 0.0f, static_cast<float>(env.toneMapping), sky_.ready() ? 1.0f : 0.0f};
     if (sky_.ready()) {
         const float turned = glm::radians(env.skyRotation);
@@ -1364,7 +1414,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
 
     // ---- Objects. First count what there is of each mesh and level of detail, then write the instances ----
     const float          pixels = 0.5f * static_cast<float>(ext.height) * std::abs(proj[1][1]);  // of something of size 1 at a distance of 1
-    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f), flat, decalJobs.empty() ? nullptr : &scene);
+    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f), flat, decalJobs.empty() ? nullptr : &scene, picture_ ? nullptr : &mirrorOf_);
     const auto&          drawables = gpuScene_.drawables();
     const auto&          registry  = scene.registry();
     const auto*          meshes    = registry.storage<MeshRenderer>();
@@ -1420,7 +1470,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             const WorldTransform& t  = world_[e];
             const float         r    = InstanceWriter::radius(t, mesh, poseOf(e).first);
             writer.drawables(mesh, surfaceOf(e), [&](uint32_t d) {
-                if (drawables[d].alphaMode == AlphaMode::Blend) return;
+                if (writer.blends(mesh, surfaceOf(e), d)) return;
                 ++c.counts[d * kMaxLods + writer.lod(d, t, r)];
                 ++c.count;
             });
@@ -1566,12 +1616,13 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     const uint32_t maxOutline = 4096;
     size_t         blendedMax = 0;
     for (const auto& d : drawables) blendedMax += d.alphaMode == AlphaMode::Blend;
+    for (const auto [e, s] : scene.registry().view<const Surface>().each()) blendedMax += s.clear();
     if (blendedMax) {
         std::vector<size_t> perChunk(chunks.size(), 0);
         jobs::parallelFor(entities, grain, [&](size_t begin, size_t end) {
             for (size_t k = begin; k < end; ++k) {
                 const entt::entity e = meshes->data()[k];
-                writer.drawables(meshes->get(e), surfaceOf(e), [&](uint32_t d) { perChunk[begin / grain] += drawables[d].alphaMode == AlphaMode::Blend; });
+                writer.drawables(meshes->get(e), surfaceOf(e), [&](uint32_t d) { perChunk[begin / grain] += writer.blends(meshes->get(e), surfaceOf(e), d); });
             }
         });
         blendedMax = 0;
@@ -1592,9 +1643,9 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             const auto [pose, palette] = poseOf(e);
             writer.write(e, t, mesh, surfaceOf(e), pose, palette, [&](Instance& i, uint32_t d) {
                 const uint32_t lod = writer.lod(d, t, i.radius);
-                if (drawables[d].alphaMode == AlphaMode::Blend) {
+                if (writer.blends(mesh, surfaceOf(e), d)) {
                     if (i.entity == hidden || !view.contains(i.position, i.radius)) return;
-                    c.blendedDraws.push_back({d, lod, static_cast<uint32_t>(c.blended.size()), glm::distance(t.position, eye)});
+                    c.blendedDraws.push_back({d, lod, static_cast<uint32_t>(c.blended.size()), glm::distance(t.position, eye), i.extra.w == kClear});
                     c.blended.push_back(i);
                     return;
                 }
@@ -1973,21 +2024,38 @@ void Renderer::seeParticles(const Particles::Frame& now, const Camera& camera, P
 }
 
 // Transparent objects and particles, from back to front.
-void Renderer::drawTransparent(VkCommandBuffer cmd, const Prepared& p) {
+void Renderer::drawTransparent(VkCommandBuffer cmd, const Prepared& p, const std::function<void()>& copyBehind) {
+    // What one sees through shows a copy of what is drawn so far. It is renewed if something was drawn since then: for the first, and the nearest.
     std::vector<Direct> some;
-    auto                next = p.blended.begin();
-    for (const Direct& e : p.particles) {
+    auto                next   = p.blended.begin();
+    ptrdiff_t           clear  = std::ranges::count_if(p.blended, &Direct::clear);
+    int                 copies = 0;
+    bool                stale  = true;
+    const auto drawUntil = [&](float distance) {
+        bool any = false;
         some.clear();
-        while (next != p.blended.end() && next->distance >= e.distance) some.push_back(*next++);
-        const bool first = &e == p.particles.data() || !some.empty();
-        drawDirect(cmd, blendPipeline_, some);
-        if (first) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particlesPipeline_);
+        while (next != p.blended.end() && next->distance >= distance) {
+            if (next->clear && stale && (copies == 0 || clear < kMostCopies)) {
+                if (!some.empty()) drawDirect(cmd, blendPipeline_, some);
+                some.clear();
+                copyBehind();
+                ++copies;
+            }
+            clear -= next->clear;
+            some.push_back(*next++);
+            stale = any = true;
+        }
+        if (!some.empty()) drawDirect(cmd, blendPipeline_, some);
+        return any;
+    };
+    for (const Direct& e : p.particles) {
+        if (drawUntil(e.distance) || &e == p.particles.data()) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particlesPipeline_);
         const PushData push{static_cast<int32_t>(e.drawable), 0, 0, 0, 0};
         vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
         vkCmdDraw(cmd, e.instance * 6, 1, 0, 0);
+        stale = true;
     }
-    some.assign(next, p.blended.end());
-    drawDirect(cmd, blendPipeline_, some);
+    drawUntil(-1.0f);
 }
 
 // How far everything is, before the scene is drawn: for ambient occlusion and for particles that fade in front of things.
@@ -2149,7 +2217,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     depthAttachment.imageView               = view_->post.depth.view;
     depthAttachment.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     depthAttachment.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depthAttachment.storeOp                 = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depthAttachment.storeOp                 = view_->post.behind.image ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     depthAttachment.clearValue.depthStencil = {1.0f, 0};
 
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
@@ -2180,7 +2248,20 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     drawDirect(cmd, linePipeline_, p.grid);
-    drawTransparent(cmd, p);  // over the grid
+    drawTransparent(cmd, p, [&] {  // over the grid
+        vkCmdEndRendering(cmd);
+        view_->post.copyBehind(cmd);
+        colorAttachment.loadOp = depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        VkMemoryBarrier2 depth{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        depth.srcStageMask  = depth.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        depth.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        depth.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VkDependencyInfo after{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        after.memoryBarrierCount = 1;
+        after.pMemoryBarriers    = &depth;
+        vkCmdPipelineBarrier2(cmd, &after);
+        vkCmdBeginRendering(cmd, &rendering);
+    });
     drawDirect(cmd, wirePipeline_, p.outline);
     drawLines(cmd, frame, ext);
     vkCmdEndRendering(cmd);
@@ -2192,21 +2273,23 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
 // Cameras of the scene that draw into textures
 // ---------------------------------------------------------------------------
 
-std::unique_ptr<Renderer::CameraPicture> Renderer::makeCameraPicture(VkCommandBuffer cmd, VkExtent2D size) {
+std::unique_ptr<Renderer::CameraPicture> Renderer::makeCameraPicture(VkCommandBuffer cmd, VkExtent2D size, bool mirror) {
     auto picture  = std::make_unique<CameraPicture>(ctx_);
     picture->size = size;
+    picture->mirror = mirror;
+    if (mirror) picture->levels = std::min(static_cast<uint32_t>(std::bit_width(std::max(size.width, size.height))), 7u);
     picture->pool = createPool();
     for (Frame& f : picture->frames) prepareFrame(f, picture->pool);
 
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.flags       = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     ii.imageType   = VK_IMAGE_TYPE_2D;
-    ii.format      = kPictureFormat;
+    ii.format      = mirror ? kMirrorFormat : kPictureFormat;
     ii.extent      = {size.width, size.height, 1};
-    ii.mipLevels   = 1;
+    ii.mipLevels   = picture->levels;
     ii.arrayLayers = 1;
     ii.samples     = VK_SAMPLE_COUNT_1_BIT;
-    ii.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (mirror ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0u);
     picture->image = ctx_.createImage(ii, VK_IMAGE_ASPECT_COLOR_BIT);
     VkImageViewUsageCreateInfo usage{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
     usage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -2214,13 +2297,14 @@ std::unique_ptr<Renderer::CameraPicture> Renderer::makeCameraPicture(VkCommandBu
     vi.pNext            = &usage;
     vi.image            = picture->image.image;
     vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format           = VK_FORMAT_R8G8B8A8_SRGB;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vi.format           = mirror ? kMirrorFormat : VK_FORMAT_R8G8B8A8_SRGB;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, picture->levels, 0, 1};
     VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &picture->shown));
     GpuImage as = picture->image;
     as.view     = picture->shown;
     picture->slot = gpuScene_.addTexture(as, {.wrapU = SamplerDesc::Clamp, .wrapV = SamplerDesc::Clamp});
 
+    if (mirror) return picture;  // is drawn at once
     // Black until something has been drawn.
     turnPicture(cmd, picture->image.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
@@ -2281,6 +2365,93 @@ std::vector<Renderer::Shot> Renderer::chooseShots(Frame& frame, const Scene& sce
     return shots;
 }
 
+// The planes in which the scene is seen once more: the largest and clearest in the window. The camera of each looks from behind it. It turns left and right
+// around instead of being mirrored itself, so that the front of everything stays its front; the shader turns the picture back.
+std::vector<Renderer::Shot> Renderer::chooseMirrors(Frame& frame, const Scene& scene, const Camera& camera) {
+    struct Plane {
+        glm::vec4                 plane;
+        float                     size = 0.0f;
+        std::vector<entt::entity> of;
+        int                       place = -1;
+    };
+    std::vector<Plane> planes;
+    mirrorOf_.clear();
+    const VkExtent2D ext = sceneExtent();
+    const glm::vec3  eye = camera.position(), forward = -glm::vec3(glm::transpose(camera.view())[2]);
+    std::optional<Frustum> window;
+    if (quality_.mirrorCount > 0) {
+        for (const auto [e, s, mesh] : scene.registry().view<const Surface, const MeshRenderer>().each()) {
+            if (!s.mirror || (s.imported && mesh.hasMaterials()) || (settings.gameView && e == settings.hidden)) continue;
+            if (!window) window.emplace(glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * camera.projection(float(ext.width) / float(ext.height)) * camera.view());
+            const WorldTransform& t      = world_[e];
+            const float           radius = InstanceWriter::radius(t, mesh, nullptr);
+            if (!window->contains(t.position, radius)) continue;
+            const glm::vec3 half = InstanceWriter::halfExtents(mesh) * glm::abs(t.scale);
+            const int       axis = half.y <= half.x && half.y <= half.z ? 1 : half.z <= half.x ? 2 : 0;  // the thinnest
+            glm::vec3       n(0.0f);
+            n[axis] = 1.0f;
+            n       = t.rotation * n;
+            const bool flat = camera.orthographic > 0.0f;
+            if (flat ? glm::dot(n, forward) > 0.0f : glm::dot(n, eye - t.position) < 0.0f) n = -n;
+            const glm::vec4 plane(n, -glm::dot(n, t.position + n * half[axis]));
+            if (glm::dot(glm::vec3(plane), eye) + plane.w < 1e-3f) continue;
+            const float shine = glm::mix(0.25f, 1.0f, s.metallic) * (1.0f - glm::smoothstep(0.45f, 0.8f, s.roughness));  // how much one sees of it
+            if (shine <= 0.0f) continue;
+            const float size = shine * (flat ? radius : radius / std::max(glm::distance(eye, t.position), radius));
+            const auto  same = std::ranges::find_if(planes, [&](const Plane& x) { return glm::dot(glm::vec3(x.plane), n) > 0.99999f && std::abs(x.plane.w - plane.w) < 0.005f; });
+            if (same == planes.end()) planes.push_back({plane, size, {e}});
+            else same->size += size, same->of.push_back(e);
+        }
+    }
+    std::ranges::stable_sort(planes, std::greater<>(), &Plane::size);
+    if (planes.size() > std::min<size_t>(static_cast<size_t>(std::max(quality_.mirrorCount, 0)), kMaxMirrors)) planes.resize(std::min<size_t>(static_cast<size_t>(quality_.mirrorCount), kMaxMirrors));
+    // Each stays in its place, as long as it is there: its shadows are still right.
+    std::array<bool, kMaxMirrors> taken{};
+    for (Plane& x : planes) {
+        for (size_t i = 0; i < kMaxMirrors && x.place < 0; ++i) if (mirrors_[i] && !taken[i] && glm::distance(mirrors_[i]->plane, x.plane) < 1e-4f) x.place = static_cast<int>(i), taken[i] = true;
+    }
+    for (Plane& x : planes) for (size_t i = 0; i < kMaxMirrors && x.place < 0; ++i) if (!taken[i]) x.place = static_cast<int>(i), taken[i] = true;
+
+    const auto       part = [&](uint32_t pixels) { return std::max(static_cast<uint32_t>(std::lround(static_cast<float>(pixels) * std::clamp(quality_.mirrors, 0.1f, 1.0f))), 16u); };
+    const VkExtent2D size{part(ext.width), part(ext.height)};
+    std::vector<Shot> shots;
+    for (const Plane& x : planes) {
+        auto& picture = mirrors_[static_cast<size_t>(x.place)];
+        if (picture && (picture->size.width != size.width || picture->size.height != size.height)) {
+            vkDeviceWaitIdle(ctx_.device);
+            destroy(*picture, frame.garbage);
+            picture.reset();
+        }
+        if (!picture) picture = makeCameraPicture(frame.cmd, size, true);
+        picture->plane  = x.plane;
+        picture->unused = 0;
+        for (const entt::entity e : x.of) mirrorOf_.emplace_back(e, static_cast<uint32_t>(x.place));
+
+        const glm::vec3 n(x.plane);
+        const glm::mat3 axes  = glm::transpose(glm::mat3(camera.view()));  // right, up, back
+        const auto      about = [&](const glm::vec3& v) { return v - 2.0f * glm::dot(n, v) * n; };
+        const glm::vec3 up = about(axes[1]), back = about(axes[2]);
+        Shot s{picture.get()};
+        s.due             = true;
+        s.camera          = camera;
+        s.camera.eye      = eye - 2.0f * (glm::dot(n, eye) + x.plane.w) * n;
+        s.camera.rotation = glm::normalize(glm::quat_cast(glm::mat3(glm::cross(up, back), up, back)));
+        s.camera.target   = s.camera.eye - back * camera.distance;
+        s.camera.frame.x  = 1.0f - camera.frame.x - camera.frame.z;
+        s.clip            = x.plane - glm::vec4(0.0f, 0.0f, 0.0f, 0.002f + 2e-4f * (glm::dot(n, eye) + x.plane.w));  // not the mirror itself
+        shots.push_back(std::move(s));
+    }
+    std::ranges::sort(mirrorOf_);
+    bool waited = false;
+    for (size_t i = 0; i < kMaxMirrors; ++i) {
+        if (!mirrors_[i] || taken[i] || ++mirrors_[i]->unused <= kPicturePatience) continue;
+        if (!std::exchange(waited, true)) vkDeviceWaitIdle(ctx_.device);
+        destroy(*mirrors_[i], frame.garbage);
+        mirrors_[i].reset();
+    }
+    return shots;
+}
+
 // The scene as the camera sees it, into its picture. A little simpler than in the window.
 void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Particles::Frame& particles) {
     CameraPicture& picture = *shot.picture;
@@ -2296,6 +2467,7 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
     quality_.lightShadows  = std::max(quality_.lightShadows / 2, 256);
 
     const Environment& env = scene.environment;
+    clip_                  = shot.clip;
     Prepared           p   = prepare(own, scene, shot.camera);
     if (!particles.emitters.empty()) {
         bind(own, frame.emitters.buffer, 13);
@@ -2304,6 +2476,18 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
     }
     preparePictures(own, env, p);
     drawView(own, p, env);
+    const auto done = [&] {
+        own.stats = {};
+        settings  = usual;
+        quality_  = full;
+        picture_  = nullptr;
+        view_     = &main_;
+        clip_     = {0.0f, 0.0f, 0.0f, 1.0f};
+    };
+    if (picture.mirror) {
+        PostProcess::copyDown(own.cmd, view_->post.scene.image, VK_IMAGE_LAYOUT_GENERAL, picture.size, false, picture.image.image, picture.size, picture.levels);
+        return done();
+    }
 
     turnPicture(own.cmd, picture.image.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo into{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -2324,11 +2508,7 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
     vkCmdEndRendering(own.cmd);
     turnPicture(own.cmd, picture.image.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    own.stats = {};
-    settings  = usual;
-    quality_  = full;
-    picture_  = nullptr;
-    view_     = &main_;
+    done();
 }
 
 void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
@@ -2349,11 +2529,12 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
         return TextureSizes::View{c.position(), pixels, std::max(c.nearPlane, 0.01f), c.orthographic > 0.0f};
     };
     std::vector<Shot>              shots = chooseShots(frame, scene, camera, overlay);
+    for (Shot& m : chooseMirrors(frame, scene, camera)) shots.push_back(std::move(m)), ++frame.stats.mirrors;
     std::vector<TextureSizes::View> eyes{looks(camera, ext)};
     for (const Shot& s : shots) eyes.push_back(looks(s.camera, s.picture->size));
     textureSizes_.look(scene, world_, eyes, !captures_.empty() || gpuScene_.newTextures());
     gpuScene_.update(cmd, frame.garbage, textureSizes_, !captures_.empty());
-    for (const Shot& s : shots) gpuScene_.show(s.texture, s.picture->slot);
+    for (const Shot& s : shots) if (s.texture >= 0) gpuScene_.show(s.texture, s.picture->slot);
     std::tie(frame.stats.textureMemory, frame.stats.textureMemoryWhole) = gpuScene_.textureMemory();
     gpuTerrains_.update(cmd, frame.garbage, scene);
     if (sky_.update(cmd, frame.garbage, env.skyId)) ++pictures_;
@@ -2377,7 +2558,7 @@ void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& s
         vkCmdDispatch(cmd, p.particleGroups, 1, 1);
         memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     }
-    for (const Shot& s : shots) if (s.due) draw(frame, s, scene, now), ++frame.stats.pictures;
+    for (const Shot& s : shots) if (s.due) draw(frame, s, scene, now), frame.stats.pictures += s.texture >= 0;
     timestamp(6);
     drawView(frame, p, env);
 

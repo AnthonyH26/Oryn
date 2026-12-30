@@ -28,8 +28,9 @@ struct Instance {
     float radius;    // of the bounding sphere
     uint  pose;      // of a model that moves: where its palette is; NO_POSE = it does not
     uint  skinOffset;  // from the vertex index to the index in the skin buffer; of a plant, how the wind moves it: see mesh.vert
+    vec4  clear;     // if extra.w is CLEAR: opacity, refraction, waves, metres one can see into it; emissive.w is then how thick it is, 0 = open
 };
-const uint NO_POSE = 0xffffffffu, MOVING = 0x80000000u;  // decals for what stands still do not cover it
+const uint NO_POSE = 0xffffffffu, MOVING = 0x80000000u, MAP_BITS = 0x0fffffffu;  // the 3 between: 1 + the mirror that it shows.  // decals for what stands still do not cover it
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;
@@ -54,6 +55,10 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 lastViewProj;   // of the picture before
     uvec4 pyramid;       // of its depth: size of the finest level, number of levels, 1 if there is one
     mat4 shadowViewProj[SHADOW_LAYERS];
+    vec4 clipPlane;       // only what is on this side of it is drawn
+    vec4 mirrorPlanes[4];
+    uvec4 mirrorSlots;    // their pictures
+    uvec4 behind;         // x = texture with what has been drawn already, y = its levels, z = those of mirrors
 } frame;
 
 layout(std430, set = 0, binding = 3) readonly buffer Instances { Instance instances[]; };
@@ -94,6 +99,7 @@ layout(push_constant) uniform Push {
     uint instanceCount, viewCount, commandCount;  // culling
 } pc;
 
+const float CLEAR = 2.0;
 const int MODE_LIT = 0, MODE_RAINBOW = 1, MODE_PLAIN = 2, MODE_UNLIT = 3, MODE_TERRAIN = 4;
 
 // How far away something with this depth is, along the view direction.

@@ -35,6 +35,7 @@ void main() {
         vTangent   = vec4(0);
         vColor     = vec4(1);
         gl_Position = frame.viewProj * vec4(vWorldPos, 1.0);
+        gl_ClipDistance[0] = dot(frame.clipPlane, vec4(vWorldPos, 1.0));
         return;
     }
     vec3 position = inPosition, normal = inNormal;
@@ -53,4 +54,5 @@ void main() {
     vTangent   = vec4(rotate(instances[i].rotation, tangent.xyz * instances[i].scale), tangent.w);
     vColor     = inColor;
     gl_Position = frame.viewProj * vec4(vWorldPos, 1.0);
+    gl_ClipDistance[0] = dot(frame.clipPlane, vec4(vWorldPos, 1.0));
 }

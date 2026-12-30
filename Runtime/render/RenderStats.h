@@ -17,6 +17,7 @@ struct RenderStats {
     uint32_t drawCalls = 0;     // for the picture
     uint32_t lights = 0;        // that reach into the picture
     uint32_t decals = 0;        // of them, the same
+    uint32_t mirrors = 0;       // that show the scene
     uint32_t pictures = 0;      // that cameras of the scene have drawn into textures
     uint32_t shadowMaps = 0;    // that had to be drawn again
     uint32_t particles = 0;     // that may be alive

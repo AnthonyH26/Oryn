@@ -40,7 +40,7 @@ void main() {
     // Farther away there are fewer and wider ones, and in the end none. The last tufts of a cell vanish first.
     float keep = mix(1.0, 0.3, clamp(away / reach, 0.0, 1.0)), rank = float(uint(gl_InstanceIndex) - pc.commandCount) / float(max(pc.instanceCount, 1u));
     float left = clamp((keep - rank) * 8.0, 0.0, 1.0) * clamp((1.0 - away / reach) * 5.0, 0.0, 1.0);
-    if (left <= 0.0) { gl_Position = vec4(0.0, 0.0, -1.0, 1.0); vInstance = i; vWorldPos = vNormal = vObjectPos = vec3(0); vUv = vec2(0); vTangent = vColor = vec4(0); return; }
+    if (left <= 0.0) { gl_Position = vec4(0.0, 0.0, -1.0, 1.0); gl_ClipDistance[0] = 1.0; vInstance = i; vWorldPos = vNormal = vObjectPos = vec3(0); vUv = vec2(0); vTangent = vColor = vec4(0); return; }
 
     float a      = look.z * 6.2831853 + float(seed & 7u) * 2.4 + hash(seed) * 0.9;
     vec3  out_   = vec3(cos(a), 0.0, sin(a)), side = vec3(-out_.z, 0.0, out_.x);
@@ -74,4 +74,5 @@ void main() {
     vColor      = vec4(mix(instances[i].color.rgb, instances[i].emissive.rgb, s) * (0.8 + 0.4 * tint) * mix(0.8, 1.05, s), 1.0);
     vInstance   = i;
     gl_Position = frame.viewProj * vec4(p, 1.0);
+    gl_ClipDistance[0] = dot(frame.clipPlane, vec4(p, 1.0));
 }

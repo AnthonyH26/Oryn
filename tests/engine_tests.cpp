@@ -10,6 +10,7 @@
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
 #include "scene/History.h"
+#include "scene/Materials.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
 #include "scene/SceneJson.h"
@@ -479,6 +480,51 @@ void testCameraPictures() {
     CHECK(findings() == 1);
 }
 
+// Glass, water and mirrors in files.
+void testClearMaterials() {
+    const auto  dir = tempDir("clear");
+    Scene       scene;
+    std::string warning;
+    const auto  e = scene.add(PrimitiveType::Cube, {});
+    Surface&    s = *scene.find<Surface>(e);
+    CHECK(!s.clear());
+    auto j = SceneJson::toJson(scene.data(e), dir)["material"];
+    for (const char* key : {"mirror", "opacity", "refraction", "clarity", "waves"}) CHECK(!j.contains(key));  // files without them stay as they are
+    s.opacity = 0.2f, s.refraction = 1.5f, s.clarity = 3.0f, s.waves = 0.3f, s.mirror = true;
+    CHECK(s.clear());
+    EntityData read;
+    SceneJson::read(SceneJson::toJson(scene.data(e), dir), read, dir, warning);
+    CHECK(warning.empty() && read.get<Surface>() == s);
+    s.imported = true;
+    CHECK(!s.clear());  // the model has its own
+    s.imported = false;
+    s.opacity = 1.0f, s.clarity = 0.0f;
+    CHECK(s.clear());
+    s.refraction = 1.0f;
+    CHECK(!s.clear());
+    SceneJson::read({{"material", {{"opacity", -3}, {"refraction", 0.2f}, {"clarity", -1}, {"waves", 9}}}}, read, dir, warning);
+    const Surface& limited = *read.get<Surface>();
+    CHECK(limited.opacity == 0.0f && limited.refraction == 1.0f && limited.clarity == 0.0f && limited.waves == 1.0f);
+
+    // An entity can differ from its file, also back to what is usual.
+    s = {};
+    s.opacity = 0.2f, s.mirror = true;
+    const std::string file = files::toUtf8(dir / "glass.material");
+    CHECK(materials::save(scene, file, s, warning) && materials::use(s, file, warning) && s.mirror && s.opacity == 0.2f);
+    CHECK(SceneJson::toJson(scene.data(e), dir)["material"].size() == 1);
+    s.opacity = 1.0f, s.mirror = false;
+    SceneJson::read(SceneJson::toJson(scene.data(e), dir), read, dir, warning);
+    CHECK(read.get<Surface>()->opacity == 1.0f && !read.get<Surface>()->mirror && !read.get<Surface>()->file.empty());
+
+    // Only flat things can be mirrors.
+    s = {};
+    s.mirror = true;
+    const auto findings = [&] { return std::ranges::count_if(check::scene(scene), [](const auto& f) { return f.text.find("mirror") != std::string::npos; }); };
+    CHECK(findings() == 1);
+    scene.transform(e).scale = {2.0f, 2.0f, 0.1f};
+    CHECK(findings() == 0);
+}
+
 void testCameras() {
     testEditorCamera();
     auto near3 = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
@@ -566,6 +612,7 @@ void testCameras() {
         CHECK(CameraDirector::hidden(scene, scene.id(scene.entities()[0])) == entt::null);
     }
     testCameraPictures();
+    testClearMaterials();
 }
 
 const char* const kQuad = "v 0 0 0\nv 4 0 0\nv 4 2 0\nv 0 2 0\nf 1 2 3 4\n";

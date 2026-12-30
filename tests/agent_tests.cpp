@@ -776,6 +776,10 @@ static void testAssetTools() {
     const Surface bricks = *nth.get<Surface>(1);
     CHECK(bricks.colorMap.id >= 0 && bricks.normalMap.id >= 0 && bricks.tiling == 2.0f && bricks.color == glm::vec3(1.0f));
     CHECK(nth.get<Surface>(2)->color == glm::vec3(1, 0, 0));
+    call("update_entities", {{"updates", {{{"entity", nth.id(2)}, {"material", {{"opacity", 0.1}, {"refraction", 1.5}, {"mirror", true}}}}}}});
+    CHECK(!call.failed && nth.get<Surface>(2)->clear() && nth.get<Surface>(2)->mirror && nth.get<Surface>(2)->refraction == 1.5f);
+    call("update_entities", {{"updates", {{{"entity", nth.id(2)}, {"material", {{"opacity", 1}, {"refraction", 1}, {"mirror", false}}}}}}});
+    CHECK(!call.failed && !nth.get<Surface>(2)->clear() && !nth.get<Surface>(2)->mirror);
     r = call("get_scene");
     CHECK(r["entities"][0]["modelMaterials"][0] == "Red" && r["entities"][1]["material"]["colorMap"].is_string());
 

@@ -294,6 +294,8 @@ private:
     bool applyMaterial(entt::entity e, const std::string& path);
     // Onto the surface under the mouse, or in the middle of the view. With a picture if a path is given.
     void addDecal(const std::string& path, const glm::vec2* mouse);
+    void addWater();
+    void addMirror();
     void drawDecal(entt::entity e);
     glm::vec3 decalIcon(entt::entity e) const;  // at a corner, so that it does not hide the picture
     void drawMaterialFile(entt::entity e, Surface& surface);

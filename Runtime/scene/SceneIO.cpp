@@ -252,6 +252,9 @@ void read(const json& j, MeshRenderer& c, Context& ctx) {
     if (!error.empty()) ctx.warning = "Model \"" + model + "\" is missing or unreadable: " + error;
 }
 
+// Only written if they are not the usual ones.
+constexpr std::pair<const char*, float Surface::*> kSurfaceValues[] = {{"opacity", &Surface::opacity}, {"refraction", &Surface::refraction}, {"clarity", &Surface::clarity}, {"waves", &Surface::waves}};
+
 json valuesOf(const Surface& c, const std::filesystem::path& dir) {
     json j = {{"color", SceneJson::toJson(c.color)}, {"gradient", c.gradient}, {"roughness", c.roughness}, {"metallic", c.metallic}, {"emissive", c.emissive}};
     if (c.imported) j["imported"] = true;
@@ -260,6 +263,9 @@ json valuesOf(const Surface& c, const std::filesystem::path& dir) {
         if (!ref.path.empty()) j[m.key] = relativePath(ref.path, dir);
     }
     if (c.tiling != 1.0f) j["tiling"] = c.tiling;
+    const Surface usual;
+    if (c.mirror) j["mirror"] = true;
+    for (const auto& [key, value] : kSurfaceValues) if (c.*value != usual.*value) j[key] = c.*value;
     return j;
 }
 
@@ -272,6 +278,8 @@ json toJson(const Surface& c, const std::filesystem::path& dir) {
     j.update(valuesOf(c, dir));
     for (const MapKey& m : kMaps) if (textureRef(c, m.slot).path.empty() && !textureRef(*base, m.slot).path.empty()) j[m.key] = "";
     if (c.tiling == 1.0f && base->tiling != 1.0f) j["tiling"] = 1.0f;
+    if (!c.mirror && base->mirror) j["mirror"] = false;
+    for (const auto& [key, value] : kSurfaceValues) if (c.*value != (*base).*value) j[key] = c.*value;
     return j;
 }
 
@@ -302,6 +310,11 @@ void read(const json& j, Surface& c, Context& ctx) {
     SceneJson::read(j, "metallic", c.metallic, 0.0f, 1.0f);
     SceneJson::read(j, "emissive", c.emissive, 0.0f, 100.0f);
     SceneJson::read(j, "tiling", c.tiling, 0.01f, 1000.0f);
+    read(j, "mirror", c.mirror);
+    SceneJson::read(j, "opacity", c.opacity, 0.0f, 1.0f);
+    SceneJson::read(j, "refraction", c.refraction, 1.0f, 3.0f);
+    SceneJson::read(j, "clarity", c.clarity, 0.0f, 10000.0f);
+    SceneJson::read(j, "waves", c.waves, 0.0f, 1.0f);
     if (c.imported) c.file.clear();
 }
 
@@ -1160,7 +1173,11 @@ json SceneJson::component(const Scene& scene, entt::entity e, const std::string&
         const C* c = scene.find<C>(e);
         if (!c) return;
         j = ::toJson(*c, dir);
-        if constexpr (std::is_same_v<C, Surface>) if (!c->file.empty()) j.update(valuesOf(*c, dir));
+        if constexpr (std::is_same_v<C, Surface>) {
+            if (!c->file.empty()) j.update(valuesOf(*c, dir));
+            j["imported"] = c->imported, j["tiling"] = c->tiling, j["mirror"] = c->mirror;
+            for (const auto& [name, value] : kSurfaceValues) j[name] = (*c).*value;
+        }
     });
     return j;
 }

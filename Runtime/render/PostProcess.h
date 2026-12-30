@@ -25,6 +25,7 @@ public:
         int                   occlusion = 0;    // directions
         bool                  fineOcclusion = false;
         bool                  bloom   = false;
+        bool                  behind  = false;  // a copy of what is drawn already, for what one sees through
         bool                  overlay = false;  // the menus of the game are drawn into a picture of their own
 
         bool operator==(const Setup& o) const;
@@ -45,6 +46,8 @@ public:
     GpuImage depth;     // that belongs to it
     GpuImage early;     // depth with one sample, if Setup::depth
     GpuImage scene;     // one sample; always in the general layout
+    GpuImage behind;    // if Setup::behind: readable for fragment shaders, the smaller the smoother
+    uint32_t behindLevels = 0;
     GpuImage occlusion; // in the general layout: open part of the sky, distance
     GpuImage overlay;   // in the general layout
 
@@ -53,6 +56,11 @@ public:
 
     // `lens` and `z` are those of the projection. Reads `early`, which has to be readable for compute shaders.
     void findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat);
+    // Copies what has been drawn so far to `behind`. Between two rendering passes.
+    void copyBehind(VkCommandBuffer cmd);
+    // Copies a picture into the first level of another one, and that into the others. Afterwards, that is readable for fragment shaders,
+    // and `from` is in the same layout as before.
+    static void copyDown(VkCommandBuffer cmd, VkImage from, VkImageLayout layout, VkExtent2D size, bool samples, VkImage to, VkExtent2D toSize, uint32_t levels);
     // From `color`, just drawn, to `scene`, with its glow.
     void finishScene(VkCommandBuffer cmd);
 
@@ -70,7 +78,7 @@ private:
 
     void            destroyTargets();
     void            destroyPipelines();
-    GpuImage        target(VkExtent2D size, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
+    GpuImage        target(VkExtent2D size, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, uint32_t levels = 1);
     VkPipeline      computePipeline(std::span<const uint32_t> code, int constant);
     VkPipeline      finalPipeline(VkFormat format);
     // Null for what a pass doesn't need.
