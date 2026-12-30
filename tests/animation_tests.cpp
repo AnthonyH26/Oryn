@@ -295,6 +295,33 @@ void testIkAndBones() {
     CHECK(std::abs(p.at("FootL").y - p.at("FootR").y - 0.2f) < 0.02f && p.at("FootR").y < 0.12f);
 }
 
+// What the editor shows of states, blends and transitions, without a game.
+void testLooks() {
+    Animator a;
+    a.parameters       = {{"speed"}, {"angry", AnimationParameter::Kind::Bool}};
+    a.layers[0].states = {state("Stand", "Idle"), state("Move", "")};
+    a.layers[0].states[1].blendX = "speed";
+    a.layers[0].states[1].points = {{"Walk", {1, 0}}, {"Run", {3, 0}}};
+    a.layers[0].states[1].place  = glm::vec2(250, -40);
+    a.layers[0].transitions      = {{"Stand", "Move", 0.5f, -1.0f, {{"speed", AnimationCondition::Test::Above, 0.1f}}}, {"", "Stand", 0.2f}, {"", "Nowhere", 0.2f}};
+    Play       p(a);
+    const Rig& rig = *animation::rigOf(p.scene.find<MeshRenderer>(p.entity), &a);
+    // Which clips a blend consists of, with values that are only tried out.
+    const auto half = animation::shares(rig, a, "Move", {{"speed", 2.0f}}), low = animation::shares(rig, a, "Move"), one = animation::shares(rig, a, "Wave");
+    CHECK(half.size() == 2 && half[0].first == "Walk" && std::abs(half[0].second - 0.5f) < 1e-4f && low.size() == 1 && low[0].first == "Walk" && one.size() == 1 && one[0].first == "Wave" && animation::shares(rig, a, "Nowhere").empty());
+    CHECK(std::abs(animation::duration(rig, a, "Move", {{"speed", 3.0f}}) - rig.clips[static_cast<size_t>(rig.findClip("Run"))].duration) < 1e-4f);
+    const auto hand = [&](const animation::Look& look) { return animation::preview(p.scene, p.entity, look) ? p.at("FootL") : glm::vec3(1e9f); };
+    CHECK(near(hand({"Move", 0.3f, {{"speed", 3.0f}}, {}}), hand({"Run", 0.3f, {}, {}}), 1e-4f) && !near(hand({"Move", 0.3f, {{"speed", 3.0f}}, {}}), hand({"Move", 0.3f, {}, {}}), 1e-3f));
+    // Between two states: like the one, like the other, or in between.
+    const glm::vec3 from = hand({"Stand", 0.5f, {}, {}}), to = hand({"Move", 0.25f, {}, {}}), between = hand({"Stand", 0.5f, {}, "Move", 0.25f, 0.5f});
+    CHECK(near(hand({"Stand", 0.5f, {}, "Move", 0.25f, 0.0f}), from, 1e-4f) && near(hand({"Stand", 0.5f, {}, "Move", 0.25f, 1.0f}), to, 1e-4f) && !near(from, to, 0.02f) && glm::distance(between, from) < glm::distance(from, to) && glm::distance(between, to) < glm::distance(from, to));
+    // A transition with what is before and after.
+    const auto start = animation::transitionAt(rig, a, 0, 0, 0.0f), middle = animation::transitionAt(rig, a, 0, 0, (0.7f + 0.25f) / 2.1f), last = animation::transitionAt(rig, a, 0, 0, 1.0f);
+    CHECK(start && middle && last && std::abs(start->seconds - 2.1f) < 1e-4f && start->look.next.empty() && start->look.name == "Stand" && middle->look.next == "Move" && std::abs(middle->look.fade - 0.5f) < 1e-3f && last->look.fade >= 1.0f);
+    CHECK(animation::transitionAt(rig, a, 0, 1, 0.5f)->look.name == "Move" && !animation::transitionAt(rig, a, 0, 2, 0.5f) && !animation::transitionAt(rig, a, 0, 9, 0.5f) && !animation::transitionAt(rig, a, 3, 0, 0.5f));
+    for (int i = 0; i <= 20; ++i) CHECK(hand(animation::transitionAt(rig, a, 0, 0, static_cast<float>(i) / 20.0f, {{"speed", 2.0f}})->look).y < 1e8f);
+}
+
 void testFiles() {
     Animator a;
     a.parameters  = {{"speed", AnimationParameter::Kind::Number, 0.5f, "speed"}, {"go", AnimationParameter::Kind::Trigger, 0.0f, "input:Jump"}};
@@ -304,6 +331,7 @@ void testFiles() {
     a.layers[0].states[1].points = {{"Walk", {1, 0}}, {"Run", {4, 1}}};
     a.layers[0].states[0].speed  = 0.5f;
     a.layers[0].states[0].loop   = false;
+    a.layers[0].states[1].place  = glm::vec2(250.0f, -40.0f);
     a.layers[0].transitions      = {{"", "Move", 0.3f, 0.5f, {{"speed", AnimationCondition::Test::Above, 0.2f}, {"go", AnimationCondition::Test::Is, 0.0f}}}, {"Move", "Idle", 0.0f, -1.0f, {{"speed", AnimationCondition::Test::Below, 0.2f}}}};
     AnimationLayer second;
     second.name   = "Arm";
@@ -586,6 +614,7 @@ void testAnimation() {
     testLayersAndSources();
     testIkAndBones();
     testFiles();
+    testLooks();
     testClipFiles();
     testRootMotion();
     testMannequin();

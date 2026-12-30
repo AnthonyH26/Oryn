@@ -541,6 +541,8 @@ add_executable(VulkanEngine
     Editor/editor/EditorSession.cpp
     Editor/editor/EditorGame.cpp
     Editor/editor/EditorAnimation.cpp
+    Editor/editor/EditorAnimationWindow.cpp
+    Editor/editor/Canvas.cpp
     Editor/editor/EditorHost.cpp
     Editor/editor/Explain.cpp
     Editor/editor/EditorAssets.cpp

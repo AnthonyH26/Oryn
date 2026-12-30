@@ -216,7 +216,7 @@ json animationLayer() {
     const json blend = {{"type", "object"}, {"description", "Mixes clips by parameters instead of `clip`, e.g. walk at [1.5] and run at [5]"},
                         {"properties", {{"x", text("Parameter")}, {"y", text("Parameter")}, {"points", objects("", point)}}}, {"additionalProperties", false}};
     return {{"name", any}, {"weight", any}, {"bone", text("Upper layers: only this bone and those beneath it")},
-            {"states", objects("Starts with the first. In upper layers, a state without a clip lets the lower ones through", {{"name", any}, {"clip", any}, {"speed", any}, {"loop", any}, {"blend", blend}})},
+            {"states", objects("Starts with the first. In upper layers, a state without a clip lets the lower ones through", {{"name", any}, {"clip", any}, {"speed", any}, {"loop", any}, {"blend", blend}, {"place", {{"description", "[x, y] in the picture of the states that the user sees, 1 = a pixel; a state is 156 wide and 46 high. Without it, the editor arranges them"}}}})},
             {"transitions", objects("The first that applies is taken",
                 {{"from", text("State; omitted = any")}, {"to", text("State")}, {"fade", {{"description", "Seconds, default 0.2"}}}, {"exit", {{"description", "Only after this part of the state, 1 = at its end"}}},
                  {"when", objects("All must be true: a parameter and one of the others", {{"parameter", any}, {"above", {{"type", "number"}}}, {"below", {{"type", "number"}}}, {"is", {{"type", "boolean"}}}})}})}};
@@ -256,7 +256,7 @@ json makeEntityProperties() {
                                                              {"width", number("", 0.01, 1000)}, {"height", number("", 0.01, 1000)}}}}}}},
                                     {"outline", {{"type", "array"}, {"minItems", 3}, {"maxItems", BuildingBlock::kMaxPoints}, {"description", "Corners [x, z] one after another, from the position of the entity. They may not cross"},
                                                  {"items", {{"type", "array"}, {"items", {{"type", "number"}}}, {"minItems", 2}, {"maxItems", 2}}}}}}}}},
-                 {"model", text("Path of a .glb, .gltf (preferred) or .obj file to use instead of a shape, absolute or relative to the scene file; see list_assets. \"house.glb#Door\" is only that part of it, see add_model_parts")}})},
+                 {"model", text("Path of a .glb, .gltf (preferred) or .obj file to use instead of a shape, absolute or relative to the scene file; or its name in list_assets. \"house.glb#Door\" is only that part of it, see add_model_parts")}})},
             {"material", component("Material of the mesh",
                 {{"color", vector3("sRGB, 0 to 1")},
                  {"gradient", flag("Rainbow colours instead of `color`")},
@@ -307,7 +307,7 @@ json makeEntityProperties() {
                      {"target", {{"description", "Entity"}}}, {"weight", json::object()}})},
                  {"morphs", {{"type", "object"}, {"description", "Weights of morph targets by name, 0 to 1, e.g. {\"smile\": 0.5}"}}}})},
             {"sound", component("Plays a sound file while the game runs",
-                {{"file", text(".wav, .ogg, .mp3 or .flac, absolute or relative to the scene file; see list_assets")},
+                {{"file", text(".wav, .ogg, .mp3 or .flac, absolute or relative to the scene file, or its name in list_assets")},
                  {"start", choice("When it plays. game (default): from the start of the game, or when the entity is created. collision: when something hits the entity, louder if harder. enter: when something enters its trigger area. animation: with an event of its animation. code: only when told to. The entity may also be the parent, so that one can have several sounds", {"game", "collision", "enter", "animation", "code"})},
                  {"event", text("animation only: name of the event; \"\" = any")},
                  {"volume", number("Default 1", 0, 10)},
@@ -756,8 +756,9 @@ json makeDefinitions() {
         tool("get_model", "Get model details", "Returns the clips, bones and morph targets of a model that can move. groundSpeed is the speed in m/s at which the feet of a walking or running clip do not slide, for blend points and moveSpeed; travels means that the clip leads away from its start (see rootMotion).",
              {{"entity", entityRef()}, {"model", text("Instead of entity: path from list_assets")}}, none, true),
         tool("preview_animation", "Preview animation",
-             "Shows a moment of an animation without playing the game, for example before a screenshot. Without a name, ends the preview. Changes nothing in the scene.",
-             {{"entity", entityRef()}, {"name", text("State or clip")}, {"time", number("0 = start, 1 = end", 0, 1)}}, {"entity"}),
+             "Shows a moment of an animation without playing the game, for example before a screenshot. Without a name, ends the preview. Changes nothing in the scene. Answers how much of which clip is played, to try out blends.",
+             {{"entity", entityRef()}, {"name", text("State or clip")}, {"time", number("0 = start, 1 = end", 0, 1)}, {"parameters", {{"type", "object"}, {"description", "Values to try, e.g. {\"speed\": 2.5}"}}},
+              {"next", text("A state of the same layer that is just fading in")}, {"fade", number("How far, 0 to 1, default 0.5", 0, 1)}, {"nextTime", number("Of the next state", 0, 1)}}, {"entity"}),
         tool("get_input", "Get input mapping", "Returns the actions of the scene, what triggers them, and the names of all keys, buttons and sticks.", {}, none, true),
         tool("set_input", "Set input mapping",
              "Changes which keys, buttons and sticks trigger which actions. Can be undone. Move (stick), Look (stick), Jump, Sprint, Crouch and Walk (buttons) control players and cameras; others are for game code.",
@@ -1026,9 +1027,25 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         }
         const std::string state = args["name"].get<std::string>();
         if (!host_.scene().has<Animator>(e)) throw std::runtime_error("the entity has no animation component");
-        if (!animation::preview(host_.scene(), e, state, args.value("time", 0.0f))) throw std::runtime_error("there is no state or clip \"" + state + "\"; see get_model");
-        summary = "previewed " + state;
-        return {{"preview", true}, {"entity", host_.scene().name(e)}, {"name", state}};
+        const Animator& a = host_.scene().registry().get<Animator>(e);
+        animation::Look look{state, std::min(args.value("time", 0.0f), 0.9999f), {}, args.value("next", std::string())};
+        look.nextPhase = std::min(args.value("nextTime", 0.0f), 0.9999f);
+        look.fade      = args.value("fade", 0.5f);
+        if (args.contains("parameters")) for (const auto& [parameter, value] : args["parameters"].items()) {
+            if (std::none_of(a.parameters.begin(), a.parameters.end(), [&](const AnimationParameter& p) { return p.name == parameter; })) throw std::runtime_error("the animation has no parameter \"" + parameter + "\"");
+            look.values[parameter] = value.is_boolean() ? (value.get<bool>() ? 1.0f : 0.0f) : value.get<float>();
+        }
+        const Rig* rig = animation::rigOf(host_.scene().find<MeshRenderer>(e), &a);
+        if (rig && !look.next.empty()) {
+            const auto in = [&](const AnimationLayer& l, const std::string& n) { return std::any_of(l.states.begin(), l.states.end(), [&](const AnimationState& s) { return animation::stateName(s, *rig) == n; }); };
+            const auto layer = std::find_if(a.layers.begin(), a.layers.end(), [&](const AnimationLayer& l) { return in(l, state); });
+            if (layer == a.layers.end() || !in(*layer, look.next)) throw std::runtime_error("there is no state \"" + look.next + "\" in the layer of \"" + state + "\"");
+        }
+        if (!animation::preview(host_.scene(), e, look)) throw std::runtime_error("there is no state or clip \"" + state + "\"; see get_model");
+        summary    = "previewed " + state;
+        json clips = json::object();
+        for (const auto& [clip, share] : animation::shares(*rig, a, state, look.values)) clips[clip] = std::round(share * 1000.0f) / 1000.0f;
+        return {{"preview", true}, {"entity", host_.scene().name(e)}, {"name", state}, {"clips", clips}, {"seconds", animation::duration(*rig, a, state, look.values)}};
     }
     if (name == "set_input") return setInput(args, summary);
     if (name == "get_input") {
@@ -1232,6 +1249,25 @@ entt::entity AgentTools::findEntity(const json& ref) const {
 }
 
 json AgentTools::resolveTarget(json item) const {
+    // Files can be called as list_assets does, unless there is one with that path beside the scene.
+    const auto file = [&](json& name) {
+        if (!name.is_string()) return;
+        const std::string           asked = name.get<std::string>();
+        const PartPath              part  = splitPart(asked);
+        const std::filesystem::path path  = files::toPath(part.file);
+        std::error_code             ec;
+        if (asked.empty() || path.is_absolute() || std::filesystem::exists(baseDir(host_.sceneFile()) / path, ec)) return;
+        if (const AssetInfo* asset = host_.assets().find(part.file)) name = asset->path + (part.part.empty() ? "" : "#" + part.part);
+    };
+    const auto fileIn = [&](const char* component, const char* key) {
+        const auto c = item.find(component);
+        if (c != item.end() && c->is_object() && c->contains(key)) file((*c)[key]);
+    };
+    fileIn("mesh", "model");
+    fileIn("sound", "file");
+    if (const auto s = item.find("scripts"); s != item.end() && s->is_object() && s->contains("files") && (*s)["files"].is_array()) {
+        for (json& f : (*s)["files"]) if (f.is_object() && f.contains("file")) file(f["file"]); else file(f);
+    }
     if (const auto f = item.find("facing"); f != item.end()) {
         if (item.contains("rotation")) throw std::runtime_error("give either \"rotation\" or \"facing\"");
         glm::vec3 to(0.0f);
@@ -1251,11 +1287,11 @@ json AgentTools::resolveTarget(json item) const {
         if (const auto ik = animator->find("ik"); ik != animator->end() && ik->is_array()) for (json& x : *ik) resolve(x);
     }
     if (const auto scripts = item.find("scripts"); scripts != item.end() && scripts->is_object() && scripts->contains("files") && (*scripts)["files"].is_array()) {
-        for (json& file : (*scripts)["files"]) {
-            if (!file.is_object()) continue;
-            for (const auto& [key, unused] : file.items()) if (key != "file" && key != "values") throw std::runtime_error("unknown property \"" + key + "\" of a script; allowed: file, values");
-            if (!file.contains("values") || !file["values"].is_object()) continue;
-            for (auto& [key, value] : file["values"].items()) {
+        for (json& script : (*scripts)["files"]) {
+            if (!script.is_object()) continue;
+            for (const auto& [key, unused] : script.items()) if (key != "file" && key != "values") throw std::runtime_error("unknown property \"" + key + "\" of a script; allowed: file, values");
+            if (!script.contains("values") || !script["values"].is_object()) continue;
+            for (auto& [key, value] : script["values"].items()) {
                 if (value.is_object() && value.contains("entity") && !value["entity"].is_null()) value["entity"] = host_.scene().id(findEntity(value["entity"]));
             }
         }

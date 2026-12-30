@@ -959,7 +959,9 @@ void animation::refresh(Scene& scene) {
     placeAttached(scene);
 }
 
-bool animation::preview(Scene& scene, entt::entity e, const std::string& name, float phase) {
+bool animation::preview(Scene& scene, entt::entity e, const std::string& name, float phase) { return preview(scene, e, Look{name, std::clamp(phase, 0.0f, 0.9999f), {}, {}}); }
+
+bool animation::preview(Scene& scene, entt::entity e, const Look& look) {
     const Animator* a   = scene.find<Animator>(e);
     const Rig*      rig = rigOf(scene.find<MeshRenderer>(e), a);
     if (!rig || !a) return false;
@@ -969,13 +971,20 @@ bool animation::preview(Scene& scene, entt::entity e, const std::string& name, f
         prepare(s, *a, i.from);
         Playing p;
         size_t  layer = 0;
-        for (; layer < a->layers.size() && p.state < 0; ++layer) p.state = findState(*a, layer, *rig, name);
+        for (; layer < a->layers.size() && p.state < 0; ++layer) p.state = findState(*a, layer, *rig, look.name);
         if (p.state >= 0) --layer;
-        else layer = 0, p.clip = rig->findClip(name);
+        else layer = 0, p.clip = rig->findClip(look.name);
         if (p.state < 0 && p.clip < 0) return false;
         if (s.layers.empty()) return false;
-        p.phase = static_cast<double>(std::clamp(phase, 0.0f, 0.9999f));
+        p.phase = static_cast<double>(look.phase);
         s.layers[layer] = {p};
+        if (Playing next; !look.next.empty() && (next.state = findState(*a, layer, *rig, look.next)) >= 0) {
+            next.phase = static_cast<double>(look.nextPhase);
+            next.fade  = 1.0f;
+            next.faded = std::clamp(look.fade, 0.0f, 1.0f);
+            s.layers[layer].push_back(next);
+        }
+        for (const auto& [parameter, value] : look.values) if (const int i = findParameter(*a, parameter); i >= 0) s.parameters[static_cast<size_t>(i)] = value;
         s.preview       = true;
         *i.state        = std::move(s);
         show(i, scene, 0.0f, nullptr);
@@ -1125,15 +1134,65 @@ std::vector<glm::vec3> animation::positions(const MeshRenderer& mesh, const Anim
     return out;
 }
 
-float animation::duration(const Rig& rig, const Animator& a, const std::string& name) {
+namespace {
+std::vector<float> valuesOf(const Animator& a, const animation::Values& values) {
+    std::vector<float> out;
+    for (const AnimationParameter& p : a.parameters) {
+        const auto it = values.find(p.name);
+        out.push_back(it == values.end() ? p.value : it->second);
+    }
+    return out;
+}
+}  // namespace
+
+std::string animation::stateName(const AnimationState& state, const Rig& rig) { return displayName(state, rig); }
+
+std::vector<std::pair<std::string, float>> animation::shares(const Rig& rig, const Animator& a, const std::string& name, const Values& values) {
+    std::vector<std::pair<std::string, float>> out;
     for (size_t l = 0; l < a.layers.size(); ++l) {
         const int state = findState(a, l, rig, name);
         if (state < 0) continue;
-        const Resolved     r = resolve(a, rig);
-        std::vector<float> parameters;
-        for (const AnimationParameter& p : a.parameters) parameters.push_back(p.value);
+        const Resolved r = resolve(a, rig);
+        for (const Weighted& w : clipsOf(r.layers[l].states[static_cast<size_t>(state)], valuesOf(a, values))) out.emplace_back(rig.clips[static_cast<size_t>(w.clip)].name, w.weight);
+        return out;
+    }
+    if (rig.findClip(name) >= 0) out.emplace_back(name, 1.0f);
+    return out;
+}
+
+std::optional<animation::Moment> animation::transitionAt(const Rig& rig, const Animator& a, size_t layer, size_t transition, float t, const Values& values) {
+    if (layer >= a.layers.size() || transition >= a.layers[layer].transitions.size()) return {};
+    const AnimationTransition& way = a.layers[layer].transitions[transition];
+    const int                  to  = findState(a, layer, rig, way.to);
+    int                        from = way.from.empty() ? -1 : findState(a, layer, rig, way.from);
+    if (way.from.empty()) for (int i = 0; i < static_cast<int>(a.layers[layer].states.size()) && from < 0; ++i) if (i != to) from = i;  // any other
+    if (from < 0 || to < 0) return {};
+    constexpr float kBefore = 0.7f, kAfter = 0.9f;
+    const auto      side = [&](int state) { return std::pair(duration(rig, a, displayName(stateOf(a, layer, state), rig), values), stateOf(a, layer, state).speed < 0.0f); };
+    const auto [fromSeconds, fromBack] = side(from);
+    const auto [toSeconds, toBack]     = side(to);
+    Moment m;
+    m.seconds       = kBefore + way.fade + kAfter;
+    m.begin         = kBefore / m.seconds;
+    m.end           = (kBefore + way.fade) / m.seconds;
+    const float now = std::clamp(t, 0.0f, 1.0f) * m.seconds - kBefore, played = (way.exit >= 0.0f ? way.exit : 1.0f) + now / fromSeconds;
+    m.look.name     = displayName(stateOf(a, layer, from), rig);
+    m.look.phase    = fromBack ? 1.0f - played : played;
+    m.look.values   = values;
+    if (now < 0.0f) return m;
+    m.look.next      = displayName(stateOf(a, layer, to), rig);
+    m.look.nextPhase = toBack ? 1.0f - now / toSeconds : now / toSeconds;
+    m.look.fade      = way.fade > 0.0f ? now / way.fade : 1.0f;
+    return m;
+}
+
+float animation::duration(const Rig& rig, const Animator& a, const std::string& name, const Values& values) {
+    for (size_t l = 0; l < a.layers.size(); ++l) {
+        const int state = findState(a, l, rig, name);
+        if (state < 0) continue;
+        const Resolved r = resolve(a, rig);
         const float speed = std::abs(stateOf(a, l, state).speed);
-        return durationOf(rig, clipsOf(r.layers[l].states[static_cast<size_t>(state)], parameters)) / std::max(speed, 0.01f);
+        return durationOf(rig, clipsOf(r.layers[l].states[static_cast<size_t>(state)], valuesOf(a, values))) / std::max(speed, 0.01f);
     }
     const int clip = rig.findClip(name);
     return clip < 0 ? 0.0f : std::max(rig.clips[static_cast<size_t>(clip)].duration, 1e-4f);

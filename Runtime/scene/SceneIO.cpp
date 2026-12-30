@@ -899,6 +899,7 @@ json toJson(const Animator& c, const std::filesystem::path& dir) {
                 if (s.points.empty()) state["clip"] = s.clip;
                 if (s.speed != 1.0f) state["speed"] = s.speed;
                 if (!s.loop) state["loop"] = false;
+                if (s.place) state["place"] = {s.place->x, s.place->y};
                 if (!s.points.empty()) {
                     json& blend = state["blend"];
                     blend["x"]  = s.blendX;
@@ -987,6 +988,12 @@ void read(const json& j, Animator& c, Context& ctx) {
             read(from, "clip", s.clip);
             SceneJson::read(from, "speed", s.speed, -100.0f, 100.0f);
             read(from, "loop", s.loop);
+            if (from.contains("place")) {
+                std::vector<float> place;
+                read(from, "place", place);
+                if (place.size() != 2) throw std::runtime_error("\"place\" must have 2 numbers");
+                s.place = {place[0], place[1]};
+            }
             if (const auto blend = from.find("blend"); blend != from.end()) {
                 if (!blend->is_object()) throw std::runtime_error("\"blend\" must be an object");
                 read(*blend, "x", s.blendX);

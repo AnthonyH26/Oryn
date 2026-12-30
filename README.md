@@ -260,7 +260,8 @@ world, and `Scene::setWorld` puts it somewhere. The Inspector shows either, and 
 ## Animation
 
 A model with clips gets an *Animation* component that plays the first one. The Inspector chooses another and previews all of them without
-playing; *View > Animation* shows the rest. To try it out, there are `assets/characters/mannequin.glb`, a human with 45 clips, and
+playing; *View > Animation* opens the editor for state machines: a picture of the states and transitions, blends by one or two parameters on a line or plane, and a timeline with events. What is clicked is shown on the model at once, and
+while the game runs it shows what plays. To try it out, there are `assets/characters/mannequin.glb`, a human with 45 clips, and
 `assets/models/robot.glb` (made by `tools/make_robot.mjs`).
 
 - **Characters**: *Set up walking* in the Inspector, or `"preset": "locomotion"` for agents, makes the states for standing, walking, running and

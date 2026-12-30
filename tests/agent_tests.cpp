@@ -641,6 +641,10 @@ static void testAnimationTools() {
     CHECK(call.failed && scene.state() == before);
     call("preview_animation", {{"entity", "Robo"}, {"name", "Jump"}, {"time", 0.5}});
     CHECK(!call.failed && scene.state() == before && animation::previewing(scene, scene.entities()[1]));
+    call("preview_animation", {{"entity", "Robo"}, {"name", "Jump"}, {"next", "Nowhere"}});
+    CHECK(call.failed);
+    call("preview_animation", {{"entity", "Robo"}, {"name", "Jump"}, {"parameters", {{"nothing", 1}}}});
+    CHECK(call.failed);
     call("preview_animation", {{"entity", "Robo"}});
     CHECK(!call.failed && !animation::previewing(scene, scene.entities()[1]));
     call("preview_animation", {{"entity", "Robo"}, {"name", "Fly"}});
@@ -787,6 +791,12 @@ static void testAssetTools() {
     for (int i = 0; i < 1000 && (host.assets().update(), !host.assets().scanned() || host.assets().pending()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     json r = call("list_assets");
     CHECK(!call.failed && r["assets"].size() == 3 && !r.contains("note"));
+    {  // named as in the list, wherever the scene is
+        json made = call("create_entities", {{"entities", {{{"name", "ByName"}, {"mesh", {{"model", "tri.obj"}}}}}}});
+        CHECK(!call.failed && made["created"].size() == 1);
+        call("delete_entities", {{"entities", {"ByName"}}});
+        host.commitEdit();
+    }
     r = call("list_assets", {{"type", "model"}, {"search", "TRI"}});
     CHECK(r["assets"].size() == 1 && r["assets"][0]["triangles"] == 1 && r["assets"][0]["size"][0] == 2.0);
     const std::string model = r["assets"][0].value("path", "");

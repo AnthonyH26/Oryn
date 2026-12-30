@@ -4,6 +4,7 @@
 #include "audio/AudioOutput.h"
 #include "project/Project.h"
 #include "assets/AssetDatabase.h"
+#include "editor/Canvas.h"
 #include "editor/Recovery.h"
 #include "check/SceneCheck.h"
 #include "core/InputDevices.h"
@@ -157,6 +158,17 @@ private:
     void drawAnimation(entt::entity e);
     void drawAttachment(entt::entity e);
     void drawAnimationWindow();  // everything about the animation of the selected entity
+    void drawAnimationSide(entt::entity e, const Rig& rig);
+    void drawAnimationParameters(entt::entity e);
+    void drawStateGraph(entt::entity e, const Rig& rig, ImVec2 size);
+    void drawBlendSpace(entt::entity e, const Rig& rig, AnimationState& state, ImVec2 size);
+    void drawAnimationTimeline(entt::entity e, const Rig& rig, float height);
+    void drawAnimationState(entt::entity e, const Rig& rig, size_t state);
+    void drawAnimationTransition(entt::entity e, size_t transition);
+    void removeAnimationState(AnimationLayer& layer, const Rig& rig, size_t state);
+    void showState(size_t state);
+    void showTransition(size_t transition);
+    void lookAtAnimation(const std::string& name);
     void updateAnimation(float deltaSeconds);  // while not playing
     void drawCamera(entt::entity e);
     void drawSound(entt::entity e);
@@ -487,8 +499,26 @@ private:
     int                           listening_ = -1;  // action that gets the next key that is pressed
     std::string                   newAction_;
     bool                          showAnimation_ = false;
+    // What is selected and dragged in the window for animations.
+    struct AnimationView {
+        enum class Drag { None, Plane, Node, Connect };
+        EntityId    of    = 0;
+        size_t      layer = 0;
+        ui::Canvas  states;
+        int         state = -1, transition = -1, mark = -1;  // selected
+        int         held = -1, point = -1;                   // dragged: a state, and a clip of a blend
+        int         menuState = -1, menuTransition = -1;     // whose menu is open
+        Drag        drag     = Drag::None;
+        bool        trying = false, markHeld = false;
+        glm::vec2   grab{0.0f}, place{0.0f}, low{0.0f}, high{1.0f};  // low, high: the part of the blend that can be seen
+        std::string search;
+    };
+    AnimationView                 animationView_;
     EntityId                      previewed_ = 0;  // whose animation is shown without playing
     std::string                   previewName_;
+    std::map<std::string, float>  previewValues_;           // of parameters, which are tried out
+    int                           previewTransition_ = -1;  // instead of previewName_
+    size_t                        previewLayer_      = 0;   // of it
     float                         previewPhase_ = 0.0f;
     bool                          previewRuns_  = true;
     size_t                        animationLayer_ = 0;  // shown in the window

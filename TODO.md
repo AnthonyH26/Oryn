@@ -15,7 +15,6 @@ them it uses, and a game without them neither shows nor pays for them.
 
 ## 1. Editor
 
-- [ ] **Animation editor**: state machines, blend spaces, events and a timeline.
 - [ ] **Visual scripting**: a node graph on the same gameplay API as Python.
 
 ## Alongside the rest
@@ -107,9 +106,10 @@ How it works:
 ### Animation
 
 Done: skeletal animation and morph targets of glTF files, playback, blending, state machines, layers, events, blend spaces, inverse
-kinematics with lowered hips, attaching entities to bones, root motion, clips from separate files, and a human character as the player.
+kinematics with lowered hips, an editor with a picture of the states and a timeline, attaching entities to bones, root motion, clips from separate files, and a human character as the player.
 
 - [ ] **Bodies on bones**: hit boxes and ragdolls. Players collide as a capsule so far, other characters in their default pose.
+- [ ] **Making clips in the editor**, such as the way of a lift. Clips come from model files; scripts move everything else.
 - [ ] **Retargeting** clips to skeletons with other proportions, bone names or default poses.
 - [ ] **Start and landing of jumps**: the mannequin has clips for both, but only the one in the air is used.
 

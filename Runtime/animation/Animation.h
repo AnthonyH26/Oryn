@@ -56,6 +56,21 @@ void refresh(Scene& scene);
 
 // Shows a state or clip at a time from 0 (start) to 1 (end), until endPreview() or the start of a game. False if there is none.
 bool preview(Scene& scene, entt::entity e, const std::string& name, float phase);
+using Values = std::map<std::string, float>;  // of parameters; the others are as at the start
+struct Look {
+    std::string name;
+    float       phase = 0.0f;  // going on from the start if it loops, and staying at the end otherwise
+    Values      values;
+    std::string next;  // a state of the same layer to which it is just fading, by `fade` from 0 to 1
+    float       nextPhase = 0.0f, fade = 0.0f;
+};
+bool preview(Scene& scene, entt::entity e, const Look& look);
+// Moment `t`, from 0 to 1, of a transition with a little of what is before and after it. Nothing if it leads nowhere.
+struct Moment {
+    Look  look;
+    float seconds = 0.0f, begin = 0.0f, end = 0.0f;  // of the whole; when it starts and stops fading, from 0 to 1
+};
+std::optional<Moment> transitionAt(const Rig& rig, const Animator& animator, size_t layer, size_t transition, float t, const Values& values = {});
 void endPreview(Scene& scene, entt::entity e);
 bool previewing(const Scene& scene, entt::entity e);
 
@@ -94,7 +109,10 @@ bool setUpWalking(Scene& scene, entt::entity e);
 // The same, and makes it a player that turns to where it walks, at a speed that suits the clips.
 bool setUpPlayer(Scene& scene, entt::entity e);
 bool setUpNavigator(Scene& scene, entt::entity e);  // the same for a Navigator
-float      duration(const Rig& rig, const Animator& animator, const std::string& name);  // of a state or clip, in seconds
+float      duration(const Rig& rig, const Animator& animator, const std::string& name, const Values& values = {});  // of a state or clip, in seconds
+// Which clips a state plays, and how much of each, from 0 to 1.
+std::vector<std::pair<std::string, float>> shares(const Rig& rig, const Animator& animator, const std::string& name, const Values& values = {});
+std::string stateName(const AnimationState& state, const Rig& rig);  // the one that it goes by; that of its clip if it has none
 // What does not fit to the model or to itself, such as a clip that doesn't exist; "" if all is well.
 std::string problem(const Animator& animator, const Rig* rig);
 

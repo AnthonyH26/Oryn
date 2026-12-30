@@ -314,6 +314,7 @@ struct AnimationState {
     bool               loop  = true;
     std::string        blendX, blendY;  // parameters. If there are points, they decide between clips, instead of `clip`
     std::vector<Point> points;
+    std::optional<glm::vec2> place;  // in the picture of the states in the editor; without one, wherever there is room
 
     bool operator==(const AnimationState&) const = default;
 };
