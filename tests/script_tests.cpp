@@ -227,6 +227,12 @@ class Interface(Script):
         assert input.value("Move") == (0, 0) and not input.held("Jump")
         hit = game.raycast((0, 5, 0), (0, -1, 0))
         assert hit and hit.entity is None and abs(hit.distance - 5) < 0.01 and game.raycast((0, 5, 0), (0, 1, 0), 2) is None
+        hole = game.spawn(position=hit.point, scale=(0.2, 0.2, 0.1), decal={"distance": 30}, material={"color": (0, 0, 0)})
+        hole.look_at(hit.point + hit.normal, model=True)
+        hole.parent = hit.entity
+        hole.decal.opacity = 0.5
+        assert -hole.forward.y > 0.999 and hole.decal.opacity == 0.5 and hole.decal.distance == 30 and hole.mesh is None
+        hole.destroy()
 
     def update(self, dt):
         assert abs(dt - 1 / 60) < 1e-6 and game.delta_time == dt
@@ -399,7 +405,7 @@ class Parity(Script):
     Play p;
     p.add("Parity", {{path, {{"source", scripting::api()}, {"known", known}}}});
     p.run(0.05f);
-    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 18);
+    CHECK(p.ok() && contains(p.logs(), "complete") && std::count(known.begin(), known.end(), '\n') == 19);
 }
 
 // A menu with one script for all of its buttons.

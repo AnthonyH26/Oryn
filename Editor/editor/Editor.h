@@ -292,6 +292,10 @@ private:
     void makePrefab(entt::entity e);
     void makeMaterial(entt::entity e);  // a file with the values of its material, which it uses from then on
     bool applyMaterial(entt::entity e, const std::string& path);
+    // Onto the surface under the mouse, or in the middle of the view. With a picture if a path is given.
+    void addDecal(const std::string& path, const glm::vec2* mouse);
+    void drawDecal(entt::entity e);
+    glm::vec3 decalIcon(entt::entity e) const;  // at a corner, so that it does not hide the picture
     void drawMaterialFile(entt::entity e, Surface& surface);
     void commitChanges(bool agent = false);  // as an undo step. What was changed about a material reaches its file and all others that use it
     uint64_t materialSteps_ = 0;             // of the history, when the materials were last compared

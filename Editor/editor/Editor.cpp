@@ -45,6 +45,7 @@ void checkVk(VkResult r) {
 
 // Möller–Trumbore ray/triangle intersection. Returns distance along the ray or -1.
 constexpr float kLightIconRadius = 13.0f;
+constexpr float kDecalIcons = 40.0f;  // metres up to which they are shown
 
 constexpr float kMinFlySpeed = 0.1f, kMaxFlySpeed = 500.0f, kFlyShift = 4.0f;  // m/s, and how much faster Shift is
 
@@ -303,6 +304,8 @@ void Editor::drawMenuBar() {
         }
         if (ImGui::MenuItem("Terrain")) addTerrain();
         ImGui::SetItemTooltip("Ground with hills and several materials, to be shaped and painted with brushes");
+        if (ImGui::MenuItem("Decal")) addDecal("", nullptr);
+        ImGui::SetItemTooltip("Dirt, signs, cracks and other pictures on what is there already");
         if (ImGui::BeginMenu("Particles")) {
             drawAddParticlesMenu();
             ImGui::EndMenu();
@@ -409,6 +412,9 @@ void Editor::drawHierarchy() {
     ImGui::SameLine();
     if (ui::iconTile(ui::Icon::Terrain, "Terrain", ImVec2(tileW, ui::px(56)))) addTerrain();
     ImGui::SetItemTooltip("Ground with hills and several materials, to be shaped and painted with brushes");
+    ImGui::SameLine();
+    if (ui::iconTile(ui::Icon::Decal, "Decal", ImVec2(tileW, ui::px(56)))) addDecal("", nullptr);
+    ImGui::SetItemTooltip("Dirt, signs, cracks and other pictures on what is there already. Or drag a texture into the view with Ctrl held");
     ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##addLight")) {
         drawAddLightMenu();
@@ -632,10 +638,11 @@ void Editor::drawEntityRow(entt::entity e, bool hasChildren) {
 
     const MeshRenderer* mesh    = scene_.find<MeshRenderer>(e);
     const Light*   light   = scene_.find<Light>(e);
-    const Surface*      surface = mesh ? scene_.find<Surface>(e) : nullptr;
+    const Surface*      surface = mesh || scene_.has<Decal>(e) ? scene_.find<Surface>(e) : nullptr;
     const ui::Icon      icon    = scene_.has<PlayerController>(e) ? ui::Icon::Player
                                 : mesh                            ? ui::primitiveIcon(mesh->shape)
                                 : scene_.has<Terrain>(e)          ? ui::Icon::Terrain
+                                : scene_.has<Decal>(e)            ? ui::Icon::Decal
                                 : scene_.has<ParticleEmitter>(e)  ? ui::Icon::Fire
                                 : light                           ? ui::Icon::Light
                                 : scene_.has<GameCamera>(e)       ? ui::Icon::Camera
@@ -724,6 +731,7 @@ void Editor::drawInspector() {
     if (componentSection<Area>(e, "Area")) drawArea(e);
     if (componentSection<Terrain>(e, "Terrain")) drawTerrain(e);
     if (componentSection<MeshRenderer>(e, "Mesh")) drawMesh(e);
+    if (componentSection<Decal>(e, "Decal")) drawDecal(e);
     if (componentSection<Surface>(e, "Material")) {
         drawMaterialFile(e, *scene_.find<Surface>(e));
         drawMaterial(*scene_.find<Surface>(e), scene_.find<MeshRenderer>(e));
@@ -815,6 +823,7 @@ void Editor::drawAddComponent(entt::entity e) {
         if (ImGui::MenuItem(name, nullptr, false, !scene_.has<C>(e))) {
             if constexpr (std::is_same_v<C, Surface>) registry.emplace<C>(e, defaultSurface(scene_.find<MeshRenderer>(e)));
             else registry.emplace<C>(e);
+            if constexpr (std::is_same_v<C, Decal>) if (!scene_.has<Surface>(e)) registry.emplace<Surface>(e).color = glm::vec3(1.0f);
             // A character walks at once, unless its animations have been set up already.
             if constexpr (std::is_same_v<C, PlayerController>) if (const Animator* a = scene_.find<Animator>(e); a && a->simple()) animation::setUpPlayer(scene_, e);
             if constexpr (std::is_same_v<C, Navigator>) if (const Animator* a = scene_.find<Animator>(e); a && a->simple()) animation::setUpNavigator(scene_, e);
@@ -824,6 +833,7 @@ void Editor::drawAddComponent(entt::entity e) {
     item.operator()<MeshRenderer>("Mesh", "A shape or model that can be seen");
     item.operator()<Surface>("Material", "Colour, roughness, metal and textures of the mesh");
     item.operator()<Terrain>("Terrain", "Hills and plains with several materials. Solid together with static physics");
+    item.operator()<Decal>("Decal", "Puts the material of this object onto the surfaces within its box, instead of a mesh");
     item.operator()<Area>("Area", "What is beneath this object is only loaded while somebody is near");
     item.operator()<Light>("Light", "Point, spot or directional");
     item.operator()<ParticleEmitter>("Particles", "Fire, smoke, sparks and the like");
@@ -1431,6 +1441,7 @@ void Editor::drawPerformance() {
             row("Triangles", grouped(r.triangles), "In the picture, without shadows");
             row("Draw calls", grouped(r.drawCalls), "Objects with the same mesh are drawn together");
             row("Lights", grouped(r.lights), "That reach into the picture");
+            if (r.decals) row("Decals", grouped(r.decals), "In the picture");
             if (r.particles) row("Particles", grouped(r.particles), "Moved and drawn by the graphics card");
             row("Shadow maps", grouped(r.shadowMaps), "Drawn again in this frame");
             row("GPU memory", number("%.0f MB", static_cast<double>(r.gpuMemoryUsed) / 1048576.0), "Used by meshes, textures and buffers");
@@ -1588,6 +1599,21 @@ void Editor::drawViewportOverlay() {
         dl->AddCircle(center, ui::px(kLightIconRadius), e == selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
         ui::drawIcon(dl, ui::Icon::Sound, center, ui::px(15), ui::color::kText);
     }
+    if (selected != entt::null && scene_.has<Decal>(selected)) {  // its box, and from where it looks at the surface
+        const WorldTransform t  = scene_.world(selected);
+        const auto           at = [&](float x, float y, float z) { return t.position + t.rotation * (t.scale * glm::vec3(x, y, z)); };
+        for (const float a : {-0.5f, 0.5f}) for (const float b : {-0.5f, 0.5f}) line(at(-0.5f, a, b), at(0.5f, a, b)), line(at(a, -0.5f, b), at(a, 0.5f, b)), line(at(a, b, -0.5f), at(a, b, 0.5f));
+        line(t.position, at(0.0f, 0.0f, 1.0f));
+    }
+    for (const auto [e, decal] : scene_.registry().view<const Decal>().each()) {
+        glm::vec2       p;
+        const glm::vec3 where = decalIcon(e);
+        if (scene_.has<MeshRenderer>(e) || glm::distance(where, camera_.position()) > kDecalIcons || !projectToScreen(where, p)) continue;
+        const ImVec2 center(p.x, p.y);
+        dl->AddCircleFilled(center, ui::px(kLightIconRadius), IM_COL32(20, 21, 25, 200));
+        dl->AddCircle(center, ui::px(kLightIconRadius), e == selected ? ui::color::kAccent : ui::color::kBorder, 0, ui::px(2));
+        ui::drawIcon(dl, ui::Icon::Decal, center, ui::px(13), ui::color::kText);
+    }
     if (selected != entt::null && scene_.has<Joint>(selected)) drawJointLines(selected);
     for (const auto [e, camera] : scene_.registry().view<const GameCamera>().each()) {
         glm::vec2 p;
@@ -1607,7 +1633,12 @@ void Editor::drawViewportOverlay() {
     }
 }
 
-bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e) || scene_.has<ParticleEmitter>(e) || scene_.has<Terrain>(e) || scene_.hasChildren(e); }
+glm::vec3 Editor::decalIcon(entt::entity e) const {
+    const WorldTransform t = scene_.world(e);
+    return t.position + t.rotation * (t.scale * glm::vec3(0.5f, 0.5f, 0.0f));
+}
+
+bool Editor::hasExtent(entt::entity e) const { return scene_.has<MeshRenderer>(e) || scene_.has<RigidBody>(e) || scene_.has<ParticleEmitter>(e) || scene_.has<Terrain>(e) || scene_.has<Decal>(e) || scene_.hasChildren(e); }
 
 bool Editor::hasDirection(entt::entity e) const {
     const Light* light = scene_.find<Light>(e);
@@ -1807,6 +1838,11 @@ entt::entity Editor::pick(const glm::vec2& mousePos) const {
             if (!scene_.locked(e) && projectToScreen(scene_.world(e).position, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
         };
         for (const entt::entity e : scene_.registry().view<const AudioSource>()) if (!scene_.has<MeshRenderer>(e)) check(e);
+        for (const entt::entity e : scene_.registry().view<const Decal>()) {
+            const glm::vec3 where = decalIcon(e);
+            glm::vec2       p;
+            if (!scene_.has<MeshRenderer>(e) && !scene_.locked(e) && glm::distance(where, camera_.position()) <= kDecalIcons && projectToScreen(where, p) && glm::distance(p, mousePos) <= ui::px(kLightIconRadius)) found = e;
+        }
         for (const entt::entity e : scene_.registry().view<const GameCamera>()) check(e);
         for (const entt::entity e : scene_.registry().view<const Light>()) check(e);
         if (found != entt::null) return found;

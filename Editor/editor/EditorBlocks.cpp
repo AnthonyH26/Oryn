@@ -6,6 +6,7 @@
 #include "physics/PhysicsWorld.h"
 #include "physics/Placement.h"
 #include "scene/SplitAreas.h"
+#include "scene/Decals.h"
 #include "scene/Prefabs.h"
 #include "runtime/SavedGames.h"
 #include "script/Scripting.h"
@@ -877,6 +878,24 @@ void Editor::drawSplit() {
     ImGui::EndDisabled();
     if (!splitDone_.empty()) ImGui::TextDisabled("%s", splitDone_.c_str());
     ImGui::End();
+}
+
+void Editor::drawDecal(entt::entity e) {
+    Decal& d = *scene_.find<Decal>(e);
+    drag("Opacity", &d.opacity, 0.005f, 0.0f, 1.0f, "%.2f");
+    drag("Angle", &d.angle, 0.25f, 1.0f, 90.0f, "%.0f°", "Surfaces that are turned away further are not covered, such as the sides of a box on whose top it is");
+    drag("Seen up to", &d.distance, 0.5f, 0.0f, 100000.0f, d.distance > 0.0f ? "%.0f m" : "Any distance", "Small ones that are not seen from far away save work");
+    ui::propertyLabel("Order");
+    ImGui::DragInt("##order", &d.order, 0.1f, -1000, 1000, "%d", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Higher ones cover lower ones");
+    ui::propertyLabel("Moving things");
+    checkbox("##moving", &d.moving);
+    ImGui::SetItemTooltip("Also covers players and other things that move through its box");
+    if (scene_.has<MeshRenderer>(e)) return;
+    const entt::entity on = decals::carrier(scene_, e);
+    ui::propertyLabel("");
+    if (on != entt::null && !d.moving) ImGui::TextDisabled("Only on %s, which moves", scene_.name(on).c_str());
+    else ImGui::TextDisabled("The scale is the size of its box");
 }
 
 void Editor::drawArea(entt::entity e) {

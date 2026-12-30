@@ -253,6 +253,15 @@ entt::entity Scene::addCamera(GameCamera::Mode mode, const Transform& transform)
     return append(std::move(d));
 }
 
+entt::entity Scene::addDecal(const Transform& transform) {
+    EntityData d;
+    d.name      = uniqueName("Decal");
+    d.transform = transform;
+    d.get<Decal>().emplace();
+    d.get<Surface>().emplace().color = glm::vec3(1.0f);
+    return append(std::move(d));
+}
+
 entt::entity Scene::addEffect(ParticleEmitter::Effect effect, const glm::vec3& position) {
     static const char* const kNames[] = {"Fire", "Smoke", "Sparks"};
     EntityData d;

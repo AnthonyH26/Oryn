@@ -523,6 +523,16 @@ static void testBuildingTools() {
 
     // A script places one while the game runs.
     call("control_play", {{"action", "play"}});
+    // Decals, turned by the normal of the surface.
+    call("control_play", {{"action", "stop"}});
+    r = call("create_entities", {{"entities", {{{"name", "Sign"}, {"decal", {{"opacity", 0.5}}}, {"material", {{"color", {1, 0, 0}}}}, {"position", {0, 1, 0.15}}, {"facing", {0, 0, 2}}}, {{"name", "Spot"}, {"decal", json::object()}, {"facing", {1, 0, 0}}}}}});
+    if (call.failed) std::cerr << call.text << "\n";
+    CHECK(!call.failed && scene.find<Decal>(named("Sign"))->opacity == 0.5f && glm::length(scene.transform(named("Sign")).rotation) < 1e-3f && scene.transform(named("Sign")).scale.z == 0.5f);
+    CHECK(glm::distance(scene.transform(named("Spot")).orientation() * glm::vec3(0, 0, 1), glm::vec3(1, 0, 0)) < 1e-4f);
+    call("create_entities", {{"entities", {{{"decal", json::object()}, {"facing", {0, 0, 0}}}}}});
+    CHECK(call.failed);
+    call("delete_entities", {{"entities", {"Sign", "Spot"}}});
+
     // Materials.
     call("control_play", {{"action", "stop"}});
     r = call("material", {{"action", "make"}, {"file", "materials/brick.material"}, {"values", {{"color", {0.6, 0.2, 0.1}}, {"roughness", 0.8}}}});

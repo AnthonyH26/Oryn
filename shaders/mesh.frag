@@ -21,6 +21,7 @@ layout(set = 0, binding = 2) uniform sampler2DArrayShadow lightShadowMaps;
 layout(set = 0, binding = 17) uniform sampler2D occlusionMap;
 
 layout(std430, set = 0, binding = 6) readonly buffer Cells { Cell cells[]; };
+layout(std430, set = 0, binding = 26) readonly buffer DecalCells { DecalCell decalCells[]; };
 
 // All textures. The first is white and the second a flat normal, for materials without one.
 layout(set = 1, binding = 0) uniform sampler2D textures[];
@@ -165,6 +166,53 @@ vec3 surfaceNormal() {
     return normalize(T * n.x + B * n.y + N * max(n.z, 1e-3));
 }
 
+uint cellAt(float depth) {
+    float slice = log(max(depth, 1e-4) / frame.clusters.z) / log(frame.clusters.w / frame.clusters.z) * float(GRID.z);
+    uvec3 at    = min(uvec3(gl_FragCoord.xy / frame.clusters.xy * vec2(GRID.xy), max(slice, 0.0)), GRID - 1u);
+    return at.x + GRID.x * (at.y + GRID.y * at.z);
+}
+
+// What lies on the surface: changes what it is made of. `px` and `py` are the derivatives of the position.
+void cover(vec3 px, vec3 py, inout vec3 N, inout vec3 albedo, inout float roughness, inout float metallic, inout float occlusion, inout vec3 glow) {
+    vec3 outside = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+    uint cell    = cellAt(dot(vWorldPos - frame.cameraPos.xyz, frame.cameraForward.xyz));
+    bool moving  = (material.emissiveMap & MOVING) != 0u;
+    vec3 bent    = N;
+    for (uint k = decalCells[cell].count; k > 0u; --k) {
+        uint i = decalCells[cell].decals[k - 1u], target = decals[i].target;
+        if (target == DECAL_STILL ? moving : target != DECAL_ALL && target != material.entity) continue;
+        vec4 back = vec4(-decals[i].rotation.xyz, decals[i].rotation.w);
+        vec3 size = decals[i].halfSize.xyz, p = rotate(back, vWorldPos - decals[i].position.xyz) / size;
+        if (any(greaterThan(abs(p), vec3(1.0)))) continue;
+        float limit = decals[i].halfSize.w;
+        float a = decals[i].position.w * smoothstep(limit, min(limit + 0.15, 1.0), dot(outside, rotate(decals[i].rotation, vec3(0, 0, 1)))) * min((1.0 - abs(p.z)) * 8.0, 1.0);
+        if (a <= 0.0) continue;
+        vec2 fit = vec2(0.5, -0.5) * decals[i].color.w, uv = p.xy * fit + 0.5 * decals[i].color.w;
+        vec2 dx  = rotate(back, px).xy / size.xy * fit, dy = rotate(back, py).xy / size.xy * fit;
+        if (decals[i].color.w == 1.0) {  // so that its edges don't show what is at the opposite ones
+            vec2 inset = min(0.5 * max(abs(dx), abs(dy)) + 0.5 / vec2(textureSize(textures[nonuniformEXT(decals[i].maps.x)], 0)), 0.5);
+            uv = clamp(uv, inset, 1.0 - inset);
+        }
+        vec4 color = textureGrad(textures[nonuniformEXT(decals[i].maps.x)], uv, dx, dy);
+        a *= color.a;
+        if (a < 0.002) continue;
+        vec3 mr = textureGrad(textures[nonuniformEXT(decals[i].maps.y)], uv, dx, dy).rgb;
+        color.rgb *= decals[i].color.rgb;
+        albedo    = mix(albedo, color.rgb, a);
+        roughness = mix(roughness, clamp(decals[i].params.x * mr.g, 0.05, 1.0), a);
+        metallic  = mix(metallic, clamp(decals[i].params.y * mr.b, 0.0, 1.0), a);
+        if (decals[i].params.w > 0.5) occlusion *= mix(1.0, textureGrad(textures[nonuniformEXT(decals[i].maps.w)], uv, dx, dy).r, a);
+        vec3 shine = decals[i].emissive.rgb * textureGrad(textures[nonuniformEXT(decals[i].emissiveMap)], uv, dx, dy).rgb + color.rgb * decals[i].emissive.w;
+        glow = mix(glow, shine, a);
+        if (decals[i].params.z > 0.5) {
+            vec3 n    = textureGrad(textures[nonuniformEXT(decals[i].maps.z)], uv, dx, dy).xyz * 2.0 - 1.0;
+            vec3 bump = rotate(decals[i].rotation, vec3(n.xy, 0.0)) + N * max(n.z, 1e-3);
+            bent = mix(bent, normalize(bump), a);
+        }
+    }
+    N = normalize(bent);
+}
+
 // Everything that arrives at the camera from a surface.
 vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, bool transparent, vec3 glow) {
     vec3  F0        = mix(vec3(0.04), albedo, metallic);
@@ -188,9 +236,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
         color += shade(N, V, D, albedo, F0, metallic, alpha) * lights[i].color.rgb * lightVisibility(i, N, -D, dot(N, D));
     }
 
-    float slice = log(max(depth, 1e-4) / frame.clusters.z) / log(frame.clusters.w / frame.clusters.z) * float(GRID.z);
-    uvec3 at    = min(uvec3(gl_FragCoord.xy / frame.clusters.xy * vec2(GRID.xy), max(slice, 0.0)), GRID - 1u);
-    uint  cell  = at.x + GRID.x * (at.y + GRID.y * at.z);
+    uint  cell  = cellAt(depth);
     uint  count = cells[cell].count;
     for (uint k = 0u; k < count; ++k) {
         int   i       = int(cells[cell].lights[k]);
@@ -212,6 +258,8 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
 
 void main() {
     int mode = int(material.params.x + 0.5);
+    vec3 px = vec3(0.0), py = vec3(0.0);
+    if (frame.counts.y > 0u) px = dFdx(vWorldPos), py = dFdy(vWorldPos);
     shadowAt = vWorldPos;
     if (!TERRAIN && !GRASS && material.pose == NO_POSE && material.skinOffset != 0u) {
         vec3 p = vObjectPos * material.scale;
@@ -233,7 +281,9 @@ void main() {
         vec3 at = vWorldPos - terrains[t].position.xyz;
         vec4 q  = terrains[t].rotation;
         Ground g = groundAt(t, vUv, rotate(vec4(-q.xyz, q.w), at));
-        outColor = vec4(lit(g.normal, g.color, g.roughness, g.metallic, 1.0, false, vec3(0.0)), 1.0);
+        vec3   shine = vec3(0.0);
+        if (frame.counts.y > 0u) cover(px, py, g.normal, g.color, g.roughness, g.metallic, g.occlusion, shine);
+        outColor = vec4(lit(g.normal, g.color, g.roughness, g.metallic, g.occlusion, false, shine), 1.0);
         return;
     }
     if (mode == MODE_PLAIN) {
@@ -244,7 +294,7 @@ void main() {
     vec4 base = material.color * vColor * map(material.maps.x);
     vec3 N    = surfaceNormal();
     vec3 mr   = map(material.maps.y).rgb;
-    vec3 glow = material.emissive.rgb * map(material.emissiveMap).rgb;
+    vec3 glow = material.emissive.rgb * map(material.emissiveMap & ~MOVING).rgb;
     float occlusion = mix(1.0, map(material.maps.w).r, material.extra.y);
     if (CUTOUT && base.a < material.emissive.w) discard;
     if (mode == MODE_RAINBOW) base.rgb = toLinear(rainbow(vObjectPos));
@@ -254,5 +304,8 @@ void main() {
         return;
     }
 
-    outColor = vec4(lit(N, base.rgb, clamp(material.params.y * mr.g, 0.05, 1.0), clamp(material.params.z * mr.b, 0.0, 1.0), occlusion, material.extra.w > 0.5, base.rgb * material.extra.z + glow), opacity);
+    glow += base.rgb * material.extra.z;
+    float roughness = clamp(material.params.y * mr.g, 0.05, 1.0), metallic = clamp(material.params.z * mr.b, 0.0, 1.0);
+    if (frame.counts.y > 0u && material.extra.w < 0.5) cover(px, py, N, base.rgb, roughness, metallic, occlusion, glow);
+    outColor = vec4(lit(N, base.rgb, roughness, metallic, occlusion, material.extra.w > 0.5, glow), opacity);
 }

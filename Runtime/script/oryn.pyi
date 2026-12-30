@@ -318,6 +318,16 @@ class Terrain(Component):
     layers: list[dict]  # name, color, colorMap, normalMap, metallicRoughnessMap, size, roughness, metallic, variation
     plants: list[dict]  # name, kind, model, layer, amount, height, variation, color, tipColor, maxSlope, patches, wind, distance, trunk, seed
 
+class Decal(Component):
+    """Puts the material of the entity onto the surfaces within its box: dirt, signs, bullet holes. +Z points away from the surface: place it at a
+    point of the surface and turn it with look_at(point + normal, model=True). Its scale is width, height and depth of the box in metres. If its
+    parent moves, it only covers that."""
+    opacity: float
+    angle: float  # degrees; surfaces that are turned away further are not covered
+    distance: float  # metres from which on it is not seen; 0 = never
+    order: int  # higher ones cover lower ones
+    moving: bool  # also covers whatever moves through its box
+
 class Area(Component):
     """What is beneath the entity is only in the scene while the camera or a player is near. See Entity.area_loaded."""
     distance: float  # metres from the outermost things in it
@@ -453,6 +463,7 @@ class Entity:
     particles: Particles | None
     terrain: Terrain | None
     area: Area | None
+    decal: Decal | None
     camera: Camera | None
     animation: Animation | None
     attachment: Attachment | None

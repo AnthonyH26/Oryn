@@ -104,7 +104,8 @@ private:
         // Written by the CPU. The larger ones grow with the scene.
         GpuBuffer terrains, uniforms, instances, lights, commandTemplate, views, palettes, quads, lines, emitters, births, groups;
         // Written by the GPU: what to draw, and which lights reach which part of the view.
-        GpuBuffer commands, visible, cells, later;
+        GpuBuffer decals;  // by the CPU
+        GpuBuffer commands, visible, cells, decalCells, later;
         GpuBuffer drawn;  // copy of the commands of the main view, for the statistics
 
         uint32_t pictures = 0;  // that the descriptors refer to, see pictures_

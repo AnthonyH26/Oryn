@@ -24,12 +24,12 @@ struct Instance {
     vec4  emissive;  // rgb = linear, w = alpha cutoff (0 = off)
     vec4  extra;     // x = texture repetitions, y = occlusion strength, z = glow (of the base colour), w = 1 if transparent
     uvec4 maps;      // base colour, metallic/roughness, normal, occlusion
-    uint  emissiveMap;
+    uint  emissiveMap;   // and MOVING
     float radius;    // of the bounding sphere
     uint  pose;      // of a model that moves: where its palette is; NO_POSE = it does not
     uint  skinOffset;  // from the vertex index to the index in the skin buffer; of a plant, how the wind moves it: see mesh.vert
 };
-const uint NO_POSE = 0xffffffffu;
+const uint NO_POSE = 0xffffffffu, MOVING = 0x80000000u;  // decals for what stands still do not cover it
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;
@@ -45,7 +45,7 @@ layout(set = 0, binding = 0) uniform FrameUBO {
     vec4 fog;            // linear rgb, w = density
     vec4 lens;           // projection: x and y scale, x and y offset
     vec4 clusters;       // window size in pixels, distance of the first and of the last slice
-    uvec4 counts;        // x = directional lights, which come first
+    uvec4 counts;        // x = directional lights, which come first; y = decals
     vec4 screen;         // x = strength of ambient occlusion, y = 1 if the depth of the scene is known, z = tone mapping, w = 1 if there is a sky map
     vec4 depthLens;      // xy = z of the projection, see distanceOf()
     vec4 skyMap;         // cosine and sine of its rotation, brightness, roughest level
@@ -66,6 +66,27 @@ struct Cell {
     uint count;
     uint lights[LIGHTS_PER_CELL];
 };
+
+// A picture on the surfaces within its box, and for each cell those that reach it: the first covers all others.
+struct Decal {
+    vec4  rotation;   // quaternion
+    vec4  position;   // w = opacity
+    vec4  halfSize;   // w = cosine of the largest angle to the surface
+    vec4  color;      // linear, w = texture repetitions
+    vec4  params;     // roughness, metallic, 1 with a normal map, 1 with an occlusion map
+    vec4  emissive;   // linear, w = glow of the colour
+    uvec4 maps;       // base colour, metallic/roughness, normal, occlusion
+    uint  emissiveMap;
+    uint  target;     // the only entity that it covers, or one of these:
+    uint  pad0, pad1;
+};
+const uint DECAL_STILL = 0xffffffffu, DECAL_ALL = 0xfffffffeu;
+const uint DECALS_PER_CELL = 63;
+struct DecalCell {
+    uint count;
+    uint decals[DECALS_PER_CELL];
+};
+layout(std430, set = 0, binding = 25) readonly buffer Decals { Decal decals[]; };
 
 layout(push_constant) uniform Push {
     int  view;    // shadow pass: shadow layer, -1 for the sun

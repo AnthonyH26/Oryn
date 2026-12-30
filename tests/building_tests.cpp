@@ -1,6 +1,7 @@
 // Building blocks and prefabs.
 
 #include "check.h"
+#include "check/SceneCheck.h"
 #include "assets/Files.h"
 #include "assets/Preview.h"
 #include "navigation/NavMesh.h"
@@ -9,6 +10,7 @@
 #include "render/Blocks.h"
 #include "render/MeshLibrary.h"
 #include "scene/Camera.h"
+#include "scene/Decals.h"
 #include "scene/History.h"
 #include "scene/Materials.h"
 #include "scene/Prefabs.h"
@@ -455,4 +457,47 @@ void testMaterials() {
     materials::follow(scene, ida);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::cout << "materials: 20,000 users looked at in " << ms << " ms\n";
+}
+
+void testDecals() {
+    PrefabTest t("decals");
+    Scene&     scene = t.scene;
+    // Its +Z along the normal, and the picture upright.
+    for (const glm::vec3& n : {glm::vec3(0, 0, 1), glm::vec3(1, 0, 0), glm::vec3(0, 1, 0), glm::vec3(0, -1, 0), glm::normalize(glm::vec3(1, 2, -3)), glm::vec3(0, 0, -5)}) {
+        const glm::quat q = decals::facing(n);
+        CHECK(glm::distance(q * glm::vec3(0, 0, 1), glm::normalize(n)) < 1e-4f && std::abs(glm::length(q) - 1.0f) < 1e-4f);
+        if (std::abs(glm::normalize(n).y) < 0.9f) CHECK((q * glm::vec3(0, 1, 0)).y > 0.0f && std::abs((q * glm::vec3(1, 0, 0)).y) < 1e-4f);
+    }
+    CHECK(glm::distance(decals::facing({0, 1, 0}, {1, 0, 0}) * glm::vec3(0, 1, 0), glm::vec3(1, 0, 0)) < 1e-4f);
+
+    const auto png = encodePng({16, 8, std::vector<uint8_t>(16 * 8 * 4, 200)});
+    std::ofstream(t.dir / "sign.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    const entt::entity wall = scene.add(PrimitiveType::Cube, {0, 0.5f, 0}), box = scene.add(PrimitiveType::Cube, {5, 0.5f, 0});
+    scene.find<RigidBody>(wall)->type = RigidBody::Type::Static;
+    CHECK(!decals::moves(scene, wall) && decals::moves(scene, box));
+    const entt::entity a = decals::put(scene, {0, 0.5f, 0.5f}, {0, 0, 1}, {0, 1, 0}, wall, t.file("sign.png"), 2.0f, t.problem);
+    CHECK(a != entt::null && t.problem.empty() && scene.parent(a) == entt::null && scene.transform(a).scale == glm::vec3(2, 1, 1) && scene.find<Surface>(a)->colorMap.id >= 0 && decals::carrier(scene, a) == entt::null);
+    const entt::entity b = decals::put(scene, {5, 1, 0}, {0, 1, 0}, {0, 0, -1}, box, "", 1.0f, t.problem);
+    CHECK(scene.parent(b) == box && decals::carrier(scene, b) == box && glm::distance(scene.world(b).position, {5, 1, 0}) < 1e-4f);
+    CHECK(decals::put(scene, {}, {0, 1, 0}, {0, 0, -1}, wall, t.file("none.png"), 1.0f, t.problem) == entt::null && !t.problem.empty());
+
+    // In files.
+    *scene.find<Decal>(a) = {0.5f, 40.0f, 25.0f, -3, true};
+    EntityData  read;
+    std::string warning;
+    SceneJson::read(SceneJson::toJson(scene.data(a), t.dir), read, t.dir, warning);
+    CHECK(warning.empty() && read.get<Decal>() == *scene.find<Decal>(a) && read.get<Surface>() == *scene.find<Surface>(a));
+
+    // One that hangs in the air is found.
+    *scene.find<Decal>(a) = {};
+    const auto findings = [&] {
+        int n = 0;
+        for (const auto& f : check::scene(scene)) n += f.kind == "decal";
+        return n;
+    };
+    CHECK(findings() == 0);
+    scene.transform(a).position = {0, 9, 0};
+    CHECK(findings() == 1);
+    scene.transform(a).position = {5, 0.5f, 0.5f};  // at the box, which moves
+    CHECK(findings() == 1);
 }

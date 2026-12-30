@@ -6,6 +6,7 @@
 #include "render/MeshLibrary.h"
 #include "render/SkyLibrary.h"
 #include "scene/Camera.h"
+#include "scene/Decals.h"
 #include "scene/Scene.h"
 
 #include <imgui.h>
@@ -88,6 +89,9 @@ constexpr VkFormat kShadowFormat    = VK_FORMAT_D32_SFLOAT;
 constexpr int      kShadowPatience  = 300;  // frames until memory is given back
 constexpr float    kOcclusionReach  = 0.6f;  // metres
 constexpr uint32_t kGridX = 16, kGridY = 9, kGridZ = 24, kCellSize = 128 * 4;  // of the light lists
+constexpr uint32_t kDecalCellSize   = 64 * 4;
+constexpr size_t   kMaxDecals       = 1024;  // in the picture at once
+constexpr uint32_t kMoving          = 0x80000000u, kDecalStill = 0xffffffffu, kDecalAll = 0xfffffffeu;
 constexpr uint32_t kNobody          = 0xffffffffu;
 constexpr uint32_t kNoPose          = 0xffffffffu;
 constexpr uint32_t kTimestamps      = 6;
@@ -138,6 +142,13 @@ struct Instance {
     uint32_t   skinOffset;
 };
 static_assert(sizeof(Instance) == 144);
+
+struct GpuDecal {
+    glm::vec4  rotation, position, halfSize, color, params, emissive;
+    glm::uvec4 maps;
+    uint32_t   emissiveMap, target, pad[2];
+};
+static_assert(sizeof(GpuDecal) == 128);
 
 struct CullView {
     glm::vec4 planes[6];
@@ -239,8 +250,9 @@ uint64_t shadowChecksum(const Instance& i, uint32_t command) {
 // Turns the entities into instances.
 class InstanceWriter {
 public:
-    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane)
-        : scene_(scene), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane) {}
+    // `movers`: null if nobody asks for what moves, as there are no decals.
+    InstanceWriter(const GpuScene& scene, const glm::vec3& eye, float pixelsPerUnit, float nearPlane, const Scene* movers)
+        : scene_(scene), movers_(movers), eye_(eye), pixels_(pixelsPerUnit), near_(nearPlane) {}
 
     // The simplest version that is off by less than a pixel in the picture.
     uint32_t lod(uint32_t drawable, const WorldTransform& t, float radius) const {
@@ -289,6 +301,7 @@ public:
         i.radius     = radius(t, mesh, pose);
         i.pose       = pose ? palette : kNoPose;
         i.skinOffset = pose ? scene_.skinOffset(mesh.modelId) : 0;
+        const uint32_t  moving = movers_ && decals::moves(*movers_, e) ? kMoving : 0u;
         const glm::vec4 color(toLinear(s.color), 1.0f);
         if (!s.imported || !mesh.hasMaterials()) {
             i.color       = color;
@@ -296,7 +309,7 @@ public:
             i.extra       = {s.tiling, 0.0f, s.emissive, 0.0f};
             i.maps        = {scene_.textureSlot(s.colorMap.id), scene_.textureSlot(s.metallicRoughnessMap.id),
                              scene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), scene_.textureSlot(s.occlusionMap.id)};
-            i.emissiveMap = scene_.textureSlot(s.emissiveMap.id);
+            i.emissiveMap = scene_.textureSlot(s.emissiveMap.id) | moving;
             if (s.occlusionMap.id >= 0) i.extra.y = 1.0f;
             if (s.emissiveMap.id >= 0) i.emissive = glm::vec4(glm::vec3(s.emissive), 0.0f), i.extra.z = 0.0f;
             return drawables(mesh, surface, [&](uint32_t drawable) { f(i, drawable); });
@@ -311,13 +324,14 @@ public:
             i.extra       = {1.0f, m.occlusionMap >= 0 ? m.occlusionStrength : 0.0f, s.emissive, m.alphaMode == AlphaMode::Blend ? 1.0f : 0.0f};
             i.maps        = {scene_.textureSlot(m.baseColorMap), scene_.textureSlot(m.metallicRoughnessMap),
                              scene_.textureSlot(m.normalMap, GpuScene::kFlatNormal), scene_.textureSlot(m.occlusionMap)};
-            i.emissiveMap = scene_.textureSlot(m.emissiveMap);
+            i.emissiveMap = scene_.textureSlot(m.emissiveMap) | moving;
             f(i, drawable);
         });
     }
 
 private:
     const GpuScene& scene_;
+    const Scene*    movers_;
     glm::vec3       eye_;
     float           pixels_, near_;
 };
@@ -353,7 +367,7 @@ Renderer::~Renderer() {
         vkDestroyFence(d, f.inFlight, nullptr);
         vkDestroySemaphore(d, f.imageAvailable, nullptr);
         vkDestroyQueryPool(d, f.timestamps, nullptr);
-        for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.later, &f.drawn}) ctx_.destroy(*b);
+        for (GpuBuffer* b : {&f.terrains, &f.uniforms, &f.instances, &f.lights, &f.commandTemplate, &f.views, &f.palettes, &f.quads, &f.lines, &f.emitters, &f.births, &f.groups, &f.commands, &f.visible, &f.cells, &f.decals, &f.decalCells, &f.later, &f.drawn}) ctx_.destroy(*b);
     }
     ctx_.destroy(captureBuffer_);
     ctx_.destroy(particleBuffer_);
@@ -453,6 +467,8 @@ void Renderer::createDescriptors() {
         {22, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},              // tufts of grass
         {23, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},             // depth pyramid
         {24, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},             // instances that seem to be hidden
+        {25, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // decals
+        {26, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | kCompute, nullptr},  // decals of each cell
     };
     // Pictures only exist while something needs them.
     std::array<VkDescriptorBindingFlags, std::size(bindings)> flags{};
@@ -468,7 +484,7 @@ void Renderer::createDescriptors() {
 
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
                                               {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * kFramesInFlight},
-                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 18 * kFramesInFlight}};
+                                              {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 20 * kFramesInFlight}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets       = kFramesInFlight;
     pi.poolSizeCount = static_cast<uint32_t>(std::size(poolSizes));
@@ -1207,12 +1223,59 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     }
     const float windTo = glm::radians(env.windDirection);
     ubo.wind   = {std::sin(windTo), -std::cos(windTo), env.wind, std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start_).count(), 3600.0f)};
-    ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), 0, 0, 0);
+
+    // ---- Decals in the picture, the first one on top; the largest ones if there are too many ----
+    struct DecalJob {
+        entt::entity   entity;
+        const Decal*   decal;
+        const Surface* look;
+        float          opacity, importance;
+    };
+    std::vector<DecalJob> decalJobs;
+    for (const auto [e, decal, look] : scene.registry().view<const Decal, const Surface>().each()) {
+        const WorldTransform& t      = world_[e];
+        const float           radius = glm::length(t.scale) * 0.5f, away = std::max(glm::distance(t.position, eye) - radius, 0.0f);
+        const float           opacity = decal.opacity * (decal.distance > 0.0f ? std::clamp((1.0f - away / decal.distance) * 5.0f, 0.0f, 1.0f) : 1.0f);
+        const float           size    = radius / std::max(away, 0.1f);
+        if (opacity <= 0.0f || size * std::abs(proj[1][1]) * static_cast<float>(ext.height) < 1.0f || !view.contains(t.position, radius)) continue;
+        decalJobs.push_back({e, &decal, &look, opacity, size});
+    }
+    if (decalJobs.size() > kMaxDecals) {
+        std::nth_element(decalJobs.begin(), decalJobs.begin() + kMaxDecals, decalJobs.end(), [](const DecalJob& a, const DecalJob& b) { return a.importance > b.importance; });
+        decalJobs.resize(kMaxDecals);
+    }
+    std::sort(decalJobs.begin(), decalJobs.end(), [&](const DecalJob& a, const DecalJob& b) {
+        return a.decal->order != b.decal->order ? a.decal->order > b.decal->order : scene.id(a.entity) > scene.id(b.entity);
+    });
+    if (!decalJobs.empty()) {
+        reserve(frame, frame.decals, 25, decalJobs.size() * sizeof(GpuDecal), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+        reserve(frame, frame.decalCells, 26, VkDeviceSize(kGridX) * kGridY * kGridZ * kDecalCellSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu);
+    }
+    for (size_t n = 0; n < decalJobs.size(); ++n) {
+        const DecalJob&       job = decalJobs[n];
+        const Surface&        s   = *job.look;
+        const WorldTransform& t   = world_[job.entity];
+        const entt::entity    on  = job.decal->moving ? entt::entity{entt::null} : decals::carrier(scene, job.entity);
+        GpuDecal              out{};
+        out.rotation    = {t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w};
+        out.position    = glm::vec4(t.position, job.opacity);
+        out.halfSize    = glm::vec4(glm::max(glm::abs(t.scale) * 0.5f, glm::vec3(1e-4f)), std::cos(glm::radians(job.decal->angle)));
+        out.color       = glm::vec4(toLinear(s.color), s.tiling);
+        out.params      = {s.roughness, s.metallic, s.normalMap.id >= 0 ? 1.0f : 0.0f, s.occlusionMap.id >= 0 ? 1.0f : 0.0f};
+        out.emissive    = s.emissiveMap.id >= 0 ? glm::vec4(glm::vec3(s.emissive), 0.0f) : glm::vec4(0.0f, 0.0f, 0.0f, s.emissive);
+        out.maps        = {gpuScene_.textureSlot(s.colorMap.id), gpuScene_.textureSlot(s.metallicRoughnessMap.id), gpuScene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), gpuScene_.textureSlot(s.occlusionMap.id)};
+        out.emissiveMap = gpuScene_.textureSlot(s.emissiveMap.id);
+        out.target      = job.decal->moving ? kDecalAll : on != entt::null ? entt::to_integral(on) : kDecalStill;
+        std::memcpy(frame.decals.mapped + n * sizeof(GpuDecal), &out, sizeof(out));
+    }
+    frame.stats.decals = static_cast<uint32_t>(decalJobs.size());
+
+    ubo.counts = glm::uvec4(static_cast<uint32_t>(directionalCount), static_cast<uint32_t>(decalJobs.size()), 0, 0);
     std::memcpy(frame.uniforms.mapped, &ubo, sizeof(ubo));
 
     // ---- Objects. First count what there is of each mesh and level of detail, then write the instances ----
     const float          pixels = 0.5f * static_cast<float>(ext.height) * std::abs(proj[1][1]);  // of something of size 1 at a distance of 1
-    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f));
+    const InstanceWriter writer(gpuScene_, eye, pixels, std::max(camera.nearPlane, 0.01f), decalJobs.empty() ? nullptr : &scene);
     const auto&          drawables = gpuScene_.drawables();
     const auto&          registry  = scene.registry();
     const auto*          meshes    = registry.storage<MeshRenderer>();

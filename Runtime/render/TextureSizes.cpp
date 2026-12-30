@@ -110,6 +110,14 @@ void TextureSizes::look(const Scene& scene, const WorldTransforms& world, const 
     everything |= glm::distance(view.eye, eye_) > 5.0f;  // it jumped
     eye_ = view.eye;
     if (everything || at_ == 0 || now_.size() != static_cast<size_t>(TextureLibrary::count())) begin(scene);
+    if (at_ == 0) {
+        for (const auto [e, decal, surface] : registry.view<const Decal, const Surface>().each()) {
+            const WorldTransform& t     = world[e];
+            const glm::vec3       scale = glm::abs(t.scale);
+            const float           pixels = kAhead * view.pixels / std::max(glm::distance(t.position, view.eye) - glm::length(scale) * 0.5f, view.nearPlane);
+            for (const auto* map : surface.maps()) need(map->id, glm::vec2(scale) * pixels / std::max(std::abs(surface.tiling), 1e-3f));
+        }
+    }
     const size_t end = everything ? count : std::min(count, at_ + std::max(kPerFrame, count / 16));
     for (; at_ < end; ++at_) {
         const entt::entity e = meshes->data()[at_];

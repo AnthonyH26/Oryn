@@ -15,6 +15,7 @@ struct RenderStats {
     uint32_t drawn = 0;         // of them, in the picture
     uint32_t drawCalls = 0;     // for the picture
     uint32_t lights = 0;        // that reach into the picture
+    uint32_t decals = 0;        // of them, the same
     uint32_t shadowMaps = 0;    // that had to be drawn again
     uint32_t particles = 0;     // that may be alive
     uint64_t triangles = 0;

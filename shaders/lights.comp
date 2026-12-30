@@ -6,6 +6,7 @@
 layout(local_size_x = 16, local_size_y = 9, local_size_z = 1) in;
 
 layout(std430, set = 0, binding = 6) writeonly buffer Cells { Cell cells[]; };
+layout(std430, set = 0, binding = 26) writeonly buffer DecalCells { DecalCell decalCells[]; };
 
 void main() {
     uvec3 id   = gl_GlobalInvocationID;
@@ -27,4 +28,23 @@ void main() {
         if (dot(d, d) <= lights[i].bounds.w * lights[i].bounds.w) cells[cell].lights[count++] = i;
     }
     cells[cell].count = count;
+
+    // The same with boxes. First seen from each of them: how far away the ball around the cell is.
+    if (frame.counts.y == 0u) return;
+    vec3  middle = vec3(lo + hi, near + far) * 0.5;
+    float reach  = length(vec3(hi, far) - middle);
+    vec3  at     = frame.cameraPos.xyz + frame.cameraRight.xyz * middle.x + frame.cameraUp.xyz * middle.y + frame.cameraForward.xyz * middle.z;
+    uint  found  = 0u;
+    for (uint i = 0u; i < frame.counts.y && found < DECALS_PER_CELL; ++i) {
+        vec3 p = rotate(vec4(-decals[i].rotation.xyz, decals[i].rotation.w), at - decals[i].position.xyz);
+        vec3 d = max(abs(p) - decals[i].halfSize.xyz, 0.0);
+        if (dot(d, d) > reach * reach) continue;
+        // And seen from the camera, where cells are long: how far the box reaches along each axis.
+        vec3 x = rotate(decals[i].rotation, vec3(decals[i].halfSize.x, 0, 0)), y = rotate(decals[i].rotation, vec3(0, decals[i].halfSize.y, 0)), z = rotate(decals[i].rotation, vec3(0, 0, decals[i].halfSize.z));
+        vec3 c = decals[i].position.xyz - frame.cameraPos.xyz;
+        mat3 axes = mat3(frame.cameraRight.xyz, frame.cameraUp.xyz, frame.cameraForward.xyz);
+        vec3 size = abs(x * axes) + abs(y * axes) + abs(z * axes), away = abs(c * axes - middle);
+        if (all(lessThanEqual(away, size + vec3(hi, far) - middle))) decalCells[cell].decals[found++] = i;
+    }
+    decalCells[cell].count = found;
 }

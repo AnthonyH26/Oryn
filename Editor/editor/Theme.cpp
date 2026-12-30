@@ -329,6 +329,10 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 col) {
         case Icon::Terrain:  // two mountains
             poly({{-0.95f, 0.7f}, {-0.25f, -0.65f}, {0.2f, 0.2f}, {0.45f, -0.15f}, {0.95f, 0.7f}}, true);
             break;
+        case Icon::Decal:  // a sheet with a corner that comes off
+            poly({{-0.8f, -0.8f}, {0.8f, -0.8f}, {0.8f, 0.2f}, {0.2f, 0.8f}, {-0.8f, 0.8f}}, true);
+            poly({{0.8f, 0.2f}, {0.2f, 0.2f}, {0.2f, 0.8f}}, false);
+            break;
         case Icon::Agent:  // robot head
             rect(-0.78f, -0.4f, 0.78f, 0.8f);
             line(0, -0.4f, 0, -0.75f);

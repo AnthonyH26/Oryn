@@ -37,6 +37,7 @@ void testBuildingBlocks();
 void testGameTests();     // gametest_tests.cpp
 void testPrefabs();
 void testMaterials();
+void testDecals();
 void testMcp();
 void testGltf();
 void testAssets();
@@ -833,6 +834,7 @@ int main(int argc, char** argv) {
     if (only.empty() || only == "blocks") testBuildingBlocks();
     if (only.empty() || only == "prefabs") testPrefabs();
     if (only.empty() || only == "materials") testMaterials();
+    if (only.empty() || only == "decals") testDecals();
     if (only.empty() || only == "gametests") testGameTests();
         if (only.empty() || only == "mcp") testMcp();
         if (only.empty() || only == "gltf") testGltf();

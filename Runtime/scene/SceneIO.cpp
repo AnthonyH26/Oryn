@@ -139,10 +139,20 @@ template <> constexpr const char* kKey<Scripts>          = "scripts";
 template <> constexpr const char* kKey<NetworkObject>    = "network";
 template <> constexpr const char* kKey<PrefabPart>       = "prefab";
 template <> constexpr const char* kKey<Area>             = "area";
+template <> constexpr const char* kKey<Decal>            = "decal";
 template <> constexpr const char* kKey<Locked>           = "locked";
 
 json toJson(const Area& c, const std::filesystem::path&) { return {{"distance", c.distance}}; }
 void read(const json& j, Area& c, Context&) { SceneJson::read(j, "distance", c.distance, 1.0f, 100000.0f); }
+
+json toJson(const Decal& c, const std::filesystem::path&) { return {{"opacity", c.opacity}, {"angle", c.angle}, {"distance", c.distance}, {"order", c.order}, {"moving", c.moving}}; }
+void read(const json& j, Decal& c, Context&) {
+    SceneJson::read(j, "opacity", c.opacity, 0.0f, 1.0f);
+    SceneJson::read(j, "angle", c.angle, 1.0f, 90.0f);
+    SceneJson::read(j, "distance", c.distance, 0.0f, 100000.0f);
+    if (const auto it = j.find("order"); it != j.end()) c.order = std::clamp(it->get<int>(), -1000, 1000);
+    if (const auto it = j.find("moving"); it != j.end()) c.moving = it->get<bool>();
+}
 
 json toJson(const Locked&, const std::filesystem::path&) { return json::object(); }
 void read(const json&, Locked&, Context&) {}

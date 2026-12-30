@@ -173,7 +173,11 @@ void testMessages() {
     const auto numbers = [&] { std::vector<int> n; for (const auto& h : a.happened) if (h.name == "n" && h.kind == Kind::Message) n.push_back(std::stoi(h.text)); return n; };
     CHECK(wait({&a, &b, &c}, [&] { return numbers().size() == 300; }, 20.0) && std::ranges::is_sorted(numbers()));
     Session::pretend(0, 0.0f);
-    for (int i = 0; i < 12000; ++i) c.session.send(0, false, "flood", "1", why);
+    // In portions: all at once, so many get lost that a Debug build of the library can take minutes to line them up again.
+    for (int i = 0; i < 12000 && c.session.state() == State::Joined; ++i) {
+        c.session.send(0, false, "flood", "1", why);
+        if (i % 500 == 499) wait({&a, &b, &c}, [] { return true; });
+    }
     CHECK(wait({&a, &b, &c}, [&] { return c.session.state() == State::Off; }) && b.session.state() == State::Joined);
 }
 

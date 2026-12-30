@@ -98,6 +98,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Materials**: metallic/roughness with colour, normal, metallic/roughness, occlusion and emissive maps, cut-outs and
   transparency. Use those of the model file, or *Custom* ones with your own textures (PNG, JPEG, TGA, BMP, HDR, KTX2 with Basis Universal).
   Metallic/roughness maps use the glTF layout (green = roughness, blue = metallic); normal maps are +Y up. As a file, many objects share one material; see [below](#levels-prefabs-and-tests).
+- **Decals**: dirt, signs and markings on the surfaces in a box, with all that a material has, also on landscapes. Drag a texture into the view with *Ctrl* held. Attached to something that moves, they cover only that.
 - **Assets panel**: finds all models, textures, sounds and scripts in the asset folder (`assets/`, or that of the project; change it with *Folder...*) and its
   subfolders, with thumbnails. Changes on disk show up within seconds, also in the scene. Thumbnails and details are
   cached in `%LOCALAPPDATA%\Oryn Editor\editor_cache`, which can be deleted at any time; models themselves are read again at each start.
@@ -184,6 +185,7 @@ See also [TODO.md](TODO.md).
 | `AudioListener` | `listener` | The game is heard from here instead of from the camera |
 | `Scripts` | `scripts` | Python files and their values; see [below](#scripts) |
 | `NetworkObject` | `network` | Shared by all players; see [below](#playing-together) |
+| `Decal` | `decal` | Puts the `material` of the entity onto the surfaces within its box, seen along its -Z, instead of a mesh |
 | `PrefabPart` | `prefab` | Which part of which prefab it is, and what is different about it |
 | `Locked` | `locked` | Cannot be changed by accident, with everything beneath it. Finished games leave it out |
 
@@ -532,6 +534,7 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/network/Session.*`, `Packet.h` | Connections between players; reading messages that may be damaged |
 | `Runtime/check/` | Checking a scene for mistakes, and tests of games |
 | `Runtime/render/Blocks.*`, `Runtime/scene/Prefabs.*`, `Runtime/scene/Materials.*` | Stairs, walls and other building blocks; prefabs; materials as files |
+| `Runtime/scene/Decals.*` | Where decals are put and what they cover. They are drawn by `cover()` in `shaders/mesh.frag`, with the lists that `lights.comp` makes for each part of the view |
 | `Runtime/physics/Placement.*` | Where things are in the world, and putting them on or beside each other |
 | `Editor/CommandLine.*` | Building and testing from a terminal |
 | `Editor/editor/Explain.*`, `EditorTests.cpp` | What is drawn into pictures to explain them; the window for tests |

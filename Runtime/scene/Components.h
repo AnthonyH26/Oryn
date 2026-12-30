@@ -595,6 +595,18 @@ struct Area {
     bool operator==(const Area&) const = default;
 };
 
+// Puts the material of the entity onto the surfaces within its box, seen along -Z: dirt, signs, cracks, markings on a road. It needs no mesh, and
+// its color map says with its opacity where something is. If it is attached to something that moves, it only covers that; see Decals.h.
+struct Decal {
+    float opacity  = 1.0f;
+    float angle    = 70.0f;  // degrees: surfaces that are turned away further are not covered, such as the sides of a box on whose top it is
+    float distance = 0.0f;   // metres from which on it is not seen; 0 = never
+    int   order    = 0;      // higher ones cover lower ones
+    bool  moving   = false;  // also covers whatever moves through its box
+
+    bool operator==(const Decal&) const = default;
+};
+
 // In the editor, neither the entity nor what is beneath it can be selected in the viewport, changed or deleted, by agents either, until the user
 // unlocks it. Games don't care.
 struct Locked {
@@ -613,7 +625,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Area, Locked>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Area, Decal, Locked>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {

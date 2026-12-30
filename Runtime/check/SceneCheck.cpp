@@ -8,6 +8,7 @@
 #include "physics/PhysicsWorld.h"
 #include "physics/Placement.h"
 #include "scene/Materials.h"
+#include "scene/Decals.h"
 #include "scene/SceneJson.h"
 #include "ui/GameUi.h"
 
@@ -64,6 +65,26 @@ public:
             if (const auto* p = scene_.find<ParticleEmitter>(e); p && !p->texture.empty() && p->textureId < 0) missing(e, p->texture, "texture");
         }
         if (!scene_.environment.sky.empty() && scene_.environment.skyId < 0) missing(entt::null, scene_.environment.sky, "sky picture");
+    }
+
+    // Those that have nothing in their box.
+    void decals() {
+        for (const auto [e, decal] : scene_.registry().view<const Decal>().each()) {
+            const WorldTransform t = scene_.world(e);
+            const glm::mat3      turn = glm::mat3_cast(t.rotation);
+            glm::vec3            reach(0.0f);
+            for (int axis = 0; axis < 3; ++axis) reach += glm::abs(turn[axis] * t.scale[axis] * 0.5f);
+            const entt::entity on = ::decals::carrier(scene_, e);
+            const auto touches = [&](entt::entity x) {
+                if (!decal.moving && (on != entt::null ? x != on : ::decals::moves(scene_, x))) return false;
+                const auto box = placement::box(scene_, x, false);
+                return box && glm::all(glm::lessThanEqual(box->low, t.position + reach + 0.001f)) && glm::all(glm::greaterThanEqual(box->high, t.position - reach - 0.001f));
+            };
+            bool any = decal.moving;
+            for (const entt::entity x : scene_.registry().view<const MeshRenderer>()) if (any || (any = touches(x))) break;
+            for (const entt::entity x : scene_.registry().view<const Terrain>()) if (any || (any = touches(x))) break;
+            if (!any) add(Level::Warning, "decal", e, name(e) + " is on nothing: no surface is within its box. Things that move are only covered if it is attached to them, or with \"moving\"");
+        }
     }
 
     void references() {
@@ -245,6 +266,7 @@ std::vector<Finding> scene(const Scene& scene, const std::function<const scripti
     const PhysicsWorld world(scene);
     c.files();
     c.references();
+    c.decals();
     if (describe) c.scripts(describe);
     c.light();
     c.bodies(world);

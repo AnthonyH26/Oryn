@@ -10,6 +10,7 @@
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
 #include "scene/Materials.h"
+#include "scene/Decals.h"
 #include "scene/Prefabs.h"
 #include "runtime/Runtime.h"
 #include "runtime/SavedGames.h"
@@ -233,6 +234,7 @@ json makeEntityProperties() {
             {"space", choice("What the given position, rotation and scale are relative to: local (default) = the parent, if any; world", {"local", "world"})},
             {"position", vector3("Centre in metres. An object of height h rests on the ground at y = h/2")},
             {"rotation", vector3("Euler angles in degrees")},
+            {"facing", vector3("Instead of rotation: direction in which its +Z points, with +Y as far up as possible. For a decal, the normal of the surface from raycast")},
             {"rest", {{"type", {"boolean", "string", "integer"}}, {"description", "Instead of calculating the height: true lets it down (or lifts it) onto what is below it; a name or id puts it on top of that entity, in the middle unless position is given. Uses the boxes and bodies of everything beneath it, too"}}},
             {"beside", {{"type", {"string", "integer"}}, {"description", "Name or id of an entity to put it flush with, on the given side; standing equally low and centred along that side, unless position is given. Can be combined with rest: true"}}},
             {"side", choice("Of the world, for beside. Default +x", {"+x", "-x", "+y", "-y", "+z", "-z"})},
@@ -378,6 +380,10 @@ json makeEntityProperties() {
                  {"additive", flag("true: adds its light to what is behind it, like fire; false: covers it, like smoke")}, {"lit", flag("By the lights of the scene; without any it is black")},
                  {"detail", number("0 = smooth and round, 1 = ragged", 0, 1)}, {"attached", flag("The particles move along with the entity")},
                  {"texture", text("Image file instead of the round spot; paths work as for `model`; \"\" = none")}})},
+            {"decal", component("Puts the material of the entity onto the surfaces within its box, without a mesh: dirt, signs, cracks, markings. The colorMap says with its opacity where something is. Position: a point of the surface, facing: its normal (see raycast), "
+                                "scale: width, height and depth of the box in metres, default [1, 1, 0.5]. With a parent that moves, it only covers that",
+                {{"opacity", number("Default 1", 0, 1)}, {"angle", number("Degrees, default 70: surfaces that are turned away further are not covered", 1, 90)}, {"distance", number("Metres from which on it is not seen; 0 (default) = never", 0, 100000)},
+                 {"order", {{"type", "integer"}, {"minimum", -1000}, {"maximum", 1000}, {"description", "Higher ones cover lower ones. Default 0"}}}, {"moving", flag("Also covers whatever moves through its box, such as players. Default false")}})},
             {"area", component("For large worlds: in a game, what is beneath this entity is only in the scene while the camera or a player is near; its files are loaded in the background, and freed afterwards. Its scripts pause meanwhile and keep their values. The editor always shows everything. The tool `split_into_areas` makes them for a whole scene",
                 {{"distance", number("Metres from the outermost things in it, default 150", 1, 100000)}})},
             {"terrain", component("Ground with hills and several materials, around the entity. A new one is flat and 255 m long, and gets a static rigidBody. The tool `terrain` shapes and paints it",
@@ -829,7 +835,7 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
                 {"gpuMs", {{"total", ms(r.gpuMs)}, {"culling", ms(r.gpuCullMs)}, {"shadows", ms(r.gpuShadowMs)}, {"scene", ms(r.gpuSceneMs)}, {"effects", ms(r.gpuEffectsMs)}}},
                 {"picture", {{"quality", p.quality}, {"width", p.width}, {"height", p.height}, {"antiAliasing", p.samples}}},
                 {"objects", r.objects}, {"objectsDrawn", r.drawn}, {"trianglesDrawn", r.triangles}, {"drawCalls", r.drawCalls},
-                {"particles", r.particles}, {"lightsInView", r.lights}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
+                {"particles", r.particles}, {"lightsInView", r.lights}, {"decalsInView", r.decals}, {"shadowMapsRedrawn", r.shadowMaps}, {"cpuThreads", p.threads},
                 {"memoryMB", {{"ram", mb(p.processMemory)}, {"gpuUsed", mb(r.gpuMemoryUsed)}, {"gpuReserved", mb(r.gpuMemoryReserved)}, {"gpuAllocations", r.gpuAllocations},
                                {"textures", mb(r.textureMemory)}, {"texturesInFullSize", mb(r.textureMemoryWhole)}}}};
     }
@@ -1125,6 +1131,16 @@ entt::entity AgentTools::findEntity(const json& ref) const {
 }
 
 json AgentTools::resolveTarget(json item) const {
+    if (const auto f = item.find("facing"); f != item.end()) {
+        if (item.contains("rotation")) throw std::runtime_error("give either \"rotation\" or \"facing\"");
+        glm::vec3 to(0.0f);
+        SceneJson::read(item, "facing", to);
+        if (glm::dot(to, to) < 1e-12f) throw std::runtime_error("\"facing\" must be a direction");
+        Transform t;
+        t.setFromMatrix(glm::mat4_cast(decals::facing(to)));
+        item["rotation"] = SceneJson::toJson(t.rotation);
+        item.erase("facing");
+    }
     auto resolve = [&](json& owner) {
         const auto target = owner.is_object() ? owner.find("target") : owner.end();
         if (owner.is_object() && target != owner.end() && !target->is_null()) *target = host_.scene().id(findEntity(*target));
@@ -1333,8 +1349,14 @@ entt::entity AgentTools::makeEntity(const json& description, const std::filesyst
         else e = scene.add(mesh->shape, host_.freeSpot(plane ? 2.9f : 0.92f) + glm::vec3(0, plane ? 0.001f : 0.5f, 0));
     } else if (human >= 0) {
         e = scene.addModel(human, host_.freeSpot(0.6f), "Player");
+    } else if (given("decal")) {
+        Transform t;
+        t.position = host_.freeSpot(0.6f);
+        t.rotation = {-90.0f, 0.0f, 0.0f};
+        t.scale    = {1.0f, 1.0f, 0.5f};
+        e          = scene.addDecal(t);
     } else if (given("material")) {
-        throw std::runtime_error("a material needs a mesh");
+        throw std::runtime_error("a material needs a mesh or a decal");
     } else if (given("player")) {
         e = scene.addPlayer(host_.freeSpot(0.6f) + glm::vec3(0, 0.5f, 0));
     } else if (given("light")) {

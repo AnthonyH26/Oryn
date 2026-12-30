@@ -424,7 +424,7 @@ void testParty() {
         {"player": "Ben", "expect": {"event": "log", "text": "party 1 False"}},
         {"player": "Ben", "click": "Vote"},
         {"until": {"event": "log", "text": "vote yes of 2"}, "seconds": 1})");
-    if (!r.problem.empty()) std::printf("%s\n", r.problem.c_str());
+    if (!r.problem.empty() || r.gameSeconds <= 1.5f || r.seconds >= 15.0f || r.log.size() <= 3) std::printf("problem \"%s\", %.2f s in the game, %.2f s, %zu lines\n", r.problem.c_str(), r.gameSeconds, r.seconds, r.log.size());
     CHECK(r.problem.empty() && r.gameSeconds > 1.5f && r.seconds < 15.0f && r.log.size() > 3);
     r = test(both, R"({"player": "Ben", "expect": {"entity": "Nobody", "exists": true}})");
     CHECK(r.step == 1 && r.problem.find("for Ben, ") != std::string::npos);

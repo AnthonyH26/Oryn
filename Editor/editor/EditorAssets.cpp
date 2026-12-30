@@ -13,6 +13,7 @@
 #include "editor/ThumbnailAtlas.h"
 #include "render/MeshLibrary.h"
 #include "scene/Materials.h"
+#include "scene/Decals.h"
 #include "scene/Prefabs.h"
 #include "render/SkyLibrary.h"
 #include "render/TextureLibrary.h"
@@ -365,6 +366,42 @@ glm::vec3 Editor::dropPoint(const glm::vec2& mouse) const {
     return p;
 }
 
+void Editor::addDecal(const std::string& path, const glm::vec2* mouse) {
+    const ImGuiIO&  io = ImGui::GetIO();
+    const glm::vec2 middle(viewportPos_.x + viewportSize_.x * 0.5f, viewportPos_.y + viewportSize_.y * 0.5f), at = mouse ? *mouse : middle;
+    // How a surface is turned follows from places right beside each other on it.
+    entt::entity    on = entt::null;
+    const auto      hit = [&](const glm::vec2& p, glm::vec3& point) {
+        const Ray ray = camera_.screenRay(p, {io.DisplaySize.x, io.DisplaySize.y});
+        float     t   = 0.0f;
+        const entt::entity e = pickMesh(p, &t);
+        point = ray.origin + ray.direction * t;
+        return e;
+    };
+    glm::vec3 point = dropPoint(at), normal(0.0f, 1.0f, 0.0f), first;
+    if (on = hit(at, first); on != entt::null) {
+        point = first;
+        const glm::vec3 eye = camera_.position();
+        for (const float step : {1.0f, -1.0f}) {
+            glm::vec3 a, b;
+            if (hit(at + glm::vec2(step, 0), a) != on || hit(at + glm::vec2(0, step), b) != on) continue;
+            const glm::vec3 n = glm::cross(a - first, b - first);
+            if (glm::dot(n, n) < 1e-20f) continue;
+            normal = glm::normalize(n);
+            if (glm::dot(normal, eye - point) < 0.0f) normal = -normal;
+            break;
+        }
+    }
+    // On the ground, its top is away from the viewer.
+    const glm::vec3    ahead = camera_.target - camera_.position();
+    const glm::vec3    up    = std::abs(normal.y) > 0.9f ? glm::vec3(ahead.x, 0.0f, ahead.z) : glm::vec3(0.0f, 1.0f, 0.0f);
+    std::string        error;
+    const entt::entity e = decals::put(scene_, point, normal, up, on, path, 1.0f, error);
+    if (e == entt::null) return notify("Could not load " + files::fileName(path) + ": " + error, true);
+    scene_.selected = e;
+    notify(path.empty() ? "Choose a picture as its color map" : files::fileName(path) + " is a decal" + (on == entt::null ? "" : " on " + scene_.name(on)) + " now");
+}
+
 void Editor::setSky(const std::string& path) {
     Environment& env = scene_.environment;
     std::string  error;
@@ -434,6 +471,8 @@ void Editor::dropAsset(const std::string& path, const glm::vec2& mouse) {
         if (entity == entt::null) return notify("Drop scripts onto an object", true);
         scene_.selected = entity;
         addScript(entity, path);
+    } else if (isTextureFile(path) && ImGui::GetIO().KeyCtrl) {
+        addDecal(path, &mouse);
     } else if (isTextureFile(path)) {
         const entt::entity entity = pickMesh(mouse, nullptr);
         if (entity == entt::null && files::extension(path) == ".hdr") return setSky(path);
@@ -472,6 +511,12 @@ void Editor::handleDrops() {
 
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     dl->AddRect(ImVec2(viewportPos_.x, viewportPos_.y), ImVec2(viewportPos_.x + viewportSize_.x, viewportPos_.y + viewportSize_.y), ui::color::kAccent, 0.0f, 0, ui::px(2));
+    if (isTextureFile(path)) {
+        const char* const text = ImGui::GetIO().KeyCtrl ? "Puts a decal here" : "Texture of the whole object. With Ctrl: a decal at this place";
+        const ImVec2      size = ImGui::CalcTextSize(text), at2(viewportPos_.x + (viewportSize_.x - size.x) * 0.5f, viewportPos_.y + viewportSize_.y - size.y - ui::px(16));
+        dl->AddRectFilled(ImVec2(at2.x - ui::px(10), at2.y - ui::px(6)), ImVec2(at2.x + size.x + ui::px(10), at2.y + size.y + ui::px(6)), IM_COL32(20, 21, 25, 200), ui::px(6));
+        dl->AddText(at2, ui::color::kText, text);
+    }
     if (!isModelFile(path)) return;
     // The footprint the model will have.
     const AssetInfo* info   = assets_->find(path);
@@ -648,6 +693,7 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
             if (!a.preview.onlyClips() && ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
             if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) addClipFile(scene_.selected, a.path);
         } else {
+            if (ImGui::MenuItem("Add as a decal", nullptr, false, !playing())) addDecal(a.path, nullptr);
             for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) {
                 const auto slot = static_cast<TextureSlot>(i);
                 if (ImGui::MenuItem((std::string("Use as ") + textureSlotName(slot) + " texture").c_str(), nullptr, false, canApply)) applyTexture(scene_.selected, slot, a.path);

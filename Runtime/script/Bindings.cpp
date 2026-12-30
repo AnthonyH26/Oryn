@@ -120,6 +120,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
                    "end_size", "stretch", "spin", "color", "end_color", "opacity", "fade_in", "brightness", "additive", "lit", "detail", "attached", "texture"}},
     {"terrain", {"tiles", "spacing", "layers", "plants"}},
     {"area", {"distance"}},
+    {"decal", {"opacity", "angle", "distance", "order", "moving"}},
     {"scripts", {"files"}},
     {"network", {"movement", "animation", "owner", "stays"}}};
 
