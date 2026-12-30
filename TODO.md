@@ -197,5 +197,4 @@ Done: checking a scene for mistakes; pictures from any place, with names, boxes,
 walls with openings and outlines; prefabs, with pictures of them; copies in rows and grids; tests of games; building and testing without a window; locking; outlines and undo for what agents have changed.
 
 - [ ] **Prefabs within prefabs**: a copy inside of another prefab becomes ordinary parts there, and no longer follows its own file.
-- [ ] **Tests with several players**: a test plays one game, without connections.
 - [ ] **Agents without the editor's window** still need a graphics card. Only `--build` and `--test` do without one.
