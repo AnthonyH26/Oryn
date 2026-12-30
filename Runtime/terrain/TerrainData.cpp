@@ -82,10 +82,7 @@ void scatter(TerrainData& g, const std::vector<float>& all) {
 
 // Drops of water that run downhill, take earth with them where they are fast and leave it where they are slow.
 void erode(std::vector<float>& h, int side, float spacing, float amount, uint32_t seed) {
-    std::mt19937 random(seed);
-    const auto   part  = [&] { return static_cast<float>(random()) / 4294967296.0f; };
-    const auto   drops = static_cast<size_t>(static_cast<float>(side) * static_cast<float>(side) * 0.6f * amount);
-    const auto   at    = [&](int x, int z) -> float& { return h[static_cast<size_t>(z) * static_cast<size_t>(side) + static_cast<size_t>(x)]; };
+    const auto at = [&](int x, int z) -> float& { return h[static_cast<size_t>(z) * static_cast<size_t>(side) + static_cast<size_t>(x)]; };
     // Slopes count, not heights, so that the size of the grid makes no difference.
     struct Here {
         float     height;
@@ -103,10 +100,11 @@ void erode(std::vector<float>& h, int side, float spacing, float amount, uint32_
         at(x, z) += earth * (1 - u) * (1 - v), at(x + 1, z) += earth * u * (1 - v), at(x, z + 1) += earth * (1 - u) * v, at(x + 1, z + 1) += earth * u * v;
     };
     const float edge = static_cast<float>(side) - 2.01f;
-    for (size_t n = 0; n < drops; ++n) {
-        glm::vec2 p(1.0f + part() * (edge - 1.0f), 1.0f + part() * (edge - 1.0f)), way(0.0f);
+    constexpr int kSteps = 48;
+    const auto    run = [&](glm::vec2 p) {
+        glm::vec2 way(0.0f);
         float     speed = 1.0f, water = 1.0f, earth = 0.0f;
-        for (int step = 0; step < 48; ++step) {
+        for (int step = 0; step < kSteps; ++step) {
             const Here here = look(p);
             way             = way * 0.05f - here.slope * 0.95f;
             const float length = glm::length(way);
@@ -133,6 +131,31 @@ void erode(std::vector<float>& h, int side, float spacing, float amount, uint32_
             water *= 0.97f;
             p = next;
         }
+    };
+    // On all cores, with the same result each time: blocks that rain at the same time are so far from each other that no drop of one gets to where one of another does.
+    // Each block gets its rain a little at a time, so that none has all of it before its neighbours.
+    constexpr int kBlock = 128, kRounds = 4;
+    static_assert(kBlock > 2 * (kSteps + 3));
+    const int                 blocks = (side + kBlock - 1) / kBlock;
+    std::vector<std::mt19937> random;
+    for (int i = 0; i < blocks * blocks; ++i) random.emplace_back(noise::hash(i, 0, seed));
+    for (int turn = 0; turn < kRounds * 4; ++turn) {
+        std::vector<int> now;
+        for (int i = 0; i < blocks * blocks; ++i) if (i % blocks % 2 + i / blocks % 2 * 2 == turn % 4) now.push_back(i);
+        jobs::parallelFor(now.size(), 1, [&](size_t begin, size_t end) {
+            for (size_t k = begin; k < end; ++k) {
+                std::mt19937&   own  = random[static_cast<size_t>(now[k])];
+                const auto      part = [&] { return static_cast<float>(own()) / 4294967296.0f; };
+                const glm::vec2 low  = glm::max(glm::vec2(now[k] % blocks, now[k] / blocks) * static_cast<float>(kBlock), glm::vec2(1.0f));
+                const glm::vec2 high = glm::min(glm::vec2(now[k] % blocks + 1, now[k] / blocks + 1) * static_cast<float>(kBlock), glm::vec2(edge));
+                if (high.x <= low.x || high.y <= low.y) continue;
+                const auto drops = static_cast<size_t>((high.x - low.x) * (high.y - low.y) * 0.6f * amount / static_cast<float>(kRounds) + part());
+                for (size_t n = 0; n < drops; ++n) {
+                    const float x = part(), z = part();
+                    run(glm::mix(low, high, glm::vec2(x, z)));
+                }
+            }
+        });
     }
 }
 
@@ -410,13 +433,14 @@ TerrainPtr terrain::paint(const TerrainPtr& ground, const Rule& r) {
             const int  tx = static_cast<int>(i) % old.tiles * kTile, tz = static_cast<int>(i) / old.tiles * kTile;
             auto       tile    = std::make_shared<TerrainData::Paint>();
             bool       changed = false;
+            noise::Cells cells;
             for (int z = 0; z < kTile; ++z) for (int x = 0; x < kTile; ++x) {
                 const TerrainData::Weights now = old.weights(tx + x, tz + z);
                 const float dx = old.height(tx + x + 1, tz + z) - old.height(tx + x - 1, tz + z), dz = old.height(tx + x, tz + z + 1) - old.height(tx + x, tz + z - 1);
                 const float slope = glm::degrees(std::atan(std::sqrt(dx * dx + dz * dz) / (2.0f * old.spacing)));
                 float       k     = within(slope, r.minSlope, r.maxSlope, 5.0f) * within(old.height(tx + x, tz + z), r.minHeight, r.maxHeight, softHeight) * std::clamp(r.strength, 0.0f, 1.0f);
                 if (r.patches < 1.0f && k > 0.0f) {
-                    const float n = noise::layered(old.toPlace(glm::vec2(tx + x, tz + z)) / 18.0f, r.seed, 4, 0.55f);
+                    const float n = noise::layered(old.toPlace(glm::vec2(tx + x, tz + z)) / 18.0f, r.seed, 4, 0.55f, 0.0f, cells);
                     k *= glm::smoothstep(-0.08f, 0.08f, n - (0.5f - std::clamp(r.patches, 0.0f, 1.0f)) * 1.1f);
                 }
                 std::array<float, TerrainData::kLayers> next{};
@@ -441,9 +465,10 @@ TerrainPtr terrain::landscape(const TerrainPtr& ground, const Landscape& what) {
     const int          octaves = std::clamp(static_cast<int>(std::log2(hills / made->spacing)) - 1, 1, 9);
     const float        gain    = glm::mix(0.25f, 0.65f, std::clamp(what.roughness, 0.0f, 1.0f));
     jobs::parallelFor(static_cast<size_t>(side), 16, [&](size_t begin, size_t end) {
+        noise::Cells cells;
         for (size_t z = begin; z < end; ++z) for (int x = 0; x < side; ++x) {
             const glm::vec2 p = made->toPlace(glm::vec2(x, static_cast<float>(z)));
-            all[z * static_cast<size_t>(side) + static_cast<size_t>(x)] = noise::layered(p / hills + 17.3f, what.seed, octaves, gain, std::clamp(what.ridges, 0.0f, 1.0f)) * what.height * 0.7f;
+            all[z * static_cast<size_t>(side) + static_cast<size_t>(x)] = noise::layered(p / hills + 17.3f, what.seed, octaves, gain, std::clamp(what.ridges, 0.0f, 1.0f), cells) * what.height * 0.7f;
         }
     });
     if (what.erosion > 0.0f && what.height != 0.0f) erode(all, side, made->spacing, std::min(what.erosion, 1.0f), what.seed);

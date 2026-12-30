@@ -2,6 +2,7 @@
 #include "assets/Files.h"
 #include "assets/Image.h"
 #include "check.h"
+#include "core/Noise.h"
 #include "navigation/NavMesh.h"
 #include "physics/PhysicsWorld.h"
 #include "physics/Placement.h"
@@ -466,8 +467,37 @@ void testSpeed() {
 
 }  // namespace
 
+// How long it takes to make a landscape of 2048 x 2048 samples, to save and to load it: engine_tests benchTerrain.
+void benchTerrain() {
+    const auto ms = [](const auto& f) {
+        double best = 1e9;
+        for (int i = 0; i < 3; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            f();
+            best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        return best;
+    };
+    const TerrainPtr   flat = terrain::flat(32, 1.0f);
+    terrain::Landscape what;
+    what.erosion = 0.0f;
+    std::cout << "without rain: " << ms([&] { terrain::landscape(flat, what); }) << " ms\n";
+    what.erosion = 1.0f;
+    TerrainPtr made;
+    std::cout << "with rain: " << ms([&] { made = terrain::landscape(flat, what); }) << " ms\n";
+}
+
 void testTerrain() {
     std::cout << "terrain\n";
+    {  // plants stand where these numbers say, so they must never change
+        noise::Cells cells;
+        bool         same = true;
+        for (int i = 0; i < 20000; ++i) {
+            const glm::vec2 p(static_cast<float>(i % 200) * 0.137f - 9.0f, static_cast<float>(i / 200) * 0.21f - 7.0f);
+            same &= noise::layered(p, 7, 6, 0.5f, 0.3f) == noise::layered(p, 7, 6, 0.5f, 0.3f, cells);
+        }
+        CHECK(same && noise::smooth({0.3f, 0.6f}, 9) == -0.188340813f && noise::layered({12.34f, -5.6f}, 7, 5, 0.5f, 0.25f) == 0.197033048f);
+    }
     testBrushes();
     testRays();
     testWhole();

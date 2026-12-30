@@ -1128,6 +1128,7 @@ void testNetwork();       // network_tests.cpp
 void benchAreas();
 void benchPile();
 void testAreas();                      // area_tests.cpp
+void benchTerrain();
 void testTerrain();                    // terrain_tests.cpp
 void testPlayers(const char* suite);  // players_tests.cpp
 void benchPlayers();
@@ -1192,6 +1193,7 @@ int main(int argc, char** argv) {
         if (only.empty() || only == "measuring") testMeasuring();
         if (only.empty() || only == "examples") testExamples();
         if (only.empty() || only == "tools") testTools();
+    if (only == "benchTerrain") benchTerrain();
     if (only.empty() || only == "terrain") testTerrain();
     if (only.empty() || only == "areas") testAreas();
     if (only == "benchAreas") benchAreas();
