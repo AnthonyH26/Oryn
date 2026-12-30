@@ -72,7 +72,7 @@ std::vector<GameUi::Line> GameUi::split(const std::string& text, float size, flo
 std::vector<entt::entity> GameUi::childrenOf(const Scene& scene, entt::entity e) const {
     std::vector<entt::entity> out;
     const auto all = scene.subtree(e);
-    for (size_t i = 1; i < all.size(); i += scene.subtree(all[i]).size()) if (const UiElement* el = scene.find<UiElement>(all[i]); el && el->visible) out.push_back(all[i]);
+    for (size_t i = 1; i < all.size(); i += scene.subtree(all[i]).size()) if (const UiElement* el = scene.find<UiElement>(all[i]); el && el->visible && !(veil && scene.has<Hidden>(all[i]))) out.push_back(all[i]);
     const bool ordered = std::all_of(out.begin(), out.end(), [&](entt::entity c) { return scene.find<UiElement>(c)->order == 0; });
     if (ordered) return out;
     std::stable_sort(out.begin(), out.end(), [&](entt::entity a, entt::entity b) { return scene.find<UiElement>(a)->order < scene.find<UiElement>(b)->order; });
@@ -170,7 +170,7 @@ void GameUi::layout(const Scene& scene, const glm::vec2& pixels) {
     // Those that are not in another one belong to the screen.
     roots_.clear();
     for (const entt::entity e : view) {
-        if (!scene.find<UiElement>(e)->visible || scene.depth(e) > kDeepest) continue;
+        if (!scene.find<UiElement>(e)->visible || (veil && scene.hidden(e)) || scene.depth(e) > kDeepest) continue;
         const entt::entity parent = scene.parent(e);
         if (parent == entt::null || !scene.has<UiElement>(parent)) roots_.push_back(e);
     }

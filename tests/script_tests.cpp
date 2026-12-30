@@ -403,7 +403,7 @@ class Parity(Script):
     for (const auto& t : AgentTools::definitions()) {
         if (t["name"] != "create_entities") continue;
         for (const auto& [key, schema] : t["inputSchema"]["properties"]["entities"]["items"]["properties"].items()) {
-            if (key == "parent" || !schema.contains("properties")) continue;
+            if (key == "parent" || key == "hidden" || !schema.contains("properties")) continue;  // only the editor hides something
             auto snake = [](const std::string& s) { std::string out; for (const char c : s) { if (std::isupper(static_cast<unsigned char>(c))) out += '_'; out += static_cast<char>(std::tolower(static_cast<unsigned char>(c))); } return out; };
             known += snake(key);
             for (const auto& [name, unused] : schema["properties"].items()) known += " " + snake(name);

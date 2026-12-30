@@ -40,6 +40,7 @@ public:
         uint32_t  emitter = 0;  // index in Frame::emitters
         glm::vec3 center{0.0f}, position{0.0f};
         float     radius = 0.0f;  // of a sphere around all of them
+        EntityId  entity = 0;
     };
     struct Frame {
         std::vector<Emitter>    emitters;  // textures are ids of the TextureLibrary, not yet places in the shader's table

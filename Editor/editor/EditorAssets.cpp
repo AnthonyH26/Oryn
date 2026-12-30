@@ -676,9 +676,9 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         if (a.type == AssetType::Model) addModelFile(a.path, nullptr);
         else if (a.type == AssetType::Prefab) placePrefab(a.path, nullptr);
         else if (a.type == AssetType::Material) {
-            if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyMaterial(scene_.selected, a.path);
+            if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) changeSelected([&] { applyMaterial(scene_.selected, a.path); });
             else notify("Select an object first, or drag the material onto one", true);
-        } else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) applyTexture(scene_.selected, guessTextureSlot(a.path), a.path);
+        } else if (scene_.selected != entt::null && scene_.has<MeshRenderer>(scene_.selected)) changeSelected([&] { applyTexture(scene_.selected, guessTextureSlot(a.path), a.path); });
         else notify("Select an object first, or drag the texture onto one", true);
     }
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ui::px(8), ui::px(7)));
@@ -703,22 +703,22 @@ void Editor::drawAssetTile(const AssetInfo& a, ImVec2 size) {
         if (sound) {
             if (ImGui::MenuItem(listenVoice_ && listenPath_ == a.path ? "Stop" : "Listen")) listen(a.path);
             if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addSoundFile(a.path, nullptr);
-            if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) useSound(scene_.selected, a.path);
+            if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) changeSelected([&] { useSound(scene_.selected, a.path); });
         } else if (script) {
             if (ImGui::MenuItem("Edit")) openScript(a.path);
-            if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) addScript(scene_.selected, a.path);
+            if (ImGui::MenuItem("Use for the selected object", nullptr, false, !playing() && scene_.selected != entt::null)) changeSelected([&] { addScript(scene_.selected, a.path); });
         } else if (a.type == AssetType::Prefab) {
             if (ImGui::MenuItem("Add to scene", nullptr, false, !playing())) placePrefab(a.path, nullptr);
         } else if (a.type == AssetType::Material) {
-            if (ImGui::MenuItem("Use for the selected object", nullptr, false, canApply)) applyMaterial(scene_.selected, a.path);
+            if (ImGui::MenuItem("Use for the selected object", nullptr, false, canApply)) changeSelected([&] { applyMaterial(scene_.selected, a.path); });
         } else if (a.type == AssetType::Model) {
             if (!a.preview.onlyClips() && ImGui::MenuItem("Add to scene", nullptr, false, !playing())) addModelFile(a.path, nullptr);
-            if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) addClipFile(scene_.selected, a.path);
+            if (!a.preview.clips.empty() && ImGui::MenuItem("Use its animations for the selected object", nullptr, false, canApply)) changeSelected([&] { addClipFile(scene_.selected, a.path); });
         } else {
             if (ImGui::MenuItem("Add as a decal", nullptr, false, !playing())) addDecal(a.path, nullptr);
             for (int i = 0; i < static_cast<int>(TextureSlot::Count); ++i) {
                 const auto slot = static_cast<TextureSlot>(i);
-                if (ImGui::MenuItem((std::string("Use as ") + textureSlotName(slot) + " texture").c_str(), nullptr, false, canApply)) applyTexture(scene_.selected, slot, a.path);
+                if (ImGui::MenuItem((std::string("Use as ") + textureSlotName(slot) + " texture").c_str(), nullptr, false, canApply)) changeSelected([&] { applyTexture(scene_.selected, slot, a.path); });
             }
         }
         if (ImGui::MenuItem("Copy path")) ImGui::SetClipboardText(a.path.c_str());

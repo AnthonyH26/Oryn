@@ -8,11 +8,13 @@
 #include "check/SceneCheck.h"
 #include "core/InputDevices.h"
 #include "physics/BodyOutlines.h"
+#include "physics/Placement.h"
 #include "render/Renderer.h"
 #include "render/VkCommon.h"
 #include "ui/GameUi.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
+#include "scene/Editing.h"
 #include "scene/History.h"
 #include "scene/Scene.h"
 #include "core/Process.h"
@@ -22,7 +24,9 @@
 
 #include <glm/glm.hpp>
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -101,6 +105,26 @@ private:
     void saveTest();
     void updateTests();  // what the program that runs them has to tell
     void removeSelected();  // unless it is locked
+    // Several entities at once: EditorSelection.cpp.
+    void changeSelected(const std::function<void()>& change);  // what this does to the first one is done to the others, too
+    void selectAll();
+    void duplicateSelected();
+    void copySelected(bool cut);
+    void paste();
+    void groupSelected();
+    void hideSelected();
+    void lockSelected();
+    void clickInViewport();
+    bool selectInBox();  // true while the mouse is used for it
+    void startLining(const std::vector<entt::entity>& tops);
+    void drawGuides();
+    glm::vec3 lined(const glm::vec3& to, const glm::mat4& proj);
+    bool searching() const { return search_.find_first_not_of(' ') != std::string::npos; }
+    bool found(entt::entity e, const std::vector<std::string>& words) const;
+    void clickRow(entt::entity e);
+    void moveDragged(entt::entity parent, entt::entity before);
+    void drawUndoList();
+    void inspect();
     void drawAgentChanges(std::vector<DebugLine>& lines);  // what agents have just changed
     float agentGlow(EntityId id) const;  // 1 at once, 0 after a few seconds and for everything else
     void drawRepeat();  // copies in a row or grid
@@ -229,6 +253,7 @@ private:
     void        askAboutScripts() override;
     bool        undoEdit() override;
     bool        redoEdit() override;
+    History*    undoHistory() override { return playing() ? nullptr : &history_; }
     std::string sceneFile() const override { return scenePath_; }
     bool        hasUnsavedChanges() const override { return isDirty(); }
     void        newScene() override;
@@ -348,6 +373,23 @@ private:
     GizmoOp gizmoOp_     = GizmoOp::Translate;
     bool    gizmoLocal_  = false;
     bool    snapEnabled_ = false;
+    bool    lineUp_      = true;
+    struct Lining {  // while something is dragged
+        glm::vec3             from{0.0f};  // where the first one was
+        WorldBox              box;         // around all of it, there
+        std::vector<WorldBox> others;
+        std::vector<editing::Guide> guides;  // that it is level with now
+    };
+    std::optional<Lining>    lining_;
+    std::optional<glm::vec2> boxFrom_;  // while the left button is held after a click into the view
+    bool                     boxDrawn_ = false;
+    std::vector<EntityId>    boxBase_;  // what stays selected
+    editing::Copied          copied_;
+    std::string              copiedText_;  // what the clipboard has if copied_ is what was copied last
+    std::string              search_, rowsSearch_;
+    double                   rowsTime_  = 0.0;
+    bool                     showUndo_  = false;
+    size_t                   undoShown_ = 0;
     float   snapMove_    = 0.5f;
     float   snapAngle_   = 15.0f;
     float   snapScale_   = 0.25f;

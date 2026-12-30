@@ -136,7 +136,7 @@ private:
             } catch (const std::exception& e) {
                 throw std::runtime_error("the scene " + s + " cannot be read: " + e.what());
             }
-            for (json& e : scene["entities"]) if (e.is_object()) e.erase("prefab"), e.erase("locked");  // the copies are complete
+            for (json& e : scene["entities"]) if (e.is_object()) e.erase("prefab"), e.erase("locked"), e.erase("hidden");  // the copies are complete
             useFiles(scene, path, s);
             scenes_[s] = scene.dump();
             result_.scenes.push_back(s);

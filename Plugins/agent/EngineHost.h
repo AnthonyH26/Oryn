@@ -17,6 +17,7 @@ struct Project;
 class AssetDatabase;
 class Runtime;
 class Scene;
+class History;
 class TestPlayers;
 
 struct PerformanceStats {
@@ -77,6 +78,7 @@ public:
     virtual void commitEdit() = 0;  // everything changed since the last call becomes one undo step
     virtual bool undoEdit()   = 0;  // false if there is nothing to undo
     virtual bool redoEdit()   = 0;
+    virtual History* undoHistory() { return nullptr; }  // all steps; commitEdit() first
     virtual void agentActs(bool /*now*/) {}               // what is committed in the meantime was done by an agent
     virtual int  agentSteps() const { return 0; }         // the latest undo steps that agents have made, without one of the user in between
 

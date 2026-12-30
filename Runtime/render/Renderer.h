@@ -46,6 +46,7 @@ public:
         bool         gameView = false;
         entt::entity hidden   = entt::null;
         bool         steady   = true;  // if the quality has it, too
+        bool         veil     = false;  // leaves out what has the component Hidden
     };
 
     Renderer(VulkanContext& ctx, Window& window);
@@ -311,6 +312,10 @@ private:
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     float seconds() const { return std::fmod(std::chrono::duration<float>(std::chrono::steady_clock::now() - start_).count(), 3600.0f); }
     WorldTransforms world_;
+    std::vector<uint8_t>  veiled_;       // by entity index: what Settings::veil leaves out. Empty if there is nothing
+    std::vector<EntityId> veiledSmoke_;  // the emitters among them
+    void veil(const Scene& scene);
+    bool veiled(entt::entity e) const { return entt::to_entity(e) < veiled_.size() && veiled_[entt::to_entity(e)]; }
     TextureSizes    textureSizes_;
     View           main_;             // the window
     View*          view_    = &main_;   // that is being drawn

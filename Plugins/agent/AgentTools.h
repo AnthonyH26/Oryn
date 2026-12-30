@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 
 #include "navigation/NavMesh.h"
+#include "scene/Editing.h"
 #include "scene/Snapshot.h"
 
 #include <glm/glm.hpp>
@@ -54,6 +55,9 @@ private:
     json stepSimulation(const json& args, std::string& summary);
     json raycast(const json& args, std::string& summary) const;
     json duplicateEntities(const json& args, std::string& summary);
+    json copyEntities(const json& args, std::string& summary);
+    json pasteEntities(const json& args, std::string& summary);
+    json undoList(std::string& summary);
     json splitIntoAreas(const json& args, std::string& summary);
     json prefab(const json& args, std::string& summary);
     json material(const json& args, std::string& summary);
@@ -108,6 +112,7 @@ private:
     void requireNoUnsavedChanges(const json& args) const;
 
     EngineHost& host_;
+    editing::Copied copied_;  // by copy_entities
     const PhysicsWorld& bodies() const;  // for ray casts into the scene that is edited
 
     mutable NavMesh ground_;  // of the scene that is edited

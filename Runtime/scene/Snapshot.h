@@ -19,6 +19,7 @@ public:
 
     SceneState        state() const;  // a copy, on any thread
     size_t            size() const { return size_; }
+    const Environment& environment() const { return environment_; }
     const EntityData& entity(size_t i) const { return *(*blocks_[i / kBlock])[i % kBlock]; }
 
     bool operator==(const SceneSnapshot& other) const;

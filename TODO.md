@@ -15,13 +15,7 @@ them it uses, and a game without them neither shows nor pays for them.
 
 ## 1. Editor
 
-- [ ] **Selecting several entities**, to move, change and delete them together.
-- [ ] **Copy and paste**, also between scenes, and searching the hierarchy.
-- [ ] **Hiding** entities in the editor, so that they are not in the way.
-- [ ] **Lining things up** with each other while dragging. Agents can put something flush beside another one; people only have the grid.
-- [ ] **List of undo steps** with what each one did, and whether a person or an agent did it.
 - [ ] **Moved and renamed files**: scenes refer to paths, so what used a file has to be corrected by hand. Moving it in the Assets panel could do that.
-- [ ] Gizmo handles can be drawn over the side panels near the edge of the viewport.
 - [ ] Keep the parts of a glTF file as child entities, as an option when importing.
 - [ ] WebP textures.
 - [ ] **Animation editor**: state machines, blend spaces, events and a timeline.
@@ -165,6 +159,11 @@ used, prepared for fast loading; going from scene to scene.
 - [ ] **One file for the assets**, instead of a folder that anyone can look into. Sounds and scripts are copied as they are.
 - [ ] **Settings of plugins in projects**: only once there are plugins for games. A project must not be able to switch on the agent server.
 - [ ] **C++ code of a project**: `game/` belongs to the engine folder and is in every game that is built with it.
+
+### Working with many things
+
+Done: several entities selected, moved and changed together, copy and paste between scenes, groups, search in the hierarchy, hiding, lining up, and a list of the undo steps
+that says what was done and whether an agent did it.
 
 ### Editor camera, recovery
 

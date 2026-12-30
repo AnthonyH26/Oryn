@@ -11,6 +11,7 @@
 #include "render/MeshLibrary.h"
 #include "scene/Materials.h"
 #include "scene/Decals.h"
+#include "scene/History.h"
 #include "scene/Prefabs.h"
 #include "runtime/Runtime.h"
 #include "runtime/SavedGames.h"
@@ -397,6 +398,7 @@ json makeEntityProperties() {
                                 "scale: width, height and depth of the box in metres, default [1, 1, 0.5]. With a parent that moves, it only covers that",
                 {{"opacity", number("Default 1", 0, 1)}, {"angle", number("Degrees, default 70: surfaces that are turned away further are not covered", 1, 90)}, {"distance", number("Metres from which on it is not seen; 0 (default) = never", 0, 100000)},
                  {"order", {{"type", "integer"}, {"minimum", -1000}, {"maximum", 1000}, {"description", "Higher ones cover lower ones. Default 0"}}}, {"moving", flag("Also covers whatever moves through its box, such as players. Default false")}})},
+            {"hidden", component("In the editor, the entity and everything beneath it is not drawn and cannot be clicked, so that it is not in the way: {} hides, null shows it. Games show it, and pictures through cameras of the scene, too.", json::object())},
             {"area", component("For large worlds: in a game, what is beneath this entity is only in the scene while the camera or a player is near; its files are loaded in the background, and freed afterwards. Its scripts pause meanwhile and keep their values. The editor always shows everything. The tool `split_into_areas` makes them for a whole scene",
                 {{"distance", number("Metres from the outermost things in it, default 150", 1, 100000)}})},
             {"terrain", component("Ground with hills and several materials, around the entity. A new one is flat and 255 m long, and gets a static rigidBody. The tool `terrain` shapes and paints it",
@@ -601,6 +603,10 @@ json makeDefinitions() {
               {"distance", vector3("From one to the next along each axis, in metres. Omitted or 0: side by side")},
               {"positions", {{"type", "array"}, {"items", vector3("Position in the world")}, {"maxItems", placement::kMostCopies}, {"description", "Instead of count: one copy at each"}}},
               {"rest", flag("Lets each copy down onto what is below it, such as uneven ground")}}, {"entity"}),
+        tool("copy_entities", "Copy entities", "Remembers entities with everything beneath them, so that paste_entities can add them to this or another scene, also after opening another one or another project. Not the clipboard of the user.",
+             {{"entities", {{"type", "array"}, {"items", entityRef()}, {"minItems", 1}, {"maxItems", kMaxBatch}}}}, {"entities"}),
+        tool("paste_entities", "Paste entities", "Adds what copy_entities has remembered, where it was in the world. References to entities that are not part of the copy stay if they are in this scene, too.",
+             {{"parent", entityRef()}, {"position", vector3("In the world, for the first of them; the others keep their places around it")}}, none),
         tool("split_into_areas", "Split into areas", "For large worlds: puts what stands around by itself into new entities with an `area`, by squares, so that games only load what is near. Players, cameras, suns, terrains, menus, shared and locked entities, very large ones and those that others refer to stay as they are.",
              {{"size", number("Side of a square in metres, default 100", 5, 10000)}, {"distance", number("Of each area, default 150", 1, 100000)},
               {"large", number("Things that are at least so long in metres, such as houses, get areas of their own that are seen from farther away. Default 5; 0 = all alike", 0, 10000)},
@@ -667,7 +673,7 @@ json makeDefinitions() {
              "the user's view or, while playing, to the cameras' start times.",
              {{"camera", entityRef()}, {"blend", number("While playing: seconds to glide there; the camera's own if omitted", 0, 1000)}}, none),
         tool("select_entity", "Select entity", "Highlights an entity in the editor to point it out to the user. Without an entity, clears the selection.",
-             {{"entity", entityRef()}}, none),
+             {{"entity", entityRef()}, {"entities", {{"type", "array"}, {"items", entityRef()}, {"maxItems", kMaxBatch}, {"description", "Instead, several at once"}}}}, none),
         tool("control_play", "Control play mode", "Runs the game in real time for the user. Stopping restores the scene as it was before playing.",
              {{"action", choice("play also resumes", {"play", "pause", "stop"})}}, {"action"}),
         tool("step_simulation", "Step simulation",
@@ -746,7 +752,8 @@ json makeDefinitions() {
              {{"actions", {{"type", "array"}, {"items", inputAction()}, {"maxItems", kMaxBatch}, {"description", "Adds these, or changes those that exist"}}},
               {"remove", {{"type", "array"}, {"items", {{"type", "string"}}}, {"description", "Names"}}},
               {"reset", flag("Start from the defaults")}}, none),
-        tool("undo", "Undo", "Reverts the last edit, whether made by you or by the user.", {{"mine", flag("Instead, all the latest edits that agents have made since the user last changed something, together")}}, none),
+        tool("undo", "Undo", "Reverts the last edit, whether made by you or by the user.", {{"mine", flag("Instead, all the latest edits that agents have made since the user last changed something, together")}, {"to", {{"type", "integer"}, {"minimum", 0}, {"description", "Instead, goes back or forth to after this step of undo_list; 0 = before the first one"}}}}, none),
+        tool("undo_list", "Undo list", "What each of the latest edits has done, and whether the user or an agent made it. Those after the current one have been undone.", {}, none, true),
         tool("redo", "Redo", "Repeats the last undone edit.", {}, none),
         tool("new_scene", "New scene", "Replaces the scene with one that contains only a sun.", {{"discard_changes", discard()}}, none),
         tool("recover_scene", "Recover scene", "Opens the unsaved changes that were kept when the editor crashed, if get_scene tells of a `recoverable` scene. The user is asked about them, too; leave the decision to them unless they want you to go on with that scene. It stays unsaved until save_scene.",
@@ -914,6 +921,9 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     if (name == "create_entities") return createEntities(args, summary);
     if (name == "update_entities") return updateEntities(args, summary);
     if (name == "duplicate_entities") return duplicateEntities(args, summary);
+    if (name == "copy_entities") return copyEntities(args, summary);
+    if (name == "paste_entities") return pasteEntities(args, summary);
+    if (name == "undo_list") return undoList(summary);
     if (name == "split_into_areas") return splitIntoAreas(args, summary);
     if (name == "prefab") return prefab(args, summary);
     if (name == "material") return material(args, summary);
@@ -1011,6 +1021,14 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
         return audio(1000);
     }
     if (name == "select_entity") {
+        if (args.contains("entities")) {
+            std::vector<entt::entity> all;
+            json                      names = json::array();
+            for (const json& one : args["entities"]) if (const entt::entity x = findEntity(one); std::ranges::find(all, x) == all.end()) all.push_back(x), names.push_back(host_.scene().name(x));
+            host_.scene().select(all);
+            summary = "selected " + plural(all.size(), "object");
+            return {{"selected", std::move(names)}};
+        }
         const entt::entity e   = args.contains("entity") ? findEntity(args["entity"]) : entt::entity{entt::null};
         host_.scene().selected = e;
         summary                = e == entt::null ? "cleared the selection" : "selected " + host_.scene().name(e);
@@ -1036,6 +1054,21 @@ json AgentTools::run(const std::string& name, const json& args, std::string& sum
     }
     if (name == "undo" || name == "redo") {
         requireEditable();
+        if (args.contains("to")) {
+            host_.commitEdit();
+            History* history = host_.undoHistory();
+            if (!history) throw std::runtime_error("not possible here");
+            const size_t to = args["to"].get<size_t>(), from = history->place();
+            if (to >= history->count()) throw std::runtime_error("there are only " + std::to_string(history->count() - 1) + " steps");
+            const Locks locks(host_.scene());
+            history->go(host_.scene(), to);
+            if (const std::string problem = locks.problem(host_.scene()); !problem.empty()) {
+                history->go(host_.scene(), from);
+                throw std::runtime_error(problem);
+            }
+            summary = "went to step " + std::to_string(to) + " of the undo list";
+            return state();
+        }
         int steps = 1;
         if (args.value("mine", false) && (steps = host_.agentSteps()) == 0) throw std::runtime_error("the last edit is not one of an agent");
         for (int i = 0; i < steps; ++i) {
@@ -1515,6 +1548,50 @@ json AgentTools::duplicateEntities(const json& args, std::string& summary) {
     for (const entt::entity copy : made) list.push_back({{"id", host_.scene().id(copy)}, {"name", host_.scene().name(copy)}, {"position", SceneJson::toJson(host_.scene().world(copy).position)}});
     summary = "duplicated " + host_.scene().name(e) + (made.size() == 1 ? "" : " " + std::to_string(made.size()) + " times");
     return {{"created", std::move(list)}};
+}
+
+json AgentTools::copyEntities(const json& args, std::string& summary) {
+    Scene&                    scene = host_.scene();
+    const std::vector<EntityId> selected = scene.selectedIds();
+    std::vector<entt::entity> all;
+    for (const json& one : args.at("entities")) all.push_back(findEntity(one));
+    scene.select(all);  // finds those that are beneath others
+    all = scene.selectedTops();
+    scene.selectIds(selected);
+    copied_ = editing::copy(scene, all);
+    summary = "copied " + (all.size() == 1 ? scene.name(all[0]) : plural(all.size(), "object"));
+    return {{"copied", all.size()}, {"withThoseBeneath", copied_.entities.size()}};
+}
+
+json AgentTools::pasteEntities(const json& args, std::string& summary) {
+    requireEditable();
+    if (copied_.entities.empty()) throw std::runtime_error("nothing has been copied yet; use copy_entities");
+    const entt::entity        parent = args.contains("parent") ? findEntity(args["parent"]) : entt::entity{entt::null};
+    std::vector<entt::entity> made;
+    transaction(host_, [&](Scene& scene) {
+        const std::vector<EntityId> selected = scene.selectedIds();
+        made = editing::paste(scene, copied_, parent);
+        if (args.contains("position")) {
+            glm::vec3 to(0.0f);
+            SceneJson::read(args, "position", to);
+            const glm::vec3 by = to - scene.world(made.at(0)).position;
+            for (const entt::entity e : made) placement::move(scene, e, by);
+        }
+        scene.selectIds(selected);
+    });
+    json list = json::array();
+    for (const entt::entity e : made) list.push_back({{"id", host_.scene().id(e)}, {"name", host_.scene().name(e)}, {"position", SceneJson::toJson(host_.scene().world(e).position)}});
+    summary = "pasted " + (made.size() == 1 ? host_.scene().name(made[0]) : plural(made.size(), "object"));
+    return {{"created", std::move(list)}};
+}
+
+json AgentTools::undoList(std::string& summary) {
+    History* history = host_.undoHistory();
+    if (!history) throw std::runtime_error("not possible here");
+    json steps = json::array();
+    for (size_t i = 1; i < history->count(); ++i) steps.push_back({{"step", i}, {"what", history->at(i).what}, {"by", history->at(i).agent ? "agent" : "user"}});
+    summary = "read the undo list";
+    return {{"now", history->place()}, {"steps", std::move(steps)}};
 }
 
 json AgentTools::splitIntoAreas(const json& args, std::string& summary) {

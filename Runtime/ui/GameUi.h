@@ -27,6 +27,8 @@ struct UiQuad {
 // all of them, whatever its size, and at least 1440 wide. Independent of the renderer and of windows.
 class GameUi {
 public:
+    bool veil = false;  // leaves out what has the component Hidden
+
     struct Item {  // an element that is shown
         entt::entity entity;
         EntityId     id;

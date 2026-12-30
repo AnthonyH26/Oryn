@@ -1103,6 +1103,7 @@ ORYN_COMPONENT(PrefabPart);
 ORYN_COMPONENT(Area);
 ORYN_COMPONENT(Decal);
 ORYN_COMPONENT(Locked);
+ORYN_COMPONENT(Hidden);
 #undef ORYN_COMPONENT
 
 glm::vec3 Entity::velocity() const {

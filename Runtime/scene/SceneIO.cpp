@@ -143,6 +143,7 @@ template <> constexpr const char* kKey<PrefabPart>       = "prefab";
 template <> constexpr const char* kKey<Area>             = "area";
 template <> constexpr const char* kKey<Decal>            = "decal";
 template <> constexpr const char* kKey<Locked>           = "locked";
+template <> constexpr const char* kKey<Hidden>           = "hidden";
 
 json toJson(const Area& c, const std::filesystem::path&) { return {{"distance", c.distance}}; }
 void read(const json& j, Area& c, Context&) { SceneJson::read(j, "distance", c.distance, 1.0f, 100000.0f); }
@@ -158,6 +159,9 @@ void read(const json& j, Decal& c, Context&) {
 
 json toJson(const Locked&, const std::filesystem::path&) { return json::object(); }
 void read(const json&, Locked&, Context&) {}
+
+json toJson(const Hidden&, const std::filesystem::path&) { return json::object(); }
+void read(const json&, Hidden&, Context&) {}
 
 json toJson(const PrefabPart& c, const std::filesystem::path& dir) {
     json j = {{"part", c.part}};

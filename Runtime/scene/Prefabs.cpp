@@ -387,6 +387,7 @@ bool save(Scene& scene, entt::entity e, const std::string& requested, std::strin
                 id            = it == numbers.end() ? 0 : it->second;
             });
             d.get<PrefabPart>().reset();
+            d.get<Hidden>().reset();
             d.get<Locked>().reset();  // that is about this one, not about all copies
             if (i == 0) d.transform.position = d.transform.rotation = glm::vec3(0.0f);
             if (i == 0 && again) d.name = before->parts.front().name;
@@ -485,6 +486,7 @@ std::vector<std::string> changes(const Scene& scene, entt::entity e) {
         else out.push_back(key);
     }
     std::erase(out, "locked");  // says nothing about what it is like
+    std::erase(out, "hidden");
     return out;
 }
 

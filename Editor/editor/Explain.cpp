@@ -70,6 +70,7 @@ void draw(Renderer& renderer, const Scene& scene, Runtime* game, Particles& part
     if (picture.through != entt::null) {
         CameraDirector::preview(scene, picture.through).applyTo(camera);
         settings.hidden   = CameraDirector::hidden(scene, scene.id(picture.through));
+        settings.veil     = false;
         settings.gameView = true;
     } else if (picture.from) {
         settings.gameView = game != nullptr;

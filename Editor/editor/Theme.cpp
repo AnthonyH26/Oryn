@@ -350,6 +350,16 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 center, float size, ImU32 col) {
             poly({{-0.6f, -0.05f}, {0.6f, -0.05f}, {0.6f, 0.85f}, {-0.6f, 0.85f}}, true);
             poly({{-0.36f, -0.05f}, {-0.36f, -0.5f}, {-0.2f, -0.78f}, {0.0f, -0.86f}, {0.2f, -0.78f}, {0.36f, -0.5f}, {0.36f, -0.05f}}, false);
             break;
+        case Icon::Hidden:  // an eye with a line through it
+            poly({{-0.95f, 0.0f}, {-0.5f, -0.42f}, {0.0f, -0.56f}, {0.5f, -0.42f}, {0.95f, 0.0f}, {0.5f, 0.42f}, {0.0f, 0.56f}, {-0.5f, 0.42f}}, true);
+            dl->AddCircleFilled(center, 0.2f * r, col);
+            line(-0.75f, 0.8f, 0.75f, -0.8f);
+            break;
+        case Icon::LineUp:  // two bars on one line
+            line(-0.8f, -0.85f, -0.8f, 0.85f);
+            rect(-0.5f, -0.65f, 0.8f, -0.15f);
+            rect(-0.5f, 0.2f, 0.3f, 0.7f);
+            break;
         case Icon::Trash:
             line(-0.82f, -0.58f, 0.82f, -0.58f);
             poly({{-0.3f, -0.58f}, {-0.3f, -0.88f}, {0.3f, -0.88f}, {0.3f, -0.58f}}, false);

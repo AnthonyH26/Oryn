@@ -606,7 +606,7 @@ void Editor::updateGameUi() {
     uiQuads_.clear();
     if (viewportSize_.x < 1.0f || viewportSize_.y < 1.0f || (!playing() && !showGameUi_)) return;
     if (playing()) runtime_->setScreen(viewportSize_ * dots);
-    else gameUi_.layout(scene_, viewportSize_ * dots);
+    else gameUi_.veil = true, gameUi_.layout(scene_, viewportSize_ * dots);
     uiQuads_ = (playing() ? runtime_->layoutUi() : gameUi_).draw(scene_, viewportPos_ * dots);
 }
 
@@ -627,6 +627,7 @@ bool Editor::editGameUi() {
         UiElement*         u = e == entt::null ? nullptr : scene_.find<UiElement>(e);
         if (!u || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             uiDragged_ = 0;
+            if (e != entt::null && uiMoved_ == glm::vec2(0.0f)) scene_.selected = e;  // a click on one of several
             return true;
         }
         uiMoved_ += glm::vec2(io.MouseDelta.x, io.MouseDelta.y) / unit;
@@ -634,13 +635,20 @@ bool Editor::editGameUi() {
         glm::vec2 to = uiStart_ + uiMoved_;
         to = snapEnabled_ || io.KeyCtrl ? glm::round(to / 10.0f) * 10.0f : glm::round(to);
         if (uiResized_) u->size = glm::max(to, glm::vec2(8.0f));
-        else u->offset = to;
+        else {
+            const glm::vec2 by = to - u->offset;
+            for (const entt::entity x : scene_.selectedTops()) {
+                if (UiElement* other = scene_.find<UiElement>(x); other && x != e && !scene_.locked(x)) other->offset += by;
+            }
+            u->offset = to;
+        }
         return true;
     }
     if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGuizmo::IsUsing()) return false;
     const auto begin = [&](const GameUi::Item& i, bool resize) {
+        if (io.KeyCtrl || io.KeyShift) return scene_.toggleSelected(i.entity), true;
         const UiElement& u = *scene_.find<UiElement>(i.entity);
-        scene_.selected    = i.entity;
+        if (resize || !scene_.isSelected(i.entity)) scene_.selected = i.entity;
         uiDragged_         = i.id;
         uiResized_         = resize;
         uiStart_           = resize ? i.size : u.offset;
@@ -815,14 +823,6 @@ void Editor::drawMultiplayer() {
     }
     ImGui::PopTextWrapPos();
     ImGui::End();
-}
-
-void Editor::dropSelected() {
-    const entt::entity e = scene_.selected;
-    if (playing() || e == entt::null || scene_.has<UiElement>(e) || scene_.locked(e)) return;
-    if (!placement::box(scene_, e)) return notify(scene_.name(e) + " has no size, so it cannot stand on anything", true);
-    const PhysicsWorld world(scene_);
-    if (!placement::drop(scene_, world, e)) notify("There is nothing below " + scene_.name(e), true);
 }
 
 void Editor::drawRepeat() {

@@ -273,6 +273,7 @@ Particles::Frame Particles::take() {
         const float speed = p.speed * scale;
         Draw        d;
         d.emitter  = index;
+        d.entity   = s.id;
         d.position = s.at.position;
         d.center   = (low + high) * 0.5f;
         d.radius   = glm::length(high - low) * 0.5f + glm::length(glm::vec3(out.area)) + speed * time + pull * fall + (std::max(p.size, p.endSize) * scale + speed * p.stretch);

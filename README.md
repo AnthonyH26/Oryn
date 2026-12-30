@@ -37,6 +37,9 @@ Debug builds enable the validation layer automatically.
 | Ctrl (while dragging) | Snap |
 | F | Focus selected (also: double-click in hierarchy) |
 | Drag a row in the hierarchy | Onto another: make it a child. Between two: put it there. Into the space below: no parent |
+| Ctrl or Shift + click, or drag a box | Select several. Gizmo, Inspector, and the keys below work on all of them |
+| Ctrl+C / X / V | Copy, cut and paste, also into other scenes and other windows of the editor |
+| Ctrl+G / H / Ctrl+A | Group / Hide or show in the editor / Select all |
 | Ctrl+D / Del / Esc | Duplicate / Delete (both with children) / Deselect. *Edit > Duplicate Many* makes rows and grids |
 | End | Let the selected object down onto what is below it |
 | Right-click in the hierarchy | Also *Lock* (cannot be selected in the viewport, moved or deleted, also not by agents) and *Make prefab* |
@@ -55,7 +58,8 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
   saving writes version 6, which older builds of the engine cannot read.
 - **After a crash**: unsaved changes are kept every few seconds while you work, and the editor offers them at the next start. If the graphics driver
   gives up, the editor starts again by itself with the scene as it was. *View > Error Log* shows what went wrong. All of this stays in `%LOCALAPPDATA%\Oryn Editor`.
-- **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit.
+- **Undo / redo**: Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z), 100 steps, covers every edit. *Edit > Undo List* says what each step has done and whether an agent did it, and goes to any of them.
+- **Lining up**: what is dragged stops where it is level with something close by. **Search** in the hierarchy finds names, components and scripts.
 - **Play mode**: Ctrl+P or the buttons in the menu bar. Simulates rigid bodies (Jolt Physics); stopping restores the scene.
 - **Player**: any entity with a *Player* component is moved with WASD, jumps with Space, sprints with Shift, crouches with C and walks slowly with Alt, or with a
   gamepad. It climbs stairs and slopes; see [below](#players). Without a camera in the scene, the view orbits it.
@@ -199,6 +203,7 @@ See also [TODO.md](TODO.md).
 | `Decal` | `decal` | Puts the `material` of the entity onto the surfaces within its box, seen along its -Z, instead of a mesh |
 | `PrefabPart` | `prefab` | Which part of which prefab it is, and what is different about it |
 | `Locked` | `locked` | Cannot be changed by accident, with everything beneath it. Finished games leave it out |
+| `Hidden` | `hidden` | Not drawn in the editor's own view, with everything beneath it. Finished games leave it out |
 
 Scene files and the agent tools use the same JSON: `{"name": "Lantern", "position": [0, 2, 0], "mesh": {"shape": "Sphere"}, "light": {"intensity": 9}}`.
 
@@ -551,6 +556,8 @@ a project run before anything is played. What you lock, agents cannot change.
 | `set_asset_folder` | Choose where to look for assets |
 | `get_project`, `create_project`, `open_project`, `set_project`, `build_game` | Projects, and making finished games. These only go into the folder of the project |
 | `add_settings_menu`, `player_settings` | A menu for what players can change (which `set_project` decides), and what the player has set |
+| `copy_entities`, `paste_entities` | Copies entities into another scene or project |
+| `undo_list` | What each edit has done, and who made it; `undo` goes to any of them |
 | `undo`, `redo`, `new_scene`, `open_scene`, `save_scene`, `recover_scene` | History and files |
 
 The server accepts connections only from this computer and refuses requests made by web pages. It has no password, so any
@@ -617,7 +624,8 @@ ctest --test-dir build -C Debug -j4
 | `Runtime/game/GameSettings.*`, `Runtime/core/Display.*` | What players can set, and where it is kept; doing what it says with the window and the frame rate |
 | `Runtime/runtime/` | `Runtime`, which brings everything in a running game together, and saved games |
 | `Editor/editor/EditorBlocks.cpp` | Inspector and windows for joints, layers, navigation, particles, menus and saved games |
-| `Editor/editor/Editor.*` | ImGui panels, gizmos, picking, shortcuts |
+| `Editor/editor/Editor.*` | ImGui panels, picking, shortcuts |
+| `Editor/editor/EditorSelection.cpp`, `Runtime/scene/Editing.*` | Several objects at once: gizmo, box, clipboard, lining up, search, undo list |
 | `Editor/editor/EditorSession.cpp` | Scene file handling, play mode |
 | `Editor/editor/EditorAssets.cpp`, `ThumbnailAtlas.*` | Assets panel, drag and drop, texture slots |
 | `Editor/editor/EditorSound.cpp` | Sound component, listening to files, Sound Mixer |

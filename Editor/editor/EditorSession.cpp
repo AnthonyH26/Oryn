@@ -401,6 +401,7 @@ void Editor::updateView() {
         camera_.frame = {viewportPos_.x / window.x, viewportPos_.y / window.y, viewportSize_.x / window.x, viewportSize_.y / window.y};
     }
     renderer_.settings.gameView = viewed != entt::null;
+    renderer_.settings.veil     = viewed == entt::null && !playing();
     renderer_.settings.hidden   = playing() ? runtime_->cameras().hiddenNow(scene_) : viewed == entt::null ? viewed : CameraDirector::hidden(scene_, scene_.id(viewed));
 }
 

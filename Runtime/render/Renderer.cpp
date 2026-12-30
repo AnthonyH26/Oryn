@@ -1287,7 +1287,22 @@ void Renderer::drawPicture(const Scene& scene, const Camera& camera, Particles& 
 }
 
 // Works out what the GPU needs to know about this frame, and writes it into the buffers of the frame.
+void Renderer::veil(const Scene& scene) {
+    veiled_.clear();
+    veiledSmoke_.clear();
+    if (!settings.veil || !scene.registry().storage<Hidden>()) return;
+    for (const entt::entity top : scene.registry().view<const Hidden>()) {
+        for (const entt::entity e : scene.subtree(top)) {
+            const size_t index = entt::to_entity(e);
+            if (index >= veiled_.size()) veiled_.resize(index + 1);
+            veiled_[index] = 1;
+            if (scene.has<ParticleEmitter>(e)) veiledSmoke_.push_back(scene.id(e));
+        }
+    }
+}
+
 Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Camera& camera) {
+    veil(scene);
     Prepared           p;
     const VkExtent2D   ext = sceneExtent();
     const Environment& env = scene.environment;
@@ -1508,6 +1523,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     };
     std::vector<DecalJob> decalJobs;
     for (const auto [e, decal, look] : scene.registry().view<const Decal, const Surface>().each()) {
+        if (veiled(e)) continue;
         const WorldTransform& t      = world_[e];
         const float           radius = glm::length(t.scale) * 0.5f, away = std::max(glm::distance(t.position, eye) - radius, 0.0f);
         const float           opacity = decal.opacity * (decal.distance > 0.0f ? std::clamp((1.0f - away / decal.distance) * 5.0f, 0.0f, 1.0f) : 1.0f);
@@ -1628,6 +1644,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         c.counts.assign(levels, 0);
         for (size_t k = begin; k < end; ++k) {
             const entt::entity  e    = meshes->data()[k];
+            if (veiled(e)) continue;
             const MeshRenderer& mesh = meshes->get(e);
             const WorldTransform& t  = world_[e];
             const AnimationPose* pose = poseOf(e).first;
@@ -1664,6 +1681,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     std::vector<Instance>                                                   grassSettings;
     const float shadowReach = env.shadowDistance * quality_.distance * 1.3f;
     for (const GpuPlants::Group& g : gpuPlants_.groups()) {
+        if (veiled(g.entity)) continue;
         const bool grass = g.plant->kind == TerrainPlant::Kind::Grass;
         for (const GpuPlants::Cell* c : g.cells) {
             const glm::vec3 centre(c->sphere);
@@ -1755,6 +1773,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     std::vector<GpuTerrain>         terrains;
     std::vector<GpuTerrains::Patch> patches;
     gpuTerrains_.choose(scene, world_, eye, 1.0f, terrains, patches);
+    if (!veiled_.empty()) std::erase_if(patches, [&](const GpuTerrains::Patch& x) { return veiled(x.entity); });
     reserve(frame, frame.terrains, 21, std::max<size_t>(terrains.size(), 1) * sizeof(GpuTerrain), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     if (!terrains.empty()) std::memcpy(frame.terrains.mapped, terrains.data(), terrains.size() * sizeof(GpuTerrain));
     const uint32_t firstPatch = p.culled;
@@ -1812,6 +1831,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         c.checksums.assign(reaches.size(), 0);
         for (size_t k = begin; k < end; ++k) {
             const entt::entity  e    = meshes->data()[k];
+            if (veiled(e)) continue;
             const MeshRenderer& mesh = meshes->get(e);
             const WorldTransform& t  = world_[e];
             const auto [pose, palette] = poseOf(e);
@@ -1939,9 +1959,10 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             p.grid.push_back({gpuScene_.grid(i), 0, next++, 0.0f});
         }
     }
-    // The outline is around the selected entity and everything beneath it.
+    // The outline is around the selected entities and everything beneath them.
     if (scene.selected != entt::null && wirePipeline_ && settings.showSelectionOutline && !settings.gameView) {
-        for (const entt::entity e : scene.subtree(scene.selected)) {
+        const std::vector<entt::entity> tops = scene.selectedTops();
+        for (const entt::entity top : tops) for (const entt::entity e : scene.subtree(top)) {
             const MeshRenderer* mesh = scene.find<MeshRenderer>(e);
             if (!mesh) continue;
             if (p.outline.size() >= maxOutline) break;
@@ -2234,7 +2255,7 @@ void Renderer::seeParticles(Frame& frame, const Particles::Frame& now, const Cam
     const Frustum    view(glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * camera.projection(float(ext.width) / float(ext.height)) * camera.view());
     const glm::vec3  eye = camera.position();
     for (const Particles::Draw& d : now.draws) {
-        if (view.contains(d.center, d.radius)) p.particles.push_back({d.emitter, 0, now.emitters[d.emitter].ring.w, glm::distance(d.position, eye)});
+        if (view.contains(d.center, d.radius) && std::ranges::find(veiledSmoke_, d.entity) == veiledSmoke_.end()) p.particles.push_back({d.emitter, 0, now.emitters[d.emitter].ring.w, glm::distance(d.position, eye)});
     }
     std::stable_sort(p.particles.begin(), p.particles.end(), [](const Direct& a, const Direct& b) { return a.distance > b.distance; });
     // Those that shine only add up, in any order.
@@ -2705,7 +2726,7 @@ std::vector<Renderer::Shot> Renderer::chooseMirrors(Frame& frame, const Scene& s
     std::optional<Frustum> window;
     if (quality_.mirrorCount > 0) {
         for (const auto [e, s, mesh] : scene.registry().view<const Surface, const MeshRenderer>().each()) {
-            if (!s.mirror || (s.imported && mesh.hasMaterials()) || (settings.gameView && e == settings.hidden)) continue;
+            if (!s.mirror || (s.imported && mesh.hasMaterials()) || (settings.gameView && e == settings.hidden) || (settings.veil && scene.hidden(e))) continue;
             if (!window) window.emplace(glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f)) * camera.projection(float(ext.width) / float(ext.height)) * camera.view());
             const WorldTransform& t      = world_[e];
             const float           radius = InstanceWriter::radius(t, mesh, nullptr);
@@ -2783,7 +2804,7 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
     own.cmd                = frame.cmd;
     view_                  = &picture.view;
     picture_               = &picture;
-    const Settings usual   = std::exchange(settings, {.showGrid = false, .showSelectionOutline = false, .gameView = true, .hidden = shot.hidden});
+    const Settings usual   = std::exchange(settings, {.showGrid = false, .showSelectionOutline = false, .gameView = true, .hidden = shot.hidden, .veil = settings.veil && shot.texture < 0});
     const Quality  full    = quality_;
     quality_.occlusion     = 0;
     quality_.reflections   = 0;

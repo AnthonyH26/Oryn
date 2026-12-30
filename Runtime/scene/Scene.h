@@ -133,7 +133,16 @@ struct PlayersEntity {
 class Scene {
 public:
     Environment  environment;
-    entt::entity selected = entt::null;  // null or a live entity
+    entt::entity selected = entt::null;  // null or a live entity. Whoever sets it selects only this one
+
+    // Several can be selected: `selected`, which comes first, and others.
+    std::vector<entt::entity> selection() const;
+    std::vector<entt::entity> selectedTops() const;  // without those that are beneath other ones, in the order of the hierarchy
+    bool                      isSelected(entt::entity e) const;
+    void                      select(std::span<const entt::entity> all);  // the first one becomes `selected`
+    void                      toggleSelected(entt::entity e);
+    std::vector<EntityId>     selectedIds() const;
+    void                      selectIds(std::span<const EntityId> ids);  // those that exist
 
     entt::registry&                  registry() { return registry_; }
     const entt::registry&            registry() const { return registry_; }
@@ -194,7 +203,12 @@ public:
     entt::entity addEmpty(const glm::vec3& position);  // no components yet
     // Both include everything beneath the entity, and do nothing for null.
     entt::entity duplicate(entt::entity e);
+    std::vector<entt::entity> duplicate(std::span<const entt::entity> tops);  // together: what refers to each other does so in the copies. Selects them
+    // Adds entities from elsewhere with new ids and, if needed, names, and selects the topmost ones, which it returns. Those are where their
+    // transforms say in the world, also beneath a parent.
+    std::vector<entt::entity> insert(std::vector<EntityData> entities, entt::entity parent = entt::null);
     bool         locked(entt::entity e) const;  // itself or something above it
+    bool         hidden(entt::entity e) const;  // likewise
     void         remove(entt::entity e);
     void         removeChildren(entt::entity e);
     void         addChildren(entt::entity e, std::span<const EntityData> all);  // with their ids and everything beneath them, parents first; to the end
@@ -233,6 +247,8 @@ private:
     entt::entity create(EntityData data);  // without a place in the order
     entt::entity append(EntityData data);
     size_t       indexOf(entt::entity e) const;  // in the order
+    void         renew(std::vector<EntityData>& copies, bool names);  // gives them new ids, also where they refer to each other
+    template <typename C> bool marked(entt::entity e) const;
     std::vector<std::string> uniqueNames(const std::vector<std::string>& bases) const;
 
     entt::registry            registry_;
@@ -241,4 +257,6 @@ private:
     uint64_t                  structure_  = 1;
     EntityId                  nextId_     = 1;
     int                       colorIndex_ = 0;
+    std::vector<EntityId>     others_;         // that are selected as well, as long as the first one is othersOf_
+    EntityId                  othersOf_ = 0;
 };

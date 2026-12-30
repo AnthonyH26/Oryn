@@ -379,6 +379,7 @@ add_library(runtime STATIC
     Runtime/render/DaySky.cpp
     Runtime/scene/Components.cpp
     Runtime/scene/Scene.cpp
+    Runtime/scene/Editing.cpp
     Runtime/scene/WorldTransforms.cpp
     Runtime/scene/Snapshot.cpp
     Runtime/scene/SceneIO.cpp
@@ -533,6 +534,7 @@ add_executable(VulkanEngine
     Editor/editor/EditorSound.cpp
     Editor/editor/EditorTerrain.cpp
     Editor/editor/EditorBlocks.cpp
+    Editor/editor/EditorSelection.cpp
     Editor/editor/EditorScripts.cpp
     Editor/editor/EditorProject.cpp
     Editor/editor/EditorTests.cpp

@@ -50,6 +50,7 @@ public:
     void        commitEdit() override { history.commit(theScene, acts); }
     bool        undoEdit() override { const bool can = history.canUndo(); history.undo(theScene); materials::follow(theScene); return can; }
     bool        redoEdit() override { const bool can = history.canRedo(); history.redo(theScene); return can; }
+    History*    undoHistory() override { return &history; }
     std::string sceneFile() const override { return path; }
     bool        hasUnsavedChanges() const override { return !theScene.matches(saved); }
     void        newScene() override { theScene.startNew(); saved = theScene.state(); path.clear(); history.reset(theScene); }
@@ -399,6 +400,34 @@ static void testWorkingTogether() {
     CHECK(failed && text.find("not one of an agent") != std::string::npos);
     call("redo");
     CHECK(!failed && named("C") != entt::null && host.agentSteps() == 1);
+
+    // Copies for another scene, several selected, and the undo list.
+    {
+        FakeHost   one;
+        AgentTools its(one);
+        Caller     ask{its};
+        const json cube = {{"shape", "Cube"}};
+        ask("paste_entities", json::object());
+        CHECK(ask.failed);
+        ask("create_entities", {{"entities", {{{"name", "House"}, {"mesh", cube}, {"position", {0, 0.5, 0}}}, {{"name", "Door"}, {"mesh", cube}, {"parent", "House"}, {"position", {1, 0, 0}}}, {{"name", "Tree"}, {"mesh", cube}, {"position", {5, 0.5, 0}}}}}});
+        json got = ask("select_entity", {{"entities", {"Tree", "House"}}});
+        CHECK(!ask.failed && got["selected"].size() == 2 && one.theScene.selection().size() == 2);
+        got = ask("copy_entities", {{"entities", {"Door", "House", "Tree"}}});
+        CHECK(!ask.failed && got["copied"] == 2 && got["withThoseBeneath"] == 3 && one.theScene.selection().size() == 2);
+        ask("update_entities", {{"updates", {{{"entity", "Tree"}, {"hidden", json::object()}}}}});
+        CHECK(!ask.failed && one.theScene.registry().view<const Hidden>().size() == 1);
+        got = ask("undo_list", json::object());
+        CHECK(got["now"] == 2 && got["steps"][0]["what"] == "Added 2 objects" && got["steps"][1]["what"] == "Hid Tree" && got["steps"][1]["by"] == "agent");
+        ask("undo", {{"to", 0}});
+        CHECK(!ask.failed && one.theScene.registry().view<const MeshRenderer>().empty() && ask("undo_list", json::object())["steps"].size() == 2);
+        ask("undo", {{"to", 3}});
+        CHECK(ask.failed);
+        ask("undo", {{"to", 1}});
+        CHECK(!ask.failed && one.theScene.registry().view<const MeshRenderer>().size() == 3 && one.theScene.registry().view<const Hidden>().empty());
+        ask("new_scene", {{"discard_changes", true}});
+        got = ask("paste_entities", {{"position", {20, 1, 0}}});
+        CHECK(!ask.failed && got["created"].size() == 2 && got["created"][0]["name"] == "House" && got["created"][1]["position"][0] == 25.0 && one.theScene.registry().view<const MeshRenderer>().size() == 3);
+    }
 
     // Locked: the entity and what is beneath it.
     call("create_entities", {{"entities", {{{"name", "Child"}, {"parent", "B"}, {"mesh", {{"shape", "Cube"}}}}}}});

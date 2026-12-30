@@ -9,6 +9,7 @@
 #include "render/TextureLibrary.h"
 #include "scene/Camera.h"
 #include "scene/CameraDirector.h"
+#include "physics/Placement.h"
 #include "scene/History.h"
 #include "scene/Materials.h"
 #include "scene/Scene.h"
@@ -178,6 +179,163 @@ void testMemory() {
     CHECK(MeshLibrary::load(model, message) == id && MeshLibrary::get(id).loaded && MeshLibrary::get(id).data.vertices.size() == 3);
     MeshLibrary::releaseUnused({id}, {});
     CHECK(MeshLibrary::get(id).loaded);
+}
+
+// Several entities at once: choosing, copying, grouping and changing them, and what the undo list says about it.
+void testSelection() {
+    const auto near3 = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
+    using Order = std::vector<entt::entity>;
+    Scene              scene;
+    History            history;
+    const entt::entity a = scene.add(PrimitiveType::Cube, {0, 0.5f, 0}), b = scene.add(PrimitiveType::Cube, {3, 0.5f, 0}), c = scene.add(PrimitiveType::Sphere, {6, 0.5f, 0}), child = scene.addEmpty({3, 2, 0});
+    scene.setParent(child, b);
+    scene.name(a) = "A", scene.name(b) = "B", scene.name(c) = "C", scene.name(child) = "Child";
+    history.reset(scene);
+    CHECK(history.count() == 1 && history.place() == 0 && history.at(0).what.empty());
+
+    // The first is the one that everything else works with; whoever sets it selects nothing else.
+    scene.selected = a;
+    scene.toggleSelected(child);
+    scene.toggleSelected(b);
+    CHECK(scene.selection() == Order({b, child, a}) && scene.selected == b && scene.isSelected(a) && !scene.isSelected(c) && scene.selectedTops() == Order({a, b}));
+    scene.toggleSelected(b);
+    CHECK(scene.selection() == Order({child, a}) && scene.selected == child);
+    scene.selected = c;
+    CHECK(scene.selection() == Order({c}) && !scene.isSelected(a));
+    scene.selected = child;  // not the others of before
+    CHECK(scene.selection().size() == 1 || scene.isSelected(a));
+    const Order both = {a, c};
+    scene.select(both);
+    const entt::entity gone = scene.add(PrimitiveType::Cone, {0, 0, 9});
+    scene.select(Order{a, gone, c});
+    scene.remove(gone);
+    CHECK(scene.selection() == both);
+    scene.select({});
+    CHECK(scene.selection().empty() && scene.selected == entt::null && scene.selectedTops().empty());
+
+    // Copies of several refer to each other.
+    scene.registry().emplace<Joint>(a).target = scene.id(c);
+    scene.registry().emplace<Joint>(c).target = scene.id(b);
+    history.commit(scene);
+    CHECK(history.at(1).what == "Added joint to 2 objects" && !history.at(1).agent);
+    const Order copies = scene.duplicate(both);
+    CHECK(copies.size() == 2 && scene.selection() == copies && scene.find<Joint>(copies[0])->target == scene.id(copies[1]) && scene.find<Joint>(copies[1])->target == scene.id(b));
+    CHECK(near3(scene.world(copies[1]).position, {7, 0.5f, 0}) && scene.entities()[1] == copies[0]);
+    history.commit(scene);
+    CHECK(history.at(2).what == "Added 2 objects");
+    for (const entt::entity e : copies) scene.remove(e);
+    history.commit(scene, true);
+    CHECK(history.at(3).what == "Deleted 2 objects" && history.at(3).agent && history.count() == 4);
+
+    // The same change to others: only what has changed, and only where it makes sense.
+    scene.find<Surface>(a)->color = {1, 0, 0}, scene.find<Surface>(b)->color = {0, 1, 0};
+    scene.find<Surface>(b)->roughness = 0.1f;
+    history.commit(scene);
+    CHECK(history.at(4).what == "Changed material of 2 objects");
+    EntityData before = scene.data(a);
+    scene.find<Surface>(a)->color.z = 0.5f;
+    scene.find<Surface>(a)->roughness = 0.9f;
+    scene.transform(a).position.y = 4.0f;
+    scene.name(a) = "Other";
+    const Order others = {b, c, child};
+    CHECK(editing::spread(scene, before, scene.data(a), others) == 3);
+    CHECK(near3(scene.find<Surface>(b)->color, {0, 1, 0.5f}) && scene.find<Surface>(b)->roughness == 0.9f && near3(scene.transform(b).position, {3, 4, 0}) && scene.name(b) == "B");
+    CHECK(!scene.has<Surface>(child) && scene.transform(child).position.y == 4.0f && scene.parent(child) == b && scene.find<Joint>(c)->target == scene.id(b));
+    before = scene.data(a);
+    scene.registry().emplace<Light>(a).range = 7.0f;
+    scene.registry().remove<Surface>(a);
+    CHECK(editing::spread(scene, before, scene.data(a), others) == 3 && scene.find<Light>(child)->range == 7.0f && !scene.has<Surface>(c) && scene.has<MeshRenderer>(c));
+    before = scene.data(a);
+    scene.find<Light>(a)->shadows = !scene.find<Light>(a)->shadows;
+    scene.find<Light>(c)->range   = 2.0f;
+    CHECK(editing::spread(scene, before, scene.data(a), others) == 3 && scene.find<Light>(c)->shadows == scene.find<Light>(a)->shadows && scene.find<Light>(c)->range == 2.0f);
+    CHECK(editing::spread(scene, scene.data(a), scene.data(a), others) == 0);
+    history.commit(scene);
+
+    // Back and forth over several steps at once, with what was selected.
+    const EntityId idA = scene.id(a), idC = scene.id(c);
+    scene.select(Order{c, a});
+    history.commit(scene);
+    history.go(scene, 1);
+    CHECK(history.place() == 1 && history.count() == 6 && scene.entities().size() == 4 && scene.name(scene.findById(idA)) == "A" && history.canRedo());
+    history.go(scene, 5);
+    CHECK(scene.selectedIds() == std::vector<EntityId>({idC, idA}) && scene.name(scene.findById(idA)) == "Other" && !history.canRedo());
+    history.go(scene, 77);
+    CHECK(history.place() == 5);
+    const auto said = [&](const std::function<void()>& change) {
+        change();
+        history.commit(scene);
+        return history.at(history.place()).what;
+    };
+    const auto id = [&] { return scene.findById(idA); };
+    CHECK(said([&] { scene.transform(id()).position.x += 1.0f; }) == "Moved Other");
+    CHECK(said([&] { scene.transform(id()).rotation.x += 1.0f; }) == "Turned Other");
+    CHECK(said([&] { scene.name(id()) = "New"; }) == "Renamed Other to New");
+    CHECK(said([&] { scene.environment.fog = 0.5f; }) == "Changed the environment");
+    CHECK(said([&] { scene.setParent(id(), scene.findById(idC)); }) == "Moved New in the hierarchy");
+    CHECK(said([&] { scene.registry().emplace<Hidden>(id()); }) == "Hid New");
+    CHECK(said([&] { scene.remove(scene.findById(idC)); }) == "Deleted C");  // and what was beneath it
+}
+
+// The clipboard, also for another scene, groups, hiding, and sides that are level.
+void testEditing() {
+    const auto near3 = [](const glm::vec3& a, const glm::vec3& b) { return glm::distance(a, b) < 1e-3f; };
+    using Order = std::vector<entt::entity>;
+    Scene              scene;
+    const entt::entity lamp = scene.addLight({0, 3, 0}), post = scene.add(PrimitiveType::Cylinder, {2, 1, 0}), knob = scene.add(PrimitiveType::Sphere, {2, 2.5f, 0});
+    scene.name(lamp) = "Lamp", scene.name(post) = "Post", scene.name(knob) = "Knob";
+    scene.setParent(knob, post);
+    scene.registry().emplace<Joint>(post).target = scene.id(knob);
+    scene.registry().emplace<Joint>(knob).target = scene.id(lamp);
+    scene.registry().emplace<Locked>(knob);
+    std::string           problem;
+    const editing::Copied copied = editing::copy(scene, Order{post});
+    CHECK(copied.entities.size() == 2 && copied.others.size() == 1 && copied.others.begin()->second == "Lamp");
+    const auto read = editing::fromText(editing::toText(copied), problem);
+    CHECK(read && problem.empty() && read->entities.size() == 2 && read->others == copied.others);
+    if (!read) return;
+    CHECK(!editing::fromText("some text", problem) && !editing::fromText("{\"oryn\": 3}", problem) && !editing::fromText("{\"oryn\": \"entities\", \"entities\": 5}", problem));
+
+    // In the same scene, beside what is there, and still tied to the lamp.
+    Order made = editing::paste(scene, *read);
+    CHECK(made.size() == 1 && scene.selected == made[0] && near3(scene.world(made[0]).position, {3, 1, 0}) && scene.subtree(made[0]).size() == 2 && scene.name(made[0]) != "Post");
+    const entt::entity part = scene.subtree(made[0])[1];
+    CHECK(near3(scene.world(part).position, {3, 2.5f, 0}) && scene.find<Joint>(part)->target == scene.id(lamp) && scene.find<Joint>(made[0])->target == scene.id(part) && !scene.has<Locked>(part));
+    // Elsewhere, where it was, without what isn't there. The names are free.
+    Scene other;
+    other.add(PrimitiveType::Cube, {9, 0, 0});
+    const entt::entity place = other.addEmpty({5, 0, 0});
+    other.transform(place).rotation.y = 90.0f;
+    made = editing::paste(other, *read, place);
+    CHECK(made.size() == 1 && other.name(made[0]) == "Post" && other.parent(made[0]) == place && near3(other.world(made[0]).position, {2, 1, 0}));
+    CHECK(other.find<Joint>(other.subtree(made[0])[1])->target == 0 && other.find<Joint>(made[0])->target == other.id(other.subtree(made[0])[1]));
+
+    // A copy of something beneath another keeps its place in the world.
+    const editing::Copied inner = editing::copy(scene, Order{knob});
+    CHECK(inner.entities.size() == 1 && inner.entities[0].parent == 0 && near3(inner.entities[0].transform.position, {2, 2.5f, 0}));
+
+    // Groups stand in the middle, on the ground of what is in them.
+    Scene              third;
+    const entt::entity x = third.add(PrimitiveType::Cube, {0, 0.5f, 0}), y = third.add(PrimitiveType::Cube, {4, 0.5f, 0}), z = third.add(PrimitiveType::Cube, {8, 0.5f, 0});
+    const entt::entity group = editing::group(third, Order{x, y});
+    CHECK(third.selected == group && third.entities() == Order({group, x, y, z}) && near3(third.world(group).position, {2, 0, 0}) && near3(third.world(y).position, {4, 0.5f, 0}));
+    const entt::entity within = editing::group(third, Order{y});
+    CHECK(third.parent(within) == group && third.parent(y) == within && near3(third.world(y).position, {4, 0.5f, 0}) && editing::group(third, {}) == entt::null);
+
+    // Hidden goes for everything beneath, and is in files.
+    third.registry().emplace<Hidden>(group);
+    CHECK(third.hidden(y) && third.hidden(group) && !third.hidden(z));
+    SceneState state;
+    SceneJson::json j = SceneJson::toJson(third.state(), {});
+    SceneJson::read(j, state, {}, problem);
+    CHECK(state == third.state());
+
+    // Sides and middles that are nearly level.
+    const std::vector<WorldBox> boxes = {{{0, 0, 0}, {2, 1, 2}}, {{10, 0, 0}, {12, 3, 2}}};
+    const auto                  level = editing::lineUp({{2.05f, 0.96f, 5}, {3.05f, 1.96f, 6}}, boxes, {true, true, false}, 0.1f);
+    CHECK(near3(level.by, {-0.05f, 0.04f, 0}) && level.guides.size() == 2 && level.guides[0].axis == 0 && level.guides[0].at == 2.0f);
+    CHECK(editing::lineUp({{5, 5, 5}, {6, 6, 6}}, boxes, {true, true, true}, 0.1f).guides.empty());
+    CHECK(near3(editing::lineUp({{0.52f, 1, 0.5f}, {1.5f, 2, 1.5f}}, boxes, {true, false, false}, 0.1f).by, {-0.01f, 0, 0}));  // the middle
 }
 
 void testHistory() {
@@ -924,7 +1082,7 @@ int main(int argc, char** argv) {
     try {
         if (only.empty() || only == "jobs") testJobs();
         if (only.empty() || only == "memory") testMemory();
-        if (only.empty() || only == "history") testHistory();
+        if (only.empty() || only == "history") testHistory(), testSelection(), testEditing();
         if (only.empty() || only == "recovery") testRecovery();
         if (only.empty() || only == "ecs") testEcs();
         if (only.empty() || only == "hierarchy") testHierarchy();

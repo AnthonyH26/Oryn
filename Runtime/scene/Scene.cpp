@@ -9,6 +9,7 @@
 #include <cmath>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace {
 
@@ -351,47 +352,149 @@ entt::entity Scene::addEmpty(const glm::vec3& position) {
     return append(std::move(d));
 }
 
-bool Scene::locked(entt::entity e) const {
-    if (registry_.storage<Locked>() == nullptr || registry_.view<const Locked>().empty()) return false;
-    for (; e != entt::null; e = parent(e)) if (has<Locked>(e)) return true;
+template <typename C>
+bool Scene::marked(entt::entity e) const {
+    if (registry_.storage<C>() == nullptr || registry_.view<const C>().empty()) return false;
+    for (; e != entt::null; e = parent(e)) if (has<C>(e)) return true;
     return false;
 }
 
-entt::entity Scene::duplicate(entt::entity e) {
-    const auto all = subtree(e);
-    if (all.empty()) return entt::null;
-    const size_t                           end = indexOf(e) + all.size();
-    std::vector<EntityData>                copies;
+bool Scene::locked(entt::entity e) const { return marked<Locked>(e); }
+bool Scene::hidden(entt::entity e) const { return marked<Hidden>(e); }
+
+std::vector<EntityId> Scene::selectedIds() const {
+    std::vector<EntityId> ids;
+    if (selected == entt::null) return ids;
+    ids.push_back(id(selected));
+    if (othersOf_ == ids[0]) for (const EntityId other : others_) if (byId_.contains(other)) ids.push_back(other);
+    return ids;
+}
+
+std::vector<entt::entity> Scene::selection() const {
+    std::vector<entt::entity> all;
+    for (const EntityId i : selectedIds()) all.push_back(findById(i));
+    return all;
+}
+
+bool Scene::isSelected(entt::entity e) const {
+    if (e == entt::null || selected == entt::null) return false;
+    return e == selected || (!others_.empty() && othersOf_ == id(selected) && std::ranges::find(others_, id(e)) != others_.end());
+}
+
+std::vector<entt::entity> Scene::selectedTops() const {
+    std::vector<entt::entity> all = selection();
+    if (all.size() < 2) return all;
+    const std::unordered_set<entt::entity> chosen(all.begin(), all.end());
+    std::vector<entt::entity>              tops;
+    for (size_t i = 0; i < order_.size();) {
+        if (!chosen.contains(order_[i])) {
+            ++i;
+            continue;
+        }
+        tops.push_back(order_[i]);
+        for (const int level = depth(order_[i++]); i < order_.size() && depth(order_[i]) > level;) ++i;
+    }
+    return tops;
+}
+
+void Scene::select(std::span<const entt::entity> all) {
+    others_.clear();
+    selected  = all.empty() ? entt::entity{entt::null} : all[0];
+    othersOf_ = selectedId();
+    for (size_t i = 1; i < all.size(); ++i) others_.push_back(id(all[i]));
+}
+
+void Scene::selectIds(std::span<const EntityId> ids) {
+    std::vector<entt::entity> all;
+    for (const EntityId i : ids) if (const entt::entity e = findById(i); e != entt::null) all.push_back(e);
+    select(all);
+}
+
+void Scene::toggleSelected(entt::entity e) {
+    if (e == entt::null) return;
+    std::vector<entt::entity> all = selection();
+    if (std::erase(all, e) == 0) all.insert(all.begin(), e);  // the latest one is the first
+    select(all);
+}
+
+void Scene::renew(std::vector<EntityData>& copies, bool all) {
     std::vector<std::string>               names;
     std::unordered_map<EntityId, EntityId> fresh;
-    for (const entt::entity x : all) {
-        EntityData& copy = copies.emplace_back(data(x));
-        copy.get<Locked>().reset();
+    std::unordered_set<std::string_view>   taken;
+    if (!all) for (const entt::entity e : order_) taken.insert(name(e));
+    std::vector<size_t> renamed;
+    for (size_t i = 0; i < copies.size(); ++i) {
+        EntityData& copy = copies[i];
+        fresh.emplace(copy.id, nextId_);
+        copy.id = nextId_++;
+        if (!all && !taken.contains(copy.name)) continue;
+        renamed.push_back(i);
         // Strip a trailing number so that "Cube 1" becomes "Cube 2", not "Cube 1 1".
         std::string  base = copy.name;
         const size_t last = base.find_last_not_of("0123456789");
         if (last != std::string::npos && last > 0 && last + 1 < base.size() && base[last] == ' ') base.resize(last);
         names.push_back(std::move(base));
-        fresh.emplace(copy.id, nextId_);
-        copy.id = nextId_++;
     }
     names = uniqueNames(names);
-    std::vector<entt::entity> made;
-    for (size_t i = 0; i < copies.size(); ++i) {
-        EntityData& copy = copies[i];
-        copy.name        = names[i];
+    for (size_t i = 0; i < renamed.size(); ++i) copies[renamed[i]].name = names[i];
+    for (EntityData& copy : copies) {
         // References within the copy lead to the copies.
         if (const auto it = fresh.find(copy.parent); it != fresh.end()) copy.parent = it->second;
         forEachReference(copy, [&](EntityId& id) { if (const auto it = fresh.find(id); it != fresh.end()) id = it->second; });
-        if (i == 0) {  // beside the original
-            const WorldTransform base = frame(e);
-            copy.transform.position += glm::conjugate(base.rotation) * glm::vec3(1.0f, 0.0f, 0.0f) / base.scale;
-        }
-        made.push_back(create(std::move(copy)));
     }
-    order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(end), made.begin(), made.end());
-    selected = made[0];
-    return made[0];
+}
+
+entt::entity Scene::duplicate(entt::entity e) {
+    if (e == entt::null) return entt::null;
+    const auto made = duplicate(std::span<const entt::entity>(&e, 1));
+    return made.empty() ? entt::entity{entt::null} : made[0];
+}
+
+std::vector<entt::entity> Scene::duplicate(std::span<const entt::entity> tops) {
+    struct Branch {
+        entt::entity from;
+        size_t       size;
+    };
+    std::vector<Branch>     branches;
+    std::vector<EntityData> copies;
+    for (const entt::entity e : tops) {
+        const auto all = subtree(e);
+        if (all.empty()) continue;
+        branches.push_back({e, all.size()});
+        for (const entt::entity x : all) copies.emplace_back(data(x)).get<Locked>().reset();
+    }
+    renew(copies, true);
+    std::vector<entt::entity> firsts;
+    size_t                    next = 0;
+    for (const Branch& b : branches) {
+        const size_t              end = indexOf(b.from) + b.size;
+        std::vector<entt::entity> made;
+        for (size_t i = 0; i < b.size; ++i) {
+            EntityData& copy = copies[next++];
+            if (i == 0) {  // beside the original
+                const WorldTransform base = frame(b.from);
+                copy.transform.position += glm::conjugate(base.rotation) * glm::vec3(1.0f, 0.0f, 0.0f) / base.scale;
+            }
+            made.push_back(create(std::move(copy)));
+        }
+        order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(end), made.begin(), made.end());
+        firsts.push_back(made[0]);
+    }
+    if (!firsts.empty()) select(firsts);
+    return firsts;
+}
+
+std::vector<entt::entity> Scene::insert(std::vector<EntityData> entities, entt::entity parent) {
+    for (EntityData& d : entities) d.get<Locked>().reset();
+    renew(entities, false);
+    std::vector<entt::entity> tops;
+    for (EntityData& d : entities) {
+        const entt::entity e = append(std::move(d));
+        if (this->parent(e) == entt::null) tops.push_back(e);
+    }
+    if (parent != entt::null) for (const entt::entity e : tops) setParent(e, parent);
+    select(tops);
+    return tops;
 }
 
 void Scene::remove(entt::entity e) {

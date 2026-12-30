@@ -651,6 +651,14 @@ struct Locked {
     bool operator==(const Locked&) const = default;
 };
 
+// Neither the entity nor what is beneath it is drawn in the editor, nor can it be clicked there, so that it is not in the way. Games show it, and
+// so do pictures from the cameras of the scene.
+struct Hidden {
+    static constexpr size_t page_size = 256;
+
+    bool operator==(const Hidden&) const = default;
+};
+
 template <typename... C>
 struct ComponentList {
     using Optionals = std::tuple<std::optional<C>...>;
@@ -661,7 +669,7 @@ struct ComponentList {
 };
 
 // All optional components.
-using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Area, Decal, Locked>;
+using Components = ComponentList<MeshRenderer, Surface, Light, RigidBody, Joint, PlayerController, Navigator, GameCamera, Animator, BoneAttachment, AudioSource, AudioListener, UiElement, ParticleEmitter, Terrain, Scripts, NetworkObject, PrefabPart, Area, Decal, Locked, Hidden>;
 
 // A complete entity as a plain value, for undo, scene files and agents. Live entities are in the Scene's registry.
 struct EntityData {
