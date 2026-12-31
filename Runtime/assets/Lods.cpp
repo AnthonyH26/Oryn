@@ -71,6 +71,89 @@ void findClosed(MeshData& mesh) {
     });
 }
 
+// Parts that consist of very many small pieces, such as the leaves of a tree. Joining triangles would only make them vanish, and trees bare.
+// From farther away, there are fewer of them instead, each larger, so that they cover about as much.
+struct Foliage {
+    struct Level {
+        std::vector<uint32_t> indices;  // from `added` on: of the vertices that are added
+        std::vector<Vertex>   vertices;
+        float                 error = 0.0f;
+    };
+    std::vector<Level> levels;
+};
+Foliage thinOut(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+    constexpr size_t kMinPieces = 300, kMaxTriangles = 16;  // of one, on average
+    constexpr float  kShare[kMaxLods - 1] = {0.4f, 0.14f, 0.05f}, kGrowth[kMaxLods - 1] = {1.5f, 2.3f, 3.2f}, kError[kMaxLods - 1] = {0.12f, 0.35f, 0.9f};
+    if (indices.size() / 3 < kMinPieces) return {};
+    std::vector<uint32_t>  same(vertices.size()), group(vertices.size());
+    std::vector<glm::vec3> places(vertices.size());
+    for (size_t i = 0; i < places.size(); ++i) for (int k = 0; k < 3; ++k) if (const float x = vertices[i].position[k]; x != 0.0f) places[i][k] = x;
+    meshopt_generateVertexRemap(same.data(), nullptr, places.size(), places.data(), places.size(), sizeof(glm::vec3));
+    std::iota(group.begin(), group.end(), 0u);
+    const auto find = [&](uint32_t v) {
+        while (group[v] != v) v = group[v] = group[group[v]];
+        return v;
+    };
+    for (size_t i = 0; i + 2 < indices.size(); i += 3) for (int k = 1; k < 3; ++k) group[find(same[indices[i]])] = find(same[indices[i + static_cast<size_t>(k)]]);
+    struct Piece {
+        glm::vec3 low{1e30f}, high{-1e30f};
+        uint32_t  number = ~0u;
+    };
+    std::vector<Piece> pieces(vertices.size());
+    uint32_t           count = 0;
+    for (const uint32_t i : indices) {
+        Piece& p = pieces[find(same[i])];
+        if (p.number == ~0u) p.number = count++;
+        p.low  = glm::min(p.low, vertices[i].position);
+        p.high = glm::max(p.high, vertices[i].position);
+    }
+    if (count < kMinPieces || indices.size() / 3 > count * kMaxTriangles) return {};
+    // Those with some large pieces are something else, such as branches with twigs.
+    glm::vec3 low(1e30f), high(-1e30f);
+    double    sum = 0.0;
+    float     largest = 0.0f;
+    for (const Piece& p : pieces) {
+        if (p.number == ~0u) continue;
+        const float size = glm::distance(p.low, p.high);
+        sum    += size;
+        largest = std::max(largest, size);
+        low     = glm::min(low, p.low);
+        high    = glm::max(high, p.high);
+    }
+    const float size = static_cast<float>(sum / count);
+    if (largest > 0.25f * glm::distance(low, high) || size <= 0.0f) return {};
+    Foliage result;
+    for (int l = 0; l < kMaxLods - 1; ++l) {
+        Foliage::Level        level;
+        std::vector<uint32_t> moved(vertices.size(), ~0u);
+        for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+            const Piece& p = pieces[find(same[indices[i]])];
+            // The number decides, well mixed: evenly spread, always the same, and what is there far away is there nearby, too.
+            uint32_t h = p.number * 2654435761u;
+            h ^= h >> 15;
+            h *= 2246822519u;
+            h ^= h >> 13;
+            if (static_cast<float>(h >> 8) / 16777216.0f >= kShare[l]) continue;
+            for (size_t k = 0; k < 3; ++k) {
+                const uint32_t from = indices[i + k];
+                if (moved[from] == ~0u) {
+                    moved[from]       = static_cast<uint32_t>(level.vertices.size());
+                    Vertex          v = vertices[from];
+                    const glm::vec3 c = (p.low + p.high) * 0.5f;
+                    v.position        = glm::clamp(c + (v.position - c) * kGrowth[l], low, high);  // never larger than the model is
+                    level.vertices.push_back(v);
+                }
+                level.indices.push_back(moved[from]);
+            }
+        }
+        if (level.indices.empty()) break;
+        level.error = size * kError[l];
+        meshopt_optimizeVertexCache(level.indices.data(), level.indices.data(), level.indices.size(), level.vertices.size());
+        result.levels.push_back(std::move(level));
+    }
+    return result;
+}
+
 void simplify(MeshData& mesh) {
     constexpr size_t kMinIndices = 128 * 3;  // not worth it below
     mesh.lodIndices.clear();
@@ -82,6 +165,7 @@ void simplify(MeshData& mesh) {
     struct Level {
         std::vector<uint32_t> indices;
         float                 error = 0.0f;
+        std::vector<Vertex>   added;  // the indices are those of these, if there are any
     };
     std::vector<std::vector<Level>> levels(parts.size());
     jobs::parallelFor(parts.size(), 1, [&](size_t begin, size_t end) {
@@ -105,6 +189,13 @@ void simplify(MeshData& mesh) {
             std::vector<Vertex> vertices(original.size());
             for (size_t i = 0; i < original.size(); ++i) vertices[i] = mesh.vertices[original[i]];
 
+            if (mesh.skin.empty() && mesh.morphs.empty()) {
+                if (Foliage leaves = thinOut(vertices, local); !leaves.levels.empty()) {
+                    for (Foliage::Level& l : leaves.levels) levels[p].push_back({std::move(l.indices), l.error, std::move(l.vertices)});
+                    continue;
+                }
+            }
+
             const float scale     = meshopt_simplifyScale(&vertices[0].position.x, vertices.size(), sizeof(Vertex));
             const float weights[] = {0.5f, 0.5f, 0.5f, 0.2f, 0.2f};  // normals and texture coordinates
             size_t      previous  = count;
@@ -125,6 +216,14 @@ void simplify(MeshData& mesh) {
         }
     });
 
+    for (auto& part : levels) {
+        for (Level& l : part) {
+            if (l.added.empty()) continue;
+            const uint32_t first = static_cast<uint32_t>(mesh.vertices.size());
+            for (uint32_t& i : l.indices) i += first;
+            mesh.vertices.insert(mesh.vertices.end(), l.added.begin(), l.added.end());
+        }
+    }
     size_t count = 0;
     for (const auto& l : levels) count = std::max(count, l.size());
     for (size_t level = 0; level < count; ++level) {

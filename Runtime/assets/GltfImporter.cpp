@@ -502,6 +502,12 @@ private:
                 problems[use] = e.what();
             }
         }
+        // Many programs call every material with a picture transparent. One without any transparency would only be slower, and drawn in the wrong order.
+        std::set<size_t> solid;
+        for (const Encoded& e : encoded) if (e.size > 2 && e.bytes[0] == 0xFF && e.bytes[1] == 0xD8) solid.insert(e.use / 2);  // JPEG
+        for (Material& m : model_.materials) {
+            if (m.alphaMode == AlphaMode::Blend && m.baseColor.a > 0.999f && (m.baseColorMap < 0 || solid.count(textureImages_[static_cast<size_t>(m.baseColorMap)]))) m.alphaMode = AlphaMode::Opaque;
+        }
         std::map<size_t, Image> images;
         const bool pixels = texturecache::Pixels::now();
         jobs::parallelFor(encoded.size(), 1, [&](size_t begin, size_t end) {

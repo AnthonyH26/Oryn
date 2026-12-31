@@ -165,7 +165,8 @@ used, but a build points them out, because they get lost when the folder is move
   the view and every shadow map, and objects with the same mesh are drawn with one indirect draw. All meshes share one vertex
   and one index buffer in GPU memory, and all textures one descriptor array.
 - **Levels of detail** are made when a model is imported (up to three simpler versions, by meshoptimizer), and used where the
-  difference is below one pixel.
+  difference is below one pixel. Leaves, needles and other parts of hundreds of loose pieces cannot be simplified: there, some pieces are left out and the others
+  become larger, so that a crown stays as dense as it was. Materials that call themselves transparent without any transparency are drawn as solid, which is much faster.
 - **Lights** are sorted into 16 x 9 x 24 cells of the view, so a pixel only computes those that reach it. A shadow map is drawn again only if
   something in it has changed.
 - **Memory and start**: the shadow maps of the sun have 16 bits (those of lamps 32, as they would be too rough far away), and the glow 4 bytes for each pixel. KTX2 pictures go straight to

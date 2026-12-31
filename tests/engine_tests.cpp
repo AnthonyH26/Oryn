@@ -18,6 +18,7 @@
 #include "scene/WorldTransforms.h"
 
 #include <algorithm>
+#include <random>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
@@ -113,6 +114,38 @@ void testJobs() {
     MeshData cube = primitiveMesh(PrimitiveType::Cube);
     buildLods(cube);
     CHECK(cube.lods.empty() && cube.indices.size() == 36);
+
+    // Leaves don't vanish in the distance: fewer, but larger ones cover about as much.
+    MeshData     tree;
+    std::mt19937 random(7);
+    const auto   within = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
+    for (uint32_t i = 0; i < 2000; ++i) {
+        const glm::vec3 at(within(-0.45f, 0.45f), within(-0.45f, 0.45f), within(-0.45f, 0.45f)), along = glm::normalize(glm::vec3(within(-1, 1), within(-1, 1), 1.1f)) * 0.02f, across = glm::normalize(glm::cross(along, glm::vec3(1, 0, 0))) * 0.02f;
+        for (const glm::vec3 c : {-along - across, along - across, along + across, across - along}) {
+            Vertex v{};
+            v.position = at + c;
+            v.normal   = glm::normalize(glm::cross(along, across));
+            tree.vertices.push_back(v);
+        }
+        for (const uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) tree.indices.push_back(i * 4 + k);
+    }
+    const auto area = [](const MeshData& m, const uint32_t* indices, size_t count) {
+        double sum = 0.0;
+        for (size_t i = 0; i + 2 < count; i += 3) sum += 0.5 * glm::length(glm::cross(m.vertices[indices[i + 1]].position - m.vertices[indices[i]].position, m.vertices[indices[i + 2]].position - m.vertices[indices[i]].position));
+        return sum;
+    };
+    buildLods(tree);
+    CHECK(tree.lods.size() == kMaxLods - 1 && tree.indices.size() == 12000);
+    const double all = area(tree, tree.indices.data(), tree.indices.size());
+    before           = tree.indices.size();
+    for (const MeshLod& lod : tree.lods) {
+        CHECK(lod.indexCount < before / 2 && lod.errors[0] > 0.0f);
+        before             = lod.indexCount;
+        const double share = area(tree, tree.lodIndices.data() + lod.firstIndex, lod.indexCount) / all;
+        CHECK(share > 0.4 && share < 1.3);
+        for (uint32_t i = 0; i < lod.indexCount; ++i) CHECK(tree.lodIndices[lod.firstIndex + i] < tree.vertices.size());
+    }
+    for (const Vertex& v : tree.vertices) CHECK(glm::all(glm::lessThanEqual(glm::abs(v.position), glm::vec3(0.51f))));
 
     // What is closed, so that the backs of its triangles needn't be drawn. The first is the whole mesh.
     const auto closed = [](MeshData m) {

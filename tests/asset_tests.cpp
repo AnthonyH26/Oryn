@@ -155,6 +155,32 @@ void testGltf() {
         CHECK(!failure(loop.save(dir / "loop.glb")).empty());
     }
 
+    // "Transparent" without any transparency is solid. Pictures that may have holes, and real glass, stay as they are.
+    {
+        const uint8_t jpeg[] = {
+            255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67, 0, 16, 11, 12, 14, 12, 10, 16, 14, 13, 14, 18, 17, 16, 19, 24,
+            40, 26, 24, 22, 22, 24, 49, 35, 37, 29, 40, 58, 51, 61, 60, 57, 51, 56, 55, 64, 72, 92, 78, 64, 68, 87, 69, 55, 56, 80, 109, 81, 87, 95, 98, 103, 104,
+            103, 62, 77, 113, 121, 112, 100, 120, 92, 101, 103, 99, 255, 192, 0, 11, 8, 0, 8, 0, 8, 1, 1, 17, 0, 255, 196, 0, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 218, 0, 8, 1, 1, 0, 0, 63, 0, 63, 255, 217};
+        const auto mode = [&](float alpha, bool png, bool jpg) {
+            Builder b;
+            b.doc["materials"] = json::array({{{"name", "Leaf"}, {"alphaMode", "BLEND"}, {"pbrMetallicRoughness", {{"baseColorFactor", {1, 1, 1, alpha}}}}}});
+            if (jpg) {
+                b.doc["images"]   = json::array({{{"bufferView", b.view(jpeg, sizeof(jpeg))}, {"mimeType", "image/jpeg"}}});
+                b.doc["textures"] = json::array({{{"source", 0}}});
+            } else if (png) {
+                b.texture(solid(2, 2, {9, 200, 9, 255}));
+            }
+            if (png || jpg) b.doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = {{"index", 0}};
+            b.primitive()["material"] = 0;
+            const ImportedModel model = importModel(b.save(dir / "leaf.glb"));
+            CHECK(model.notes.empty() && model.materials.size() == 1);
+            return model.materials.at(0).alphaMode;
+        };
+        CHECK(mode(1.0f, false, false) == AlphaMode::Opaque && mode(1.0f, false, true) == AlphaMode::Opaque);
+        CHECK(mode(0.4f, false, false) == AlphaMode::Blend && mode(0.4f, false, true) == AlphaMode::Blend && mode(1.0f, true, false) == AlphaMode::Blend);
+    }
+
     // OBJ with materials.
     {
         const auto png = encodePng(solid(2, 2, {9, 9, 9, 255}));

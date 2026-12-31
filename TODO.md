@@ -47,7 +47,7 @@ agents; and objects hidden behind others are no longer drawn.
 - [ ] **The ground of a loaded saved game** for those who join: they get changes made during the game, but not those that were in the saved game.
 - [ ] **Holes** for caves and cellars.
 - [ ] **Plants that can be cut down**, or placed and removed one by one. Today they only follow the paint and the rules.
-- [ ] **Leaves and distant trees**: crowns are closed shapes without single leaves, and far trees are simpler models instead of pictures.
+- [ ] **Leaves and distant trees**: the crowns of the built-in trees are closed shapes without single leaves (imported trees keep theirs, also far away), and far trees are simpler models instead of pictures.
 - [ ] **Hidden grass** behind hills is still drawn, and shadow maps draw what is hidden.
 - [ ] **Water** for lakes and rivers: a flat surface with waves is there, but no shores with foam, no streams, and nothing swims.
 
@@ -186,6 +186,7 @@ needed; HDR screens; glow; pictures of the sky that light the scene; ambient occ
 - [ ] **Glass in imported models** (transmission and index of refraction of glTF); only materials of the engine can be clear.
 - [ ] **Fog only in some places**, such as in one room, and drifting wisps. In mirrors, the pictures of cameras and views without perspective, there are no beams.
 - [ ] **More weather**: rain and snow that fall around the camera, wet ground, lightning, and shadows of clouds on the ground.
+- [ ] **Mirrors only where they are seen**: one behind a wall, or far away, still draws the scene once more, and always for the whole window instead of its own part of it.
 - [ ] **Reflection probes** for rooms: what is not in the picture reflects the sky, also indoors.
 - [ ] **Shadows of glass**, coloured by it, and bright patterns below water.
 - [ ] **Decals on glass and grass**, and on characters without sliding when they move.
