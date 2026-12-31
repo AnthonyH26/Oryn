@@ -357,7 +357,7 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
 - **AMD FSR 2** as another way to make a small, steady picture large, chosen by players with *Upscaling* (`upscaling`), in the editor under *View > Resolution*, by agents with `set_quality`. Compared with finely drawn pictures while the
   camera moves, it is about as close as the engine's own way at two thirds of the resolution, and visibly sharper at half of it or less; it takes 0.5 ms more in Full HD (RTX 3070 Ti Laptop). So the engine's own way stays the
   standard. Its shaders are compiled with the engine, only in the variants that are used.
-- **Ambient occlusion** comes from Intel's XeGTAO (`shaders/gtao.hlsl`): for every fourth pixel, or for each at *Very high*. It takes about as long as what the engine had before, and darkens places where things touch much more
+- **Ambient occlusion** comes from Intel's XeGTAO (`shaders/gtao.hlsl`): for every fourth pixel, or for each at *Very high*. In Full HD at *High*, it takes about 0.35 ms longer than what the engine had before, but darkens places where things touch much more
   like real light does. Cameras without perspective still use `shaders/ao.comp`.
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.
