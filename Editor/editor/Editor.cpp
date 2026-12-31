@@ -979,19 +979,20 @@ void Editor::drawCamera(entt::entity e) {
     ImGui::SetItemTooltip("Fixed: stays where it is placed, for cutscenes\nFollow: keeps its distance and direction, such as from above\n"
                           "First person: through the eyes of the target\nThird person: orbits the target");
 
-    const entt::entity target   = c.target ? scene_.findById(c.target) : entt::entity{entt::null};
-    const char* const  fallback = c.mode == Mode::Fixed ? "Nothing" : "The player";
-    ui::propertyLabel(c.mode == Mode::Fixed ? "Look at" : "Target");
-    if (ImGui::BeginCombo("##target", target == entt::null ? fallback : scene_.name(target).c_str())) {
-        if (ImGui::Selectable(fallback, target == entt::null)) c.target = 0;
+    const auto choose = [&](const char* id, const char* nothing, uint32_t& value) {
+        const entt::entity now = value ? scene_.findById(value) : entt::entity{entt::null};
+        if (!ImGui::BeginCombo(id, now == entt::null ? nothing : scene_.name(now).c_str())) return;
+        if (ImGui::Selectable(nothing, now == entt::null)) value = 0;
         for (const entt::entity other : scene_.entities()) {
             if (other == e) continue;
             ImGui::PushID(static_cast<int>(scene_.id(other)));
-            if (ImGui::Selectable(scene_.name(other).c_str(), other == target)) c.target = scene_.id(other);
+            if (ImGui::Selectable(scene_.name(other).c_str(), other == now)) value = scene_.id(other);
             ImGui::PopID();
         }
         ImGui::EndCombo();
-    }
+    };
+    ui::propertyLabel(c.mode == Mode::Fixed ? "Look at" : "Target");
+    choose("##target", c.mode == Mode::Fixed ? "Nothing" : "The player", c.target);
     if (c.mode != Mode::Fixed) {
         ui::propertyLabel("Offset");
         ui::dragVec3("offset", &c.offset.x, 0.02f, 0.0f, 0.0f, "%.2f");
@@ -1007,6 +1008,9 @@ void Editor::drawCamera(entt::entity e) {
         ui::propertyLabel("Avoid walls");
         checkbox("##avoidWalls", &c.avoidWalls);
         ImGui::SetItemTooltip("Comes closer while a static object is in between");
+        ui::propertyLabel("Focus");
+        choose("##focus", "Nothing", c.focus);
+        ImGui::SetItemTooltip("The view turns by itself to keep this in sight, such as an enemy that is locked on. Scripts can change it: camera.focus");
     }
     if (c.mode == Mode::ThirdPerson || c.mode == Mode::FirstPerson) {
         ui::propertyLabel("Sensitivity");

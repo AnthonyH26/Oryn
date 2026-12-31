@@ -796,6 +796,40 @@ void testEyesOnStairs() {
     CHECK(std::abs(step() - above - scene.transform(player).position.y) < 1e-3f);
 }
 
+// A third-person view that is locked on to something turns to it, the short way, and stays there.
+void testCameraFocus() {
+    Scene              scene;
+    Camera             camera;
+    const entt::entity player = scene.addPlayer({0, 1, 0}), view = scene.addCamera(GameCamera::Mode::ThirdPerson, {});
+    const entt::entity enemy  = scene.add(PrimitiveType::Cube, {6, 1, 0});
+    CameraDirector     d;
+    d.start(scene, camera);
+    const auto run     = [&](float seconds) { for (float t = 0.0f; t < seconds; t += 1.0f / 60.0f) d.update(scene, 1.0f / 60.0f, camera); };
+    const auto towards = [&](entt::entity e) {
+        const glm::vec3 to = scene.world(e).position - camera.position(), look = camera.target - camera.position();
+        return glm::dot(glm::normalize(glm::vec2(to.x, to.z)), glm::normalize(glm::vec2(look.x, look.z)));
+    };
+    run(1.0f);
+    const float before = camera.yaw;
+    run(1.0f);
+    CHECK(camera.yaw == before);
+    scene.find<GameCamera>(view)->focus = scene.id(enemy);
+    run(1.5f);
+    CHECK(towards(enemy) > 0.999f && camera.position().x < scene.world(player).position.x);  // from behind the player
+    scene.transform(enemy).position = {-6, 1, 1};
+    camera.yaw += 20.0f * glm::pi<float>();  // many turns later
+    const float turned = camera.yaw;
+    run(1.5f);
+    CHECK(towards(enemy) > 0.999f && std::abs(camera.yaw - turned) < 3.3f);
+    scene.transform(enemy).position = {-0.8f, 0.5f, 0};  // very near: the view doesn't tip over
+    run(1.5f);
+    CHECK(camera.pitch > 0.0f && camera.pitch < glm::radians(35.0f));
+    scene.remove(enemy);  // it is dead
+    const float last = camera.yaw;
+    run(0.5f);
+    CHECK(camera.yaw == last);
+}
+
 // Glass, water and mirrors in files.
 void testClearMaterials() {
     const auto  dir = tempDir("clear");
@@ -933,6 +967,7 @@ void testCameras() {
     testClearMaterials();
     testMeshShadows();
     testEyesOnStairs();
+    testCameraFocus();
     testLightSize();
 }
 

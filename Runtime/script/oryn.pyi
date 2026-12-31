@@ -381,6 +381,7 @@ class Camera(Component):
     offset: Vec3Like | None
     distance: float | None
     avoid_walls: bool | None
+    focus: int | Entity | None  # third person: the view turns by itself so that this stays in sight, such as an enemy that is locked on; None = the player turns it
     sensitivity: float | None
     invert_x: bool | None
     invert_y: bool | None
@@ -859,6 +860,8 @@ class Game:
     def volume(self, group: str) -> float: ...
     def view_camera(self, camera: Entity | None, blend: float = -1) -> None:
         """None to follow the start times of the cameras again."""
+    def turn_view(self, direction: Vec3Like) -> None:
+        """Where the player looks from now on, as if the mouse had turned the view: game.turn_view(-door.forward). In first and third person."""
     @property
     def scene(self) -> str:
         """The name of the current scene, such as "Level1"."""

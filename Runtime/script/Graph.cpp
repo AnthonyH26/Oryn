@@ -134,6 +134,7 @@ const std::pair<const char*, std::vector<Row>> kTable[] = {
         {'a', "set_visible", "Show or hide", "entity:entity, visible:bool=true", "", "{entity}.ui.visible = {visible}", "A part of the user interface, with everything in it"},
         {'a', "set_bar", "Set bar or slider", "entity:entity, value:number=1", "", "{entity}.ui.value = {value}", ""},
         {'a', "view_camera", "Look through camera", "camera:entity, blend:number=1", "", "game.view_camera({camera}, {blend})", ""},
+        {'a', "turn_view", "Turn the player's view", "direction:vector=[0 0 -1]", "", "game.turn_view({direction})", "Where the player looks from now on, as if the mouse had turned it"},
     }},
     {"Game", {
         {'v', "time", "Time", "", "seconds:number=$", "game.time", "Since the start of the game"},

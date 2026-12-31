@@ -1497,6 +1497,13 @@ std::optional<glm::vec3> Game::randomWalkable(const glm::vec3& around, float rad
 
 void Game::viewCamera(const Entity& camera, float blendSeconds) { runtime_.director_.use(camera.id_, blendSeconds); }
 
+void Game::turnView(const glm::vec3& direction) {
+    const float flat = std::hypot(direction.x, direction.z);
+    if (!(flat + std::abs(direction.y) > 1e-6f)) return;
+    if (flat > 1e-6f) runtime_.camera_.yaw = std::atan2(-direction.x, -direction.z);
+    runtime_.camera_.pitch = std::atan2(-direction.y, flat);
+}
+
 SoundId Game::playSound(const std::string& file, const SoundOptions& options) {
     AudioSource s;
     s.path           = file;

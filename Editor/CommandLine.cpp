@@ -3,6 +3,7 @@
 #include "assets/Files.h"
 #include "build/GameBuilder.h"
 #include "check/GameTest.h"
+#include "measure/TestPictures.h"
 #include "editor/ScriptTrust.h"
 #include "measure/Measure.h"
 #include "project/Project.h"
@@ -24,7 +25,7 @@ namespace {
 constexpr const char* kUsage = "Usage:\n"
                                "  VulkanEngine [\"My Game.oryn\" or \"My.scene\"] [--mcp [port]] [--hidden]\n"
                                "  VulkanEngine --build \"My Game.oryn\" [--server] [--output folder]\n"
-                               "  VulkanEngine --test \"My Game.oryn\" [tests/One.test ...] [--only-trusted]\n"
+                               "  VulkanEngine --test \"My Game.oryn\" [tests/One.test ...] [--pictures folder] [--only-trusted]\n"
                                "  VulkanEngine --measure \"My Game.oryn\" [scenes/One.scene ...] [--output now.json] [--compare before.json] [--quality High] [--only-trusted]\n";
 
 Project open(const std::string& path) {
@@ -86,7 +87,7 @@ std::vector<std::string> within(const Project& project, const std::vector<std::s
     return list;
 }
 
-int test(const std::string& path, const std::vector<std::string>& wanted, const std::string& reportFile, bool onlyTrusted) {
+int test(const std::string& path, const std::vector<std::string>& wanted, const std::string& reportFile, bool onlyTrusted, const std::string& pictures) {
     const Project project = open(path);
     allowScripts(onlyTrusted);
     project.use();
@@ -104,12 +105,13 @@ int test(const std::string& path, const std::vector<std::string>& wanted, const 
         char time[48];
         std::snprintf(time, sizeof(time), "%.1f s of the game in %.2f s", static_cast<double>(r.gameSeconds), static_cast<double>(r.seconds));
         std::cout << (r.problem.empty() ? "passed  " : "FAILED  ") << r.file << " (" << time << ")" << std::endl;
+        for (const std::string& file : r.pictures) std::cout << "        picture " << file << std::endl;
         if (!r.problem.empty()) {
             std::cout << "        " << r.problem << std::endl;
             for (const std::string& line : r.log) std::cout << "        | " << line << std::endl;
         }
         tell(gametest::toJson(r));
-    });
+    }, {pictures.empty() ? "" : files::normalized(files::toUtf8(std::filesystem::absolute(files::toPath(pictures)))), makeTestPictures});
     tell({{"done", true}});
     std::cout << all.size() << (all.size() == 1 ? " test, " : " tests, ") << (failed ? std::to_string(failed) + " failed" : std::string("all passed")) << std::endl;
     return failed ? 1 : 0;
@@ -127,7 +129,7 @@ std::string playerFolder() {
 }
 
 std::optional<int> run(const std::vector<std::string>& arguments) {
-    std::string              path, output, report, compare, quality;
+    std::string              path, output, report, compare, quality, pictures;
     std::vector<std::string> rest;
     bool                     builds = false, tests = false, measures = false, server = false, trusted = false, help = false;
     for (const std::string& a : arguments) {
@@ -157,6 +159,7 @@ std::optional<int> run(const std::vector<std::string>& arguments) {
             if (builds && a == "--server") server = true;
             else if ((builds || measures) && a == "--output") output = next();
             else if (tests && a == kReport) report = next();
+            else if (tests && a == kPictures) pictures = next();
             else if (measures && a == "--compare") compare = next();
             else if (measures && a == "--quality") quality = next();
             else if (!builds && a == kTrusted) trusted = true;
@@ -171,7 +174,7 @@ std::optional<int> run(const std::vector<std::string>& arguments) {
             allowScripts(trusted);
             return measure::run({project, within(project, rest), quality, output, compare}) ? 0 : 1;
         }
-        return builds ? build(path, output, server) : test(path, rest, report, trusted);
+        return builds ? build(path, output, server) : test(path, rest, report, trusted, pictures);
     } catch (const std::invalid_argument& e) {
         std::cerr << e.what() << "\n" << kUsage;
         return 2;

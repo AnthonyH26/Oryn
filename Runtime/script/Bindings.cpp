@@ -113,7 +113,7 @@ const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties 
     {"player", {"move_speed", "sprint_speed", "walk_speed", "crouch_speed", "acceleration", "air_control", "jump_height", "jump_buffer", "coyote_time",
                 "crouch_height", "step_height", "max_slope", "push_force", "turn_speed"}},
     {"navigator", {"speed", "acceleration", "turn_speed", "stop_distance", "target", "avoid"}},
-    {"camera", {"mode", "target", "offset", "distance", "avoid_walls", "sensitivity", "invert_x", "invert_y", "fov", "near", "far", "orthographic", "picture", "picture_width", "picture_height", "picture_rate", "automatic",
+    {"camera", {"mode", "target", "offset", "distance", "avoid_walls", "focus", "sensitivity", "invert_x", "invert_y", "fov", "near", "far", "orthographic", "picture", "picture_width", "picture_height", "picture_rate", "automatic",
                 "start_time", "duration", "blend"}},
     {"animation", {"clip", "speed", "loop", "preset", "clip_files", "root_motion", "parameters", "layers", "events", "ik", "morphs"}},
     {"attachment", {"bone"}},
@@ -711,6 +711,7 @@ NB_MODULE(oryn, m) {
         .def("volume", [](const PyGame&, const std::string& group) { return game().volume(group); }, "group"_a)
         .def("view_camera", [](const PyGame&, std::optional<PyEntity> camera, float blend) { game().viewCamera(camera ? camera->get() : oryn::Entity(), blend); },
             "camera"_a.none(), "blend"_a = -1.0f)
+        .def("turn_view", [](const PyGame&, const glm::vec3& direction) { game().turnView(finite(direction)); }, "direction"_a)
         .def_prop_ro("scene", [](const PyGame&) { return game().scene(); })
         .def("load_scene", [](const PyGame&, const std::string& file) {
                 // Like all files, relative to the script; but the name alone is enough for one beside the current scene.

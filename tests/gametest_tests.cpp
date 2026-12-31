@@ -32,6 +32,34 @@ bool has(const std::string& text, const char* part) { return text.find(part) != 
 
 }  // namespace
 
+namespace {
+struct Noted : gametest::Pictures {
+    std::vector<std::string>& files;
+    int&                      shown;
+    Noted(std::vector<std::string>& f, int& s) : files(f), shown(s) {}
+    void show(Runtime&, Scene&, Camera&) override { ++shown; }
+    void keep(Runtime&, Scene&, Camera&, const std::string& file) override { files.push_back(file); }
+};
+
+// Steps that take pictures: only if somebody wants them, and nothing is drawn for other tests.
+void testPictures(const Project& project) {
+    using gametest::json;
+    CHECK(!gametest::problem({{"scene", "s"}, {"steps", {{{"picture", "a/b"}}}}}).empty() && !gametest::problem({{"scene", "s"}, {"steps", {{{"picture", ""}}}}}).empty());
+    CHECK(gametest::problem({{"scene", "s"}, {"steps", {{{"picture", "The fight"}}}}}).empty());
+    write(project.path("tests/more/Seen.test"), R"({"scene": "scenes/Yard.scene", "steps": [{"seconds": 0.5}, {"picture": "one"}, {"seconds": 0.5}, {"picture": "two"}]})");
+    write(project.path("tests/Unseen.test"), R"({"scene": "scenes/Yard.scene", "steps": [{"seconds": 0.5}]})");
+    const std::vector<std::string> list = {"tests/Unseen.test", "tests/more/Seen.test"};
+    std::vector<std::string>       kept;
+    int                            shown = 0, made = 0;
+    for (const auto& r : gametest::run(project, list)) CHECK(r.problem.empty() && r.pictures.empty());
+    const auto results = gametest::run(project, list, {}, {"C:/shots", [&] { return ++made, std::make_unique<Noted>(kept, shown); }});
+    CHECK(results.size() == 2 && results[0].pictures.empty() && results[1].problem.empty() && made == 1 && shown == 60);
+    CHECK(kept == (std::vector<std::string>{files::normalized("C:/shots/more/Seen/one.png"), files::normalized("C:/shots/more/Seen/two.png")}) && results[1].pictures == kept);
+    CHECK(gametest::fromJson(gametest::toJson(results[1])).pictures == kept);
+    fs::remove(project.path("tests/more/Seen.test")), fs::remove(project.path("tests/more")), fs::remove(project.path("tests/Unseen.test"));
+}
+}  // namespace
+
 void testGameTests() {
     scripting::install();
     const fs::path  dir = tempDir("game_tests");
@@ -92,6 +120,7 @@ class Menu(Script):
         cave.startNew();
         CHECK(saveScene(project.path("scenes/Cave.scene"), cave.state(), Camera(), message));
     }
+    testPictures(project);
 
     const auto test = [&](const char* name, const json& steps, bool allowErrors = false) {
         json j = {{"about", name}, {"scene", "scenes/Yard.scene"}, {"steps", steps}};

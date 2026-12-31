@@ -778,7 +778,7 @@ json toJson(const GameCamera& c, const std::filesystem::path&) {
     json j     = {{"mode", modeName(static_cast<int>(c.mode))}};
     if (c.target) j["target"] = c.target;
     if (c.mode != Mode::Fixed) j["offset"] = SceneJson::toJson(c.offset);
-    if (c.mode == Mode::ThirdPerson) j["distance"] = c.distance, j["avoidWalls"] = c.avoidWalls;
+    if (c.mode == Mode::ThirdPerson) j["distance"] = c.distance, j["avoidWalls"] = c.avoidWalls, j["focus"] = c.focus ? json(c.focus) : json();
     if (c.mode == Mode::ThirdPerson || c.mode == Mode::FirstPerson) {
         j["sensitivity"] = c.sensitivity;
         j["invertX"]     = c.invertX;
@@ -817,6 +817,7 @@ void read(const json& j, GameCamera& c, Context&) {
     read(j, "invertX", c.invertX);
     read(j, "invertY", c.invertY);
     read(j, "avoidWalls", c.avoidWalls);
+    if (const auto it = j.find("focus"); it != j.end()) c.focus = it->is_null() ? 0 : it->get<EntityId>();
     read(j, "automatic", c.automatic);
     SceneJson::read(j, "startTime", c.startTime, 0.0f, 100000.0f);
     SceneJson::read(j, "duration", c.duration, 0.0f, 100000.0f);

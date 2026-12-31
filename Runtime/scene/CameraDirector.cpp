@@ -2,6 +2,7 @@
 
 #include "scene/SceneJson.h"
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -74,6 +75,16 @@ CameraPose poseOf(const Scene& scene, entt::entity e, const glm::vec3& pivot, fl
             if (targetOf(scene, e) != entt::null) p.rotation = lookAlong(pivot - p.position, p.rotation);
     }
     return p;
+}
+
+// Turns the view the short way, until what is in focus is seen beyond the target and a little above the middle.
+void turnTo(const glm::vec3& focus, const glm::vec3& center, float dt, float& yaw, float& pitch) {
+    const glm::vec3 to   = focus - center;
+    const float     flat = std::hypot(to.x, to.z), pull = 1.0f - std::exp(-9.0f * dt);
+    if (flat < 0.3f) return;  // right above or below: any direction would be as good
+    yaw += std::remainder(std::atan2(-to.x, -to.z) - yaw, glm::two_pi<float>()) * pull;
+    // As if it was at least 4 m away: right in front of the target, the view would otherwise look down on both.
+    pitch += (std::clamp(std::atan2(-to.y, std::max(flat, 4.0f)) + glm::radians(9.0f), glm::radians(-35.0f), glm::radians(60.0f)) - pitch) * pull;
 }
 
 // Comes closer at once, as nothing may be in between, but goes away again slowly.
@@ -243,6 +254,9 @@ void CameraDirector::update(const Scene& scene, float dt, Camera& camera, const 
     const bool trail = c.mode == GameCamera::Mode::ThirdPerson || c.mode == GameCamera::Mode::Follow;
     pivot_           = trail ? glm::mix(pivot_, pivot, 1.0f - std::exp(-12.0f * dt)) : pivot;
 
+    if (const entt::entity focus = c.focus ? scene.findById(c.focus) : entt::entity{entt::null}; c.mode == GameCamera::Mode::ThirdPerson && focus != entt::null && focus != target) {
+        turnTo(scene.world(focus).position, pivot_ + c.offset, dt, camera.yaw, camera.pitch);
+    }
     CameraPose pose = poseOf(scene, e, pivot_, camera.yaw, camera.pitch);
     if (c.mode == GameCamera::Mode::ThirdPerson) {
         float room = c.distance;

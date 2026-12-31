@@ -667,6 +667,7 @@ add_executable(VulkanEngine
     Editor/CommandLine.cpp
     Editor/measure/Measure.cpp
     Editor/measure/MeasureResults.cpp
+    Editor/measure/TestPictures.cpp
     Editor/core/Process.cpp
     Editor/core/FileDialog.cpp
     Editor/core/FileTypes.cpp

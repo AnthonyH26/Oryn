@@ -44,7 +44,7 @@ bool Editor::runTests(const std::vector<std::string>& wanted, std::string& messa
     }
     auto job    = std::make_shared<TestJob>();
     job->report = std::filesystem::temp_directory_path() / ("oryn_test_report_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".txt");
-    std::vector<std::string> arguments = {"--test", project_.filePath(), commandLine::kReport, files::toUtf8(job->report), commandLine::kTrusted};
+    std::vector<std::string> arguments = {"--test", project_.filePath(), commandLine::kReport, files::toUtf8(job->report), commandLine::kTrusted, commandLine::kPictures, project_.path("build/test pictures")};
     arguments.insert(arguments.end(), wanted.begin(), wanted.end());
     try {
         job->process = std::make_unique<Process>(ownProgram(), arguments);
@@ -85,14 +85,14 @@ void Editor::updateTests() {
 
 namespace {
 
-const char* const kSteps[] = {"Hold", "Walk", "Wait", "Click", "Type", "Expect"};
+const char* const kSteps[] = {"Hold", "Walk", "Wait", "Click", "Type", "Expect", "Picture"};
 const char* const kCompares[] = {"is", "isNot", "atLeast", "atMost", "contains"};
 const char* const kCompareNames[] = {"is", "is not", "is at least", "is at most", "contains"};
 enum What { Exists, Gone, Near, Property, Script, Value, Event, Scene, Quit };
 const char* const kWhat[] = {"An object exists", "An object is gone", "An object is near", "A property of an object", "A value of its script", "A value of the game", "An event has happened", "The scene is", "The game has ended"};
 
 int stepKind(const json& s) {
-    return s.contains("expect") ? 5 : s.contains("type") ? 4 : s.contains("click") ? 3 : s.contains("hold") ? 0 : s.contains("move") ? 1 : 2;
+    return s.contains("picture") ? 6 : s.contains("expect") ? 5 : s.contains("type") ? 4 : s.contains("click") ? 3 : s.contains("hold") ? 0 : s.contains("move") ? 1 : 2;
 }
 json newStep(int kind) {
     switch (kind) {
@@ -101,6 +101,7 @@ json newStep(int kind) {
         case 3: return {{"click", ""}};
         case 4: return {{"type", ""}};
         case 5: return {{"expect", {{"entity", ""}, {"exists", true}}}};
+        case 6: return {{"picture", "Picture"}};
         default: return {{"seconds", 1.0}};
     }
 }
@@ -286,6 +287,10 @@ void Editor::drawStep(nlohmann::ordered_json& s) {
     if (kind == 3) textField(s, "click", "Name of the button or toggle");
     if (kind == 4) textField(s, "type", "What the player types");
     if (kind == 5) drawExpectation(s["expect"]);
+    if (kind == 6) {
+        textField(s, "picture", "Name of the picture");
+        ImGui::SetItemTooltip("Keeps what the player sees now, in the folder build/test pictures of the project");
+    }
     if (kind > 2) return;
     if (s.contains("player")) {
         bool keeps = !s.contains("seconds");

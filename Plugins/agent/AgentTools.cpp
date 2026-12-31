@@ -437,6 +437,7 @@ json makeEntityProperties() {
                  {"offset", vector3("From the target, in world directions. Set by mode if omitted")},
                  {"distance", number("thirdPerson only, default 5", 0.1, 1000)},
                  {"avoidWalls", flag("thirdPerson only, default true: comes closer while a static body is in between")},
+                 {"focus", {{"type", {"string", "integer", "null"}}, {"description", "thirdPerson only: name or id of an entity that the view keeps in sight by itself, such as an enemy that is locked on. null (default): the player turns the view"}}},
                  {"sensitivity", number("firstPerson and thirdPerson: how far the mouse or stick turns the view, default 1", 0.01, 100)},
                  {"invertX", flag("Turns the other way, default false")}, {"invertY", flag("Looks up when the mouse is moved down, or down when the stick is pushed up; default false")},
                  {"fov", number("Vertical field of view in degrees, default 60", 1, 170)},
@@ -624,7 +625,7 @@ json makeDefinitions() {
              "Files in tests/ of the project that say what to do in a scene and what has to happen then, to prove that a game works and still does after later changes. list; read; write one; run them, in exact steps without a window, much "
              "faster than the game itself. Only what has been saved counts, and the editor's scene stays as it is. A test: {\"about\": \"The door opens\", \"scene\": \"scenes/Level.scene\", \"steps\": [...]}. Steps, one after another: "
              "{\"hold\": {\"Move\": [0, 1], \"Jump\": true}, \"seconds\": 2} plays with actions of the input mapping, {\"move\": [x, z], \"seconds\": 2} walks in the world, {\"seconds\": 1} waits, {\"until\": expectation, \"seconds\": 5} (with hold or move, too) goes on until it "
-             "is so and fails if it takes longer, {\"click\": \"Play button\"}, {\"type\": \"text\"}, {\"expect\": expectation}. Expectations: {\"entity\": name, \"exists\": false}, {\"entity\", \"near\": name or [x, y, z], \"within\": 1}, "
+             "is so and fails if it takes longer, {\"click\": \"Play button\"}, {\"type\": \"text\"}, {\"expect\": expectation}, {\"picture\": \"fight\"} keeps what the player sees at this moment as a PNG, whose path is in the result: look at it to judge what numbers don't tell. Expectations: {\"entity\": name, \"exists\": false}, {\"entity\", \"near\": name or [x, y, z], \"within\": 1}, "
              "{\"entity\", \"property\": \"position\" (rotation, velocity, speed, animation, or of a component like ui.text), COMPARE}, {\"entity\", \"script\": \"gems\" (self.gems of its scripts), COMPARE}, "
              "{\"value\": \"level\" (game.data), COMPARE}, {\"event\": \"triggerEnter\", \"entity\", \"text\", \"count\": 1} (since the start; count 0: never), {\"scene\": \"Level 2\"}, {\"quit\": true}. COMPARE: is, isNot, atLeast, atMost, contains. "
              "Errors in scripts fail a test, unless it has \"allowErrors\": true. In a multiplayer project, \"players\": [\"Ben\"] beside \"steps\" lets others join before the first step, and \"player\": \"Ben\" in a step plays or expects something in Ben's copy of the game; without \"seconds\", "
@@ -1320,8 +1321,8 @@ json AgentTools::resolveTarget(json item) const {
         item.erase("facing");
     }
     auto resolve = [&](json& owner) {
-        const auto target = owner.is_object() ? owner.find("target") : owner.end();
-        if (owner.is_object() && target != owner.end() && !target->is_null()) *target = host_.scene().id(findEntity(*target));
+        if (!owner.is_object()) return;
+        for (const char* key : {"target", "focus"}) if (const auto it = owner.find(key); it != owner.end() && !it->is_null()) *it = host_.scene().id(findEntity(*it));
     };
     for (const char* key : {"camera", "joint", "navigator"}) if (const auto it = item.find(key); it != item.end()) resolve(*it);
     if (const auto animator = item.find("animation"); animator != item.end() && animator->is_object()) {
@@ -3194,6 +3195,7 @@ void AgentTools::update() {
                 json j = gametest::toJson(r);
                 if (r.problem.empty()) j.erase("problem"), j.erase("step");
                 if (r.log.empty()) j.erase("log");
+                if (r.pictures.empty()) j.erase("pictures");
                 list.push_back(std::move(j));
             }
             json result = {{"state", t.running ? "running" : "finished"}, {"passed", static_cast<int>(t.results.size()) - failed}, {"failed", failed}, {"total", t.total}, {"tests", std::move(list)}};

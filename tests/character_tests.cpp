@@ -410,7 +410,7 @@ void testFiles() {
     p = {1, 2, 3, 4, 5, 0.6f, 7, 0.08f, 0.09f, 0.5f, 0.11f, 12, 13, 14};
     const entt::entity view = c.scene.addCamera(GameCamera::Mode::ThirdPerson, {});
     GameCamera&        g    = *c.scene.find<GameCamera>(view);
-    g.sensitivity = 0.5f, g.invertX = g.invertY = true, g.avoidWalls = false;
+    g.sensitivity = 0.5f, g.invertX = g.invertY = true, g.avoidWalls = false, g.focus = c.scene.id(c.player);
     const auto dir = std::filesystem::temp_directory_path() / "vulkan_engine_tests" / "character";
     std::filesystem::create_directories(dir);
     Camera      camera;

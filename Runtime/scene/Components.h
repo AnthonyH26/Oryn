@@ -276,6 +276,7 @@ struct GameCamera {
     float sensitivity = 1.0f;
     bool  invertX = false, invertY = false;
     bool  avoidWalls = true;  // ThirdPerson: comes closer instead of looking through something that doesn't move
+    uint32_t focus   = 0;     // EntityId, ThirdPerson: turns so that this stays in view behind the target, such as an enemy that a player has locked on to; 0 = as the mouse says
 
     bool  automatic = true;  // takes over by itself at startTime
     float startTime = 0.0f;  // seconds after the start of the game
@@ -712,7 +713,10 @@ struct EntityData {
 // Calls f(id) for each reference to another entity, which may change it. Not for the parent.
 template <typename F>
 void forEachReference(EntityData& e, F&& f) {
-    if (auto& camera = e.get<GameCamera>(); camera && camera->target) f(camera->target);
+    if (auto& camera = e.get<GameCamera>(); camera) {
+        if (camera->target) f(camera->target);
+        if (camera->focus) f(camera->focus);
+    }
     if (auto& scripts = e.get<Scripts>()) {
         for (ScriptFile& file : scripts->files) for (auto& [name, value] : file.values) {
             if (auto* ref = std::get_if<EntityRef>(&value); ref && ref->id) f(ref->id);

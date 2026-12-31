@@ -245,6 +245,8 @@ public:
     float   volume(const std::string& group) const;
 
     void viewCamera(const Entity& camera, float blendSeconds = -1.0f);  // Entity() to follow the cameras' start times again
+    // Where the player looks from now on, in first and third person and without a camera, as if the mouse had turned it: after a door to another place, for example.
+    void turnView(const glm::vec3& direction);
 
     // Goes on in another scene after this frame: "Level2", in the folder of the current scene, or a path. Nothing of the current
     // one stays, neither timers nor listeners; onGameStart() is called again. False if there is no such file.

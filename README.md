@@ -448,12 +448,13 @@ one object: `entity.material.file = "../materials/lamp.material"`.
 **Check Scene** looks for missing files, bodies inside of each other, things that float or lie below the floor, goals that cannot be reached, covered buttons, a scene without light, and scripts with errors.
 
 **Tests** are `.test` files in the folder `tests/` of a project: a scene, steps (hold keys, walk, wait, click, type) and what has to be so then. The window under *View > Game Tests* edits and runs them.
-They need no window, sound or graphics card, take exact steps of 1/60 s, and are much faster than the game. The format is at the top of `Runtime/check/GameTest.h`.
+They need no window, sound or graphics card, take exact steps of 1/60 s, and are much faster than the game. A step can also take a *Picture* of what the player sees
+(`{"picture": "fight"}`), into the folder `build/test pictures` or wherever `--pictures` says; these tests do need a graphics card, and pass without their pictures otherwise. The format is at the top of `Runtime/check/GameTest.h`.
 
 **From a terminal**, for scripts and automatic builds:
 
 ```powershell
-VulkanEngine.exe --test "My Game.oryn"               # all tests, or name some: tests/Door.test
+VulkanEngine.exe --test "My Game.oryn"               # all tests, or name some: tests/Door.test; also: --pictures folder
 VulkanEngine.exe --build "My Game.oryn"              # also: --server, --output folder
 VulkanEngine.exe --measure "My Game.oryn" --output before.json   # how fast its scenes are; later: --compare before.json
 VulkanEngine.exe "My Game.oryn" --mcp 8766 --hidden  # for agents alone, without a window; needs a graphics card
@@ -549,7 +550,8 @@ their way and moves them, 60 times per second. All of it can be set in the Inspe
 ## Cameras and cutscenes
 
 In first and third person, *Sensitivity* and *Invert* set how the mouse and the stick turn the view. Third-person cameras come closer while
-something that doesn't move is in between (*Avoid walls*), and hide the player when they get too close. So does the view without a camera, which stays
+something that doesn't move is in between (*Avoid walls*), and hide the player when they get too close. With a *Focus*, they turn by themselves to keep it in
+sight, such as an enemy that is locked on; a script sets `camera.focus`. So does the view without a camera, which stays
 in front of walls as well. This only works with objects that have a *Physics* component.
 
 While playing, the camera that *started last* is used. Each has a start time, how long it lasts (0 = until another one starts), and

@@ -60,10 +60,11 @@ void checkExpectation(const json& e) {
 }
 
 void checkStep(const json& s, const json& players) {
-    onlyKeys(s, {"player", "hold", "move", "seconds", "click", "type", "until", "expect", "note"}, "a step");
+    onlyKeys(s, {"player", "hold", "move", "seconds", "click", "type", "until", "expect", "picture", "note"}, "a step");
     if (s.contains("player") && std::ranges::find(players, s["player"]) == players.end()) wrong("\"player\" must be one of the \"players\" of the test");
     const bool play = s.contains("hold") || s.contains("move") || s.contains("seconds") || s.contains("until");
-    if (static_cast<int>(play) + static_cast<int>(s.contains("click")) + static_cast<int>(s.contains("type")) + static_cast<int>(s.contains("expect")) != 1) wrong("a step is one of hold/move/until with seconds, click, type or expect");
+    if (static_cast<int>(play) + static_cast<int>(s.contains("click")) + static_cast<int>(s.contains("type")) + static_cast<int>(s.contains("expect")) + static_cast<int>(s.contains("picture")) != 1) wrong("a step is one of hold/move/until with seconds, click, type, expect or picture");
+    if (s.contains("picture") && (!s["picture"].is_string() || s["picture"].get<std::string>().empty() || s["picture"].get<std::string>().find_first_of("/\\:*?\"<>|") != std::string::npos)) wrong("\"picture\" must be a name that a file can have");
     const bool keeps = s.contains("player") && !s.contains("seconds") && !s.contains("until");
     if (play && !keeps && !s.contains("seconds")) wrong("say for how many \"seconds\"");
     if (play && !keeps && !(s["seconds"].is_number() && s["seconds"].get<float>() > 0.0f && s["seconds"].get<float>() <= kMaxSeconds)) wrong("\"seconds\" must be more than 0 and at most 600");
@@ -120,7 +121,8 @@ std::string compare(const json& value, const json& e, const std::string& what) {
 
 class Play {
 public:
-    Play(const Project& project, const json& test, Result& result) : project_(project), test_(test), result_(result) {
+    // `pictures`: or null; `folder`: for those of this test.
+    Play(const Project& project, const json& test, Result& result, Pictures* pictures, std::string folder) : project_(project), test_(test), result_(result), pictures_(pictures), folder_(std::move(folder)) {
         const std::string path = project.path(test["scene"].get<std::string>());
         std::error_code   ec;
         if (!fs::is_regular_file(files::toPath(path), ec)) wrong("there is no scene " + test["scene"].get<std::string>());
@@ -209,6 +211,13 @@ private:
             return advance(0.0f, {}, {}, nullptr);
         }
         if (s.contains("expect")) return problemOf(s["expect"]);
+        if (s.contains("picture")) {
+            if (!pictures_) return "";
+            const std::string file = files::normalized(folder_ + "/" + s["picture"].get<std::string>() + ".png");
+            pictures_->keep(*game, *sides_[now_].scene, now_ == 0 ? camera_ : players_->find(sides_[now_].name)->camera, file);
+            result_.pictures.push_back(file);
+            return "";
+        }
 
         std::map<std::string, glm::vec2> actions;
         std::optional<glm::vec2>         move;
@@ -249,6 +258,7 @@ private:
         game_->step(std::max(seconds, 1.0f / 60.0f), actions, move, [&] {
             played_ += 1.0f / 60.0f;
             if (players_) players_->update(1.0f / 60.0f);
+            if (pictures_) pictures_->show(*game_, scene_, camera_);  // each frame, as smoke and shadows need those before
             takeEvents();
             if (!error_.empty() && !test_.value("allowErrors", false)) return true;
             if (now_ > 0 && !players_->find(sides_[now_].name)) return true;
@@ -393,16 +403,18 @@ private:
     size_t                   now_    = 0;  // whose step it is
     float                    played_ = 0.0f;
     std::string              error_;
+    Pictures*                pictures_ = nullptr;
+    std::string              folder_;
 };
 
 }  // namespace
 
 json toJson(const Result& r) {
-    return {{"file", r.file}, {"about", r.about}, {"passed", r.problem.empty()}, {"problem", r.problem}, {"step", r.step}, {"gameSeconds", r.gameSeconds}, {"seconds", r.seconds}, {"log", r.log}};
+    return {{"file", r.file}, {"about", r.about}, {"passed", r.problem.empty()}, {"problem", r.problem}, {"step", r.step}, {"gameSeconds", r.gameSeconds}, {"seconds", r.seconds}, {"pictures", r.pictures}, {"log", r.log}};
 }
 
 Result fromJson(const json& j) {
-    return {j.at("file").get<std::string>(), j.at("about").get<std::string>(), j.at("problem").get<std::string>(), j.at("step").get<int>(), j.at("gameSeconds").get<float>(), j.at("seconds").get<float>(), j.at("log").get<std::vector<std::string>>()};
+    return {j.at("file").get<std::string>(), j.at("about").get<std::string>(), j.at("problem").get<std::string>(), j.at("step").get<int>(), j.at("gameSeconds").get<float>(), j.at("seconds").get<float>(), j.value("pictures", std::vector<std::string>()), j.at("log").get<std::vector<std::string>>()};
 }
 
 std::vector<std::string> find(const Project& project) {
@@ -425,7 +437,8 @@ std::string problem(const json& test) {
     }
 }
 
-std::vector<Result> run(const Project& project, const std::vector<std::string>& list, const std::function<void(const Result&)>& done) {
+std::vector<Result> run(const Project& project, const std::vector<std::string>& list, const std::function<void(const Result&)>& done, const Photographer& photographer) {
+    std::unique_ptr<Pictures> pictures;
     // Saved games and settings of the player stay out of it.
     const fs::path  own = fs::temp_directory_path() / ("oryn_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code ec;
@@ -447,7 +460,10 @@ std::vector<Result> run(const Project& project, const std::vector<std::string>& 
             check(test);
             r.about = test.value("about", "");
             Runtime::keepMultiplayer(test.contains("players") ? project.multiplayer : Project::Multiplayer{}, project.name);
-            Play(project, test, r).run();
+            const bool wanted = !photographer.folder.empty() && photographer.make && std::ranges::any_of(test["steps"], [](const json& s) { return s.contains("picture"); });
+            if (wanted && !pictures) pictures = photographer.make();
+            const std::string name = file.starts_with(std::string(kFolder) + "/") ? file.substr(std::strlen(kFolder) + 1) : file;
+            Play(project, test, r, wanted ? pictures.get() : nullptr, photographer.folder + "/" + name.substr(0, name.size() - std::strlen(kExtension))).run();
         } catch (const std::exception& e) {
             r.problem = (r.step ? "step " + std::to_string(r.step) + ": " : "") + e.what();
         }

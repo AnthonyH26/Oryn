@@ -523,6 +523,30 @@ class Sky(Script):
 }
 
 // Joints, path finding and collision layers from scripts.
+// Scripts turn the player's view as if the mouse had done it.
+void testTurnView() {
+    for (const auto mode : {GameCamera::Mode::ThirdPerson, GameCamera::Mode::FirstPerson}) {
+        Play p;
+        p.scene.addPlayer({0, 1, 0});
+        p.scene.addCamera(mode, {});
+        p.add("Turner", {{write("turner.py", R"PY(from oryn import Script, Vec3, game, input
+class Turner(Script):
+    def start(self):
+        game.after(0.2, self.turn)
+        game.after(0.4, self.look)
+    def turn(self):
+        game.turn_view((0, 0, 0))       # says nothing
+        game.turn_view(Vec3(3, -3, 0))
+    def look(self):
+        a = input.aim
+        print(f"{a.x:.2f} {a.y:.2f} {abs(a.z):.2f}")
+)PY"), {}}});
+        p.run(0.6f);
+        CHECK(p.ok() && contains(p.logs(), "0.71 -0.71 0.00"));
+        CHECK(std::abs(p.camera.yaw + glm::half_pi<float>()) < 1e-4f && std::abs(p.camera.pitch - glm::quarter_pi<float>()) < 1e-4f);
+    }
+}
+
 void testBlocksInScripts() {
     const std::string path = write("blocks.py", R"PY(from oryn import Script, Vec3, game
 class Blocks(Script):
@@ -619,6 +643,7 @@ void testScripts() {
     testDescribe();
     testRunning();
     testBlocksInScripts();
+    testTurnView();
     testListeners();
     testMenuScript();
     testSettingsInScripts();
