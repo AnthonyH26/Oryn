@@ -2,6 +2,7 @@
 
 #include "assets/Files.h"
 #include "audio/SoundLibrary.h"
+#include "core/Profile.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
 #include "runtime/Runtime.h"
@@ -308,6 +309,7 @@ void Areas::bringBack(EntityId id, Entry& entry) {
 }
 
 void Areas::update() {
+    PROFILE("Areas");
     if (entries_.empty() && runtime_.scene_.registry().view<const Area>().empty()) return;
     Scene& scene = runtime_.scene_;
     look();

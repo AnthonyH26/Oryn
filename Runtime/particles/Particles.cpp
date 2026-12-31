@@ -1,4 +1,5 @@
 #include "particles/Particles.h"
+#include "core/Profile.h"
 
 #include <algorithm>
 #include <bit>
@@ -128,6 +129,7 @@ void Particles::burst(const Scene& scene, entt::entity e, int count) {
 }
 
 void Particles::update(const Scene& scene, float deltaSeconds, bool linger) {
+    PROFILE("Particles");
     const float dt = std::max(deltaSeconds, 0.0f);
     time_ += dt;
     gravity_ = scene.environment.gravity;

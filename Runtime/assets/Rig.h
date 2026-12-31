@@ -67,6 +67,13 @@ namespace clips {
 
 // Value of a channel at a time. `components` is 3 for positions and scales, 4 for rotations.
 void sample(const AnimationChannel& channel, float time, size_t components, float* out);
+// The same for many channels at the same time: `at` keeps where that is, as most of them have the same times.
+struct Moment {
+    const std::vector<float>* times = nullptr;
+    size_t                    a = 0, b = 0;  // keys before and after
+    float                     span = 0.0f, t = 0.0f;
+};
+void sample(const AnimationChannel& channel, float time, size_t components, float* out, Moment& at);
 // Leaves out what does not change anything, and keeps only one key of what is constant. Works out `mover` and `path`.
 AnimationClip finish(const Rig& rig, std::string name, float duration, std::vector<AnimationChannel> channels);
 // The clip for another rig, whose bones have the same names. Positions are adapted to its size. `matched` is how many

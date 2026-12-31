@@ -2,6 +2,7 @@
 
 #include "animation/Animation.h"
 #include "core/Jobs.h"
+#include "core/Profile.h"
 #include "core/Window.h"
 #include "render/MeshLibrary.h"
 #include "render/SkyLibrary.h"
@@ -1196,8 +1197,13 @@ void Renderer::beginFrame(Frame& frame) {
 }
 
 void Renderer::drawFrame(const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
+    PROFILE("Picture");
     Frame& frame = frames_[frameIndex_];
-    VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
+    PROFILE_FRAME();
+    {
+        PROFILE("Waiting for the graphics card");
+        VK_CHECK(vkWaitForFences(ctx_.device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
+    }
 
     beginFrame(frame);
 
@@ -1313,6 +1319,7 @@ void Renderer::veil(const Scene& scene) {
 }
 
 Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Camera& camera) {
+    PROFILE("Preparing the picture");
     veil(scene);
     Prepared           p;
     const VkExtent2D   ext = sceneExtent();
@@ -2965,6 +2972,7 @@ void Renderer::draw(Frame& frame, const Shot& shot, const Scene& scene, const Pa
 }
 
 void Renderer::recordCommands(Frame& frame, const Target& target, const Scene& scene, const Camera& camera, Particles& particles, const Overlay& overlay, ImDrawData* ui) {
+    PROFILE("Commands for the graphics card");
     VkCommandBuffer    cmd  = frame.cmd;
     const VkExtent2D   ext  = sceneExtent();
     const Environment& env  = scene.environment;

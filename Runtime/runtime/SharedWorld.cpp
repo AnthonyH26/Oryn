@@ -3,6 +3,7 @@
 #include "assets/JsonText.h"
 #include "assets/Files.h"
 #include "audio/SoundLibrary.h"
+#include "core/Profile.h"
 #include "runtime/Runtime.h"
 #include "scene/SceneJson.h"
 
@@ -756,6 +757,7 @@ void SharedWorld::welcome() {
 }
 
 void SharedWorld::send(float deltaSeconds) {
+    PROFILE("Sharing");
     if (!runtime_.session_.server()) return;
     const auto& players = runtime_.session_.players();
     abandon([&](uint32_t player) { return std::none_of(players.begin(), players.end(), [&](const network::Player& p) { return p.id == player; }); });

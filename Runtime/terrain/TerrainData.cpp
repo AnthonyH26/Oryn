@@ -4,6 +4,7 @@
 #include "assets/Image.h"
 #include "core/Jobs.h"
 #include "core/Noise.h"
+#include "core/Profile.h"
 
 #include <algorithm>
 #include <atomic>
@@ -457,6 +458,7 @@ TerrainPtr terrain::paint(const TerrainPtr& ground, const Rule& r) {
 }
 
 TerrainPtr terrain::landscape(const TerrainPtr& ground, const Landscape& what) {
+    PROFILE("Landscape");
     auto               made = copyOf(ground);
     const int          side = made->side();
     std::vector<float> all(static_cast<size_t>(side) * static_cast<size_t>(side));

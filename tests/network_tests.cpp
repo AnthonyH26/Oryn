@@ -193,12 +193,12 @@ void testNonsense() {
     std::mt19937                      random(5);
     std::vector<std::vector<uint8_t>> messages{{}, {9}, {0}, {1, 1, 0, 0, 0}, {4, 1, 0, 0, 0, 'x', 1, 0, 0, 0, '1'}, std::vector<uint8_t>(100000, 0xFF)};
     for (int i = 0; i < 40; ++i) {
-        std::vector<uint8_t> m = good.bytes();
+        std::vector<uint8_t> m(good.bytes().begin(), good.bytes().end());
         if (i % 2) m.resize(random() % m.size());
         else for (int k = 0; k < 4; ++k) m[5 + random() % (m.size() - 5)] = static_cast<uint8_t>(random());
         messages.push_back(m);
     }
-    std::vector<uint8_t> twice = good.bytes();
+    std::vector<uint8_t> twice(good.bytes().begin(), good.bytes().end());
     twice.insert(twice.end(), good.bytes().begin(), good.bytes().end());
     messages.push_back(twice);
     size_t next = 0;

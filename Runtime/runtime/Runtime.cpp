@@ -1,6 +1,7 @@
 #include "runtime/Runtime.h"
 
 #include "audio/SoundLibrary.h"
+#include "core/Profile.h"
 #include "project/Project.h"
 #include "render/MeshLibrary.h"
 #include "render/TextureLibrary.h"
@@ -288,6 +289,7 @@ void Runtime::serversTurn(const std::string& what) {
 }
 
 void Runtime::updateNetwork() {
+    PROFILE("Network");
     for (network::Session::Happened& h : session_.update()) {
         using K = network::Session::Happened::Kind;
         using T = oryn::Event::Type;
@@ -606,6 +608,7 @@ void Runtime::updateView(float deltaSeconds) {
 }
 
 void Runtime::update(float deltaSeconds, const RawInput& input, const std::optional<glm::vec2>& pointer) {
+    PROFILE("Game");
     if (loading_) {
         if (loading_->update(deltaSeconds)) finishLoading();
         return;
@@ -813,6 +816,7 @@ void Runtime::navigate(float deltaSeconds) {
 }
 
 void Runtime::updateAudio(float deltaSeconds) {
+    PROFILE("Sound");
     audio_->update(scene_, camera_, deltaSeconds, [this](bool started, EntityId entity, const std::string& file) {
         oryn::Event e;
         e.type               = started ? oryn::Event::Type::SoundStart : oryn::Event::Type::SoundEnd;

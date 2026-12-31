@@ -1,8 +1,11 @@
 #include "animation/Animation.h"
 
 #include "core/Jobs.h"
+#include "core/Profile.h"
 #include "render/MeshLibrary.h"
 #include "scene/SceneJson.h"
+
+#include <emmintrin.h>
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
@@ -26,12 +29,18 @@ glm::mat4 matrixOf(const NodePose& n) {
     m[3] = glm::vec4(n.position, 1.0f);
     return m;
 }
-// For matrices whose last row is 0 0 0 1.
-glm::mat4 combine(const glm::mat4& a, const glm::mat4& b) {
-    glm::mat4 m;
-    for (int c = 0; c < 3; ++c) m[c] = a[0] * b[c].x + a[1] * b[c].y + a[2] * b[c].z;
-    m[3] = a[0] * b[3].x + a[1] * b[3].y + a[2] * b[3].z + a[3];
-    return m;
+// For matrices whose last row is 0 0 0 1. Every character needs a few hundred of these in each frame.
+struct Columns {
+    __m128 c[4];
+    explicit Columns(const glm::mat4& m) { for (int i = 0; i < 4; ++i) c[i] = _mm_loadu_ps(&m[i].x); }
+    __m128 times(const glm::vec4& v) const {
+        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(c[0], _mm_set1_ps(v.x)), _mm_mul_ps(c[1], _mm_set1_ps(v.y))), _mm_mul_ps(c[2], _mm_set1_ps(v.z)));
+    }
+    __m128 at(const glm::vec4& v) const { return _mm_add_ps(times(v), c[3]); }  // of a place
+};
+void combine(const Columns& a, const glm::mat4& b, glm::mat4& out) {
+    for (int i = 0; i < 3; ++i) _mm_storeu_ps(&out[i].x, a.times(b[i]));
+    _mm_storeu_ps(&out[3].x, a.at(b[3]));
 }
 struct Pose {
     std::vector<NodePose> nodes;
@@ -224,14 +233,15 @@ void rest(const Rig& rig, Pose& p) {
 }
 
 void sample(const Rig& rig, const AnimationClip& clip, float time, Pose& pose) {
-    float v[4];
+    float         v[4];
+    clips::Moment at;
     for (const AnimationChannel& c : *clip.channels) {
         NodePose& n = pose.nodes[static_cast<size_t>(c.node)];
         switch (c.path) {
-            case AnimationChannel::Path::Position: clips::sample(c, time, 3, v); n.position = {v[0], v[1], v[2]}; break;
-            case AnimationChannel::Path::Scale: clips::sample(c, time, 3, v); n.scale = {v[0], v[1], v[2]}; break;
+            case AnimationChannel::Path::Position: clips::sample(c, time, 3, v, at); n.position = {v[0], v[1], v[2]}; break;
+            case AnimationChannel::Path::Scale: clips::sample(c, time, 3, v, at); n.scale = {v[0], v[1], v[2]}; break;
             case AnimationChannel::Path::Rotation: {
-                clips::sample(c, time, 4, v);
+                clips::sample(c, time, 4, v, at);
                 const glm::quat q = toQuat(v);
                 const float     l = glm::length(q);
                 if (l > 1e-6f) n.rotation = q / l;
@@ -240,7 +250,7 @@ void sample(const Rig& rig, const AnimationClip& clip, float time, Pose& pose) {
             case AnimationChannel::Path::Morphs: {
                 const int    first = rig.firstMorph[static_cast<size_t>(c.node)];
                 const size_t count = c.values.size() / c.times->size() / (c.mode == AnimationChannel::Mode::Cubic ? 3 : 1);
-                if (first >= 0 && static_cast<size_t>(first) + count <= pose.morphs.size()) clips::sample(c, time, count, &pose.morphs[static_cast<size_t>(first)]);
+                if (first >= 0 && static_cast<size_t>(first) + count <= pose.morphs.size()) clips::sample(c, time, count, &pose.morphs[static_cast<size_t>(first)], at);
                 break;
             }
         }
@@ -538,8 +548,9 @@ struct Skeleton {
     Pose&                   pose;
     std::vector<glm::mat4>& global;
     std::vector<glm::quat>& turn;  // rotation part of the above
+    bool                    turns;  // only for inverse kinematics
 
-    Skeleton(const Rig& r, Pose& p) : rig(r), pose(p), global(scratch().global), turn(scratch().turn) {
+    Skeleton(const Rig& r, Pose& p, bool withTurns) : rig(r), pose(p), global(scratch().global), turn(scratch().turn), turns(withTurns) {
         global.resize(r.nodes.size());
         turn.resize(r.nodes.size());
         update(0);
@@ -550,8 +561,9 @@ struct Skeleton {
             const NodePose& n = pose.nodes[i];
             const glm::mat4 m = matrixOf(n);
             const int parent = rig.nodes[i].parent;
-            global[i] = parent < 0 ? m : combine(global[static_cast<size_t>(parent)], m);
-            turn[i]   = parent < 0 ? n.rotation : turn[static_cast<size_t>(parent)] * n.rotation;
+            if (parent < 0) global[i] = m;
+            else combine(Columns(global[static_cast<size_t>(parent)]), m, global[i]);
+            if (turns) turn[i] = parent < 0 ? n.rotation : turn[static_cast<size_t>(parent)] * n.rotation;
         }
     }
     glm::vec3 at(int n) const { return glm::vec3(global[static_cast<size_t>(n)][3]); }
@@ -681,27 +693,39 @@ void finish(const Rig& rig, const Skeleton& bones, const Pose& pose, const MeshR
     out.version = version;
     out.morphs  = pose.morphs;
     out.nodes.resize(rig.nodes.size());
-    for (size_t i = 0; i < rig.nodes.size(); ++i) out.nodes[i] = combine(rig.toModel, bones.global[i]);
-    out.palette.assign(1 + rig.joints.size() * 3 + (pose.morphs.size() + 3) / 4, glm::vec4(0.0f));
+    const Columns toModel(rig.toModel);
+    for (size_t i = 0; i < rig.nodes.size(); ++i) combine(toModel, bones.global[i], out.nodes[i]);
+    out.palette.resize(1 + rig.joints.size() * 3 + (pose.morphs.size() + 3) / 4);
+    out.palette[0] = glm::vec4(0.0f);
+    if (!pose.morphs.empty()) out.palette.back() = glm::vec4(0.0f);
     const auto weights = static_cast<uint32_t>(1 + rig.joints.size() * 3);
     std::memcpy(&out.palette[0].x, &weights, sizeof(weights));
     out.radius = 0.0f;
     for (size_t j = 0; j < rig.joints.size(); ++j) {
         const RigJoint& joint = rig.joints[j];
-        const glm::mat4 &node = out.nodes[static_cast<size_t>(joint.node)], m = combine(node, joint.inverseBind);
-        for (int r = 0; r < 3; ++r) out.palette[1 + j * 3 + static_cast<size_t>(r)] = {m[0][r], m[1][r], m[2][r], m[3][r]};
-        if (joint.radius > 0.0f) out.radius = std::max(out.radius, glm::length(glm::vec3(node * glm::vec4(joint.center, 1.0f))) + joint.radius * largestScale(node) * 1.05f);
+        const Columns   node(out.nodes[static_cast<size_t>(joint.node)]);
+        const glm::mat4& bind = joint.inverseBind;
+        __m128 a = node.times(bind[0]), b = node.times(bind[1]), c = node.times(bind[2]), d = node.at(bind[3]);
+        _MM_TRANSPOSE4_PS(a, b, c, d);
+        glm::vec4* rows = &out.palette[1 + j * 3];
+        _mm_storeu_ps(&rows[0].x, a), _mm_storeu_ps(&rows[1].x, b), _mm_storeu_ps(&rows[2].x, c);
+        if (joint.radius <= 0.0f) continue;
+        // The squares of how long its three axes are, and of how far away its middle is; then all roots at once.
+        __m128 x = node.c[0], y = node.c[1], z = node.c[2], w = node.at(glm::vec4(joint.center, 1.0f));
+        _MM_TRANSPOSE4_PS(x, y, z, w);
+        alignas(16) float lengths[4];
+        _mm_store_ps(lengths, _mm_sqrt_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(x, x), _mm_mul_ps(y, y)), _mm_mul_ps(z, z))));
+        out.radius = std::max(out.radius, lengths[3] + joint.radius * std::max({lengths[0], lengths[1], lengths[2]}) * 1.05f);
     }
     if (!pose.morphs.empty()) std::memcpy(&out.palette[weights].x, pose.morphs.data(), pose.morphs.size() * sizeof(float));
-    uint64_t       h    = 0xcbf29ce484222325ull;
-    const auto*    data = reinterpret_cast<const unsigned char*>(out.palette.data());
-    for (size_t i = 0; i < out.palette.size() * 2; ++i) {
-        uint64_t word;
-        std::memcpy(&word, data + i * 8, 8);
-        h = (h ^ word) * 0x9e3779b97f4a7c15ull;
-        h ^= h >> 32;
+    // Two at a time, which don't wait for each other.
+    uint64_t    h[2] = {0xcbf29ce484222325ull, 0x84222325cbf29ce4ull};
+    for (const glm::vec4& v : out.palette) {
+        uint64_t words[2];
+        std::memcpy(words, &v, sizeof(words));
+        for (int k = 0; k < 2; ++k) h[k] = (h[k] ^ words[k]) * 0x9e3779b97f4a7c15ull, h[k] ^= h[k] >> 32;
     }
-    out.hash = h;
+    out.hash = h[0] ^ h[1] * 0xc2b2ae3d27d4eb4full;
 }
 
 struct Item {
@@ -745,7 +769,7 @@ void show(const Item& i, const Scene& scene, float dt, const animation::Context*
     // A preview shows where the clip leads.
     const Rig& rig  = *i.from.rig;
     Pose&      pose = evaluate(*i.state, *i.animator, rig, i.animator->rootMotion && !i.state->preview);
-    Skeleton   bones(rig, pose);
+    Skeleton   bones(rig, pose, !i.animator->ik.empty());
     applyIk(bones, *i.state, *i.animator, scene, i.entity, dt, context);
     finish(rig, bones, pose, *i.mesh, i.from.version, *i.pose);
 }
@@ -862,6 +886,7 @@ void animation::restore(Scene& scene, const SceneJson::json& saved) {
 }
 
 void animation::update(Scene& scene, float dt, const Context& context, std::vector<Fired>& fired, std::vector<entt::entity>* moved) {
+    PROFILE("Animation");
     std::vector<Item> items = collect(scene);
     // First the state machines. Entities stay where they are, as others may look at them.
     jobs::parallelFor(items.size(), 8, [&](size_t begin, size_t end) {

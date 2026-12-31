@@ -476,7 +476,7 @@ void Session::leave(const std::string& why) {
     impl_->happened.push_back({Happened::Kind::Disconnected, 0, "", why});
 }
 
-bool Session::sendState(uint32_t to, bool fast, const std::vector<uint8_t>& state) {
+bool Session::sendState(uint32_t to, bool fast, std::span<const uint8_t> state) {
     const Impl& s = *impl_;
     if (state.size() > kStateBytes) return false;
     if (s.state != State::Hosting && s.state != State::Joined) return true;

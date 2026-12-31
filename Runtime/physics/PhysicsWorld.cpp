@@ -1,6 +1,7 @@
 #include "physics/PhysicsWorld.h"
 
 #include "core/Jobs.h"
+#include "core/Profile.h"
 #include "physics/Character.h"
 #include "physics/Shapes.h"
 #include "scene/Scene.h"
@@ -1467,6 +1468,7 @@ std::vector<CharacterPlace> PhysicsWorld::correct(const Scene& scene, entt::enti
 
 void PhysicsWorld::update(Scene& scene, float deltaSeconds, const PlayerInput& input, const CharacterMoves& moves, const CharacterDrivers* drivers,
                           const std::function<void(float)>& beforeStep) {
+    PROFILE("Physics");
     Impl&                    w = *impl_;
     std::vector<PlayerInput> own;
     if (w.gravity != scene.environment.gravity) {  // a script has changed it

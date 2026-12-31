@@ -97,7 +97,7 @@ Done: sound files in the Assets panel, sources and listeners, 3D sound, starting
 the gameplay API, and a report for agents of what is playing.
 
 - [ ] **Variation**: several files and a random pitch for one source, so that footsteps don't sound all the same.
-- [ ] **Walls and rooms**: sounds are not muffled by what is in the way, and there is no echo.
+- [ ] **Walls and rooms**: sounds are not muffled by what is in the way, and there is no echo. Steam Audio could do both; not tried yet.
 - [ ] **Music**: fading from one piece to another, and turning it down while someone speaks.
 - [ ] **Very long files**: they stay compressed in memory, about 1 MB per minute, instead of being read from disk piece by piece.
 
@@ -163,6 +163,8 @@ Done: flying, orbiting, a speed for each project, placing the camera as an agent
 Done: settings that each project chooses and each player keeps (display, volumes, camera, keys with a second one for each action, language, and those of the game itself), a menu made of ordinary parts,
 the outlines of all collision shapes, shapes of their own for bodies, and bodies that cannot move or turn along some axes.
 
+- [ ] **Hollow things that move**: a cup or a ring that falls collides as if it were filled, as moving bodies get one hull. In a trial, CoACD made 7 to 10 well-fitting
+  pieces of a ring in 3 to 4 s, V-HACD 16 to 32 that are a quarter too fat. Would have to be done once for each model and kept.
 - [ ] **Full screen in another resolution** has not been tried on a real screen yet, only the one of the desktop.
 
 ### Building blocks for games

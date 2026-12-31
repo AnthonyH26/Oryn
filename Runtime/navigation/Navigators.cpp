@@ -1,6 +1,7 @@
 #include "navigation/Navigators.h"
 
 #include "core/Jobs.h"
+#include "core/Profile.h"
 #include "scene/Scene.h"
 #include "scene/SceneJson.h"
 
@@ -154,6 +155,7 @@ glm::vec3 Navigators::avoid(const Scene& scene, const std::vector<Walker>& walke
 }
 
 void Navigators::update(const Scene& scene, const PhysicsWorld& physics, float dt, CharacterMoves& moves, std::vector<Arrival>& arrived) {
+    PROFILE("Navigation");
     const auto view = scene.registry().view<const Navigator>();
     if (view.empty()) {
         states_.clear();

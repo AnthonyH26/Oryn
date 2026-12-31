@@ -126,17 +126,28 @@ std::string plainName(const std::string& name) {
 }  // namespace
 
 void clips::sample(const AnimationChannel& c, float time, size_t components, float* out) {
-    const std::vector<float>& times = *c.times;
-    const size_t keys = times.size(), stride = components * (c.mode == Mode::Cubic ? 3 : 1), middle = c.mode == Mode::Cubic ? components : 0;
-    const size_t next = keys == 1 ? 0 : static_cast<size_t>(std::upper_bound(times.begin(), times.end(), time) - times.begin());
-    const size_t a = next == 0 ? 0 : next - 1, b = std::min(next, keys - 1);
+    Moment at;
+    sample(c, time, components, out, at);
+}
+
+void clips::sample(const AnimationChannel& c, float time, size_t components, float* out, Moment& at) {
+    if (at.times != c.times.get()) {
+        const std::vector<float>& times = *c.times;
+        const size_t next = times.size() == 1 ? 0 : static_cast<size_t>(std::upper_bound(times.begin(), times.end(), time) - times.begin());
+        at.times = &times;
+        at.a     = next == 0 ? 0 : next - 1;
+        at.b     = time <= times[at.a] ? at.a : std::min(next, times.size() - 1);
+        at.span  = times[at.b] - times[at.a];
+        at.t     = at.span > 0.0f ? (time - times[at.a]) / at.span : 1.0f;
+    }
+    const size_t a = at.a, b = at.b, stride = components * (c.mode == Mode::Cubic ? 3 : 1), middle = c.mode == Mode::Cubic ? components : 0;
     const float* va = &c.values[a * stride + middle];
-    if (a == b || c.mode == Mode::Step || time <= times[a]) {
+    if (a == b || c.mode == Mode::Step) {
         std::copy(va, va + components, out);
         return;
     }
     const float* vb   = &c.values[b * stride + middle];
-    const float  span = times[b] - times[a], t = span > 0.0f ? (time - times[a]) / span : 1.0f;
+    const float  span = at.span, t = at.t;
     if (c.mode == Mode::Cubic) {
         const float *leave = va + components, *arrive = vb - components, t2 = t * t, t3 = t2 * t;
         for (size_t i = 0; i < components; ++i) {

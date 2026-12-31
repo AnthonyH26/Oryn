@@ -2,6 +2,7 @@
 
 #include "assets/JsonText.h"
 #include "assets/Files.h"
+#include "core/Profile.h"
 #include "runtime/SharedWorld.h"
 #include "scene/Scene.h"
 #include "script/Scripting.h"
@@ -713,6 +714,7 @@ void ScriptHost::step(float seconds) {
 }
 
 void ScriptHost::update(float deltaSeconds) {
+    PROFILE("Scripts");
     if (instances_.empty() && tasks_.empty()) return;
     std::string error;
     if (!scripting::start(error)) return;

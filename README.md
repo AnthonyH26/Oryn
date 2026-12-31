@@ -652,6 +652,9 @@ build\Release\VulkanEngine.exe --measure tests/speed/Speed.oryn --compare before
 Each scene is played several times in exact steps at 1920 x 1080 without being seen, and the best run counts, as other programs only ever make it slower. What is more than 15 to 20 % slower is measured again before it
 is reported. Results are only compared with those of the same computer, driver and quality. `tools/make_speed_scenes.mjs` makes the scenes.
 
+To see on a time line what each thread does, configure with `-DORYN_TRACY=ON`, and connect the [Tracy](https://github.com/wolfpld/tracy) profiler 0.15.1 to the
+running editor or game. The marks are `PROFILE("Name")` from `Runtime/core/Profile.h`. Without the option, nothing is left of them.
+
 ## Layout
 
 `Runtime/` is what a finished game consists of, `Editor/` what is needed to make one, and `Plugins/` the optional parts of the editor.

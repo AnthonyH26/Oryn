@@ -18,6 +18,21 @@ target_link_libraries(volk PUBLIC Vulkan::Headers)
 # ---------------------------------------------------------------------------
 include(FetchContent)
 
+# Tracy - shows on a time line what each thread does. Only for looking for what is slow: cmake -B build -DORYN_TRACY=ON
+option(ORYN_TRACY "Measure with Tracy" OFF)
+if(ORYN_TRACY)
+    set(TRACY_ENABLE         ON CACHE BOOL "" FORCE)
+    set(TRACY_ON_DEMAND      ON CACHE BOOL "" FORCE)  # nothing is kept until its window connects
+    set(TRACY_ONLY_LOCALHOST ON CACHE BOOL "" FORCE)  # not visible to other computers
+    set(TRACY_NO_BROADCAST   ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(tracy
+        GIT_REPOSITORY https://github.com/wolfpld/tracy.git
+        GIT_TAG        v0.15.1
+        GIT_SHALLOW    TRUE
+        SYSTEM)
+    FetchContent_MakeAvailable(tracy)
+endif()
+
 set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -331,6 +346,9 @@ if(MSVC)
 endif()
 target_link_libraries(assets PUBLIC glm::glm PRIVATE nlohmann_json::nlohmann_json Threads::Threads
     meshoptimizer draco::draco basisu_transcoder webp miniaudio)
+if(ORYN_TRACY)
+    target_link_libraries(assets PUBLIC TracyClient)
+endif()
 target_compile_definitions(assets PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS NOMINMAX)
 if(MSVC)
     target_compile_options(assets PRIVATE /W4 /permissive- /utf-8)

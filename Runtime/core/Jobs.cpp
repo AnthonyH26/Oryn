@@ -1,5 +1,7 @@
 #include "core/Jobs.h"
 
+#include "core/Profile.h"
+
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -26,6 +28,7 @@ struct Loop {
     bool exhausted() const { return next.load(std::memory_order_relaxed) >= pieces; }
 
     void work() {
+        PROFILE("Work");
         size_t mine = 0;
         for (size_t i; (i = next.fetch_add(1)) < pieces; ++mine) {
             if (failed) continue;
@@ -72,6 +75,7 @@ public:
 
 private:
     void run() {
+        PROFILE_THREAD("Worker");
         std::unique_lock lock(mutex_);
         while (true) {
             while (!loops_.empty() && loops_.front()->exhausted()) loops_.pop_front();
