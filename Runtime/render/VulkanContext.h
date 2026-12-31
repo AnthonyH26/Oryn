@@ -52,12 +52,14 @@ public:
     VkQueue          queue          = VK_NULL_HANDLE;  // graphics + present
     uint32_t         queueFamily    = 0;
     VmaAllocator     allocator      = nullptr;
+    VkPipelineCache  pipelineCache  = VK_NULL_HANDLE;  // compiled shaders, kept in a file from one start to the next
 
     std::string           deviceName;
     VkSampleCountFlags    sampleCounts       = VK_SAMPLE_COUNT_1_BIT;
     float                 maxAnisotropy      = 1.0f;   // 1 = not supported
     bool                  wireframeSupported = false;  // fillModeNonSolid (selection outline)
     bool                  bc7Supported       = false;  // compressed textures, which finished games have
+    bool                  smallLight         = false;  // can calculate pictures of light with 4 bytes for each pixel instead of 8
     bool                  dualBlendSupported = false;  // blending by two results of a shader
     bool                  moreColorSpaces    = false;  // so that HDR may be possible
     bool                  sharesWithDirect3D = false;  // the other way to HDR; see DxgiPresenter
@@ -72,6 +74,8 @@ private:
     void pickPhysicalDevice();
     void createDevice();
     void createAllocator();
+    void openPipelineCache();
+    void keepPipelineCache() const;
     void destroyAllocator();
 
     bool validationEnabled_ = false;

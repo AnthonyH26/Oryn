@@ -40,6 +40,11 @@ void main() {
     // Farther away there are fewer and wider ones, and in the end none. The last tufts of a cell vanish first.
     float keep = mix(1.0, 0.3, clamp(away / reach, 0.0, 1.0)), rank = float(uint(gl_InstanceIndex) - pc.commandCount) / float(max(pc.instanceCount, 1u));
     float left = clamp((keep - rank) * 8.0, 0.0, 1.0) * clamp((1.0 - away / reach) * 5.0, 0.0, 1.0);
+    // Those beside the picture or behind the camera are no work either.
+    vec4  middle = frame.viewProj * vec4(tuft.position, 1.0);
+    float around = 1.0 + 3.0 * instances[i].scale.y;
+    vec2  beside = abs(middle.xy) - vec2(abs(middle.w)) - around * (1.0 + abs(frame.lens.xy));
+    if (max(beside.x, beside.y) > 0.0 || middle.w < -around) left = 0.0;
     if (left <= 0.0) { gl_Position = vec4(0.0, 0.0, -1.0, 1.0); gl_ClipDistance[0] = 1.0; vInstance = i; vWorldPos = vNormal = vObjectPos = vec3(0); vUv = vec2(0); vTangent = vColor = vec4(0); return; }
 
     float a      = look.z * 6.2831853 + float(seed & 7u) * 2.4 + hash(seed) * 0.9;
@@ -48,8 +53,8 @@ void main() {
     float width  = (0.006 + 0.012 * instances[i].scale.y) * (0.8 + 0.5 * hash(seed + 31u)) * (1.0 + away * 0.07) / sqrt(keep);
     // Up to two steps and a tip; those far away are single triangles.
     float s, x;
-    if (pc.viewCount == 9u) {
-        const float S[9] = float[](0.0, 0.0, 0.55, 0.55, 0.0, 0.55, 0.55, 0.55, 1.0), X[9] = float[](-1.0, 1.0, -0.8, -0.8, 1.0, 0.8, -0.8, 0.8, 0.0);
+    if (pc.viewCount == 5u) {
+        const float S[5] = float[](0.0, 0.0, 0.55, 0.55, 1.0), X[5] = float[](-1.0, 1.0, -0.8, 0.8, 0.0);  // three triangles, see Renderer.cpp
         s = S[corner], x = X[corner];
     } else {
         s = corner == 2u ? 1.0 : 0.0, x = corner == 2u ? 0.0 : corner == 0u ? -1.0 : 1.0;

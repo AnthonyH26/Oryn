@@ -229,12 +229,13 @@ bool PostProcess::prepare(const Setup& s) {
         // Down to about 8 pixels, so that the glow reaches equally far at each resolution. The last step counts for as much as it is needed.
         const float steps = std::clamp(std::log2(static_cast<float>(std::min(large.width, large.height)) / 8.0f), 2.0f, 9.0f);
         lastGlow_         = steps - std::ceil(steps) + 1.0f;
-        VkExtent2D size = large;
+        VkExtent2D     size  = large;
+        const VkFormat light = ctx_.smallLight ? VK_FORMAT_B10G11R11_UFLOAT_PACK32 : kColorFormat;
         do {
             size = {std::max(size.width / 2, 1u), std::max(size.height / 2, 1u)};
-            down_.push_back({target(size, kColorFormat, kRead | kWrite), size});
+            down_.push_back({target(size, light, kRead | kWrite), size});
         } while (static_cast<float>(down_.size()) < std::ceil(steps));
-        for (size_t i = 0; i + 1 < down_.size(); ++i) up_.push_back({target(down_[i].size, kColorFormat, kRead | kWrite), down_[i].size});
+        for (size_t i = 0; i + 1 < down_.size(); ++i) up_.push_back({target(down_[i].size, light, kRead | kWrite), down_[i].size});
         for (size_t i = 0; i < down_.size(); ++i) downSets_.push_back(makeSet(i ? down_[i - 1].image.view : scene.view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, down_[i].image.view));
         if (s.steady) for (int i = 0; i < 2; ++i) firstDown_[i] = makeSet(mixed_[i].view, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, down_[0].image.view);
         for (size_t i = 0; i < up_.size(); ++i) {
@@ -292,7 +293,7 @@ VkPipeline PostProcess::computePipeline(std::span<const uint32_t> code, int cons
     ci.stage.pSpecializationInfo = &constants;
     ci.layout                    = layout_;
     VkPipeline pipeline;
-    VK_CHECK(vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline));
+    VK_CHECK(vkCreateComputePipelines(ctx_.device, ctx_.pipelineCache, 1, &ci, nullptr, &pipeline));
     vkDestroyShaderModule(ctx_.device, ci.stage.module, nullptr);
     return pipeline;
 }
@@ -340,7 +341,7 @@ VkPipeline PostProcess::finalPipeline(VkFormat format) {
     ci.pDynamicState       = &dynamic;
     ci.layout              = layout_;
     VkPipeline pipeline;
-    VK_CHECK(vkCreateGraphicsPipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline));
+    VK_CHECK(vkCreateGraphicsPipelines(ctx_.device, ctx_.pipelineCache, 1, &ci, nullptr, &pipeline));
     for (const auto& s : stages) vkDestroyShaderModule(ctx_.device, s.module, nullptr);
     return pipeline;
 }

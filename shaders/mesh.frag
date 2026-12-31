@@ -130,6 +130,7 @@ float softShadow(vec2 uv, int layer, float depth, float away, float metre, float
 // The average of 3 x 3 lookups, each of which mixes four pixels of the map. Of the 4 x 4 pixels in it, those in the middle count fully and those
 // at the edges in part, so that 2 x 2 lookups between the right pixels give the same.
 float around(sampler2DArrayShadow map, vec2 uv, float layer, float depth) {
+    if (GRASS) return textureGrad(map, vec4(uv, layer, depth), vec2(0.0), vec2(0.0));  // nobody sees where exactly a shadow ends on blades
     vec2 size = vec2(textureSize(map, 0).xy), at = uv * size - 0.5, first = floor(at), f = at - first;
     vec2 wa = 2.0 - f, wb = 1.0 + f, a = (first - 0.5 + 1.0 / wa) / size, b = (first + 1.5 + f / wb) / size;
     return (textureGrad(map, vec4(a, layer, depth), vec2(0.0), vec2(0.0)) * wa.x * wa.y + textureGrad(map, vec4(b.x, a.y, layer, depth), vec2(0.0), vec2(0.0)) * wb.x * wa.y
@@ -477,7 +478,9 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
     vec4 mirror  = !TERRAIN && !GRASS ? mirrored(N, V, roughness) : vec4(0.0);
     if (!GRASS && mirror.a <= 0.0) mirror = reflected(N, V, roughness, min(max(fresnel.r, max(fresnel.g, fresnel.b)) * 12.0, 1.0), BLEND && material.extra.w == CLEAR);
     albedo      *= covered;
-    vec3 color   = (albedo * (1.0 - metallic) * sky(N, -1.0) + fresnel * mix(sky(R, roughness), mirror.rgb, mirror.a)) * occlusion;
+    vec3 above   = sky(N, -1.0), color;
+    if (GRASS) color = (albedo + fresnel) * above * occlusion;  // too rough to reflect anything that one could make out
+    else color = (albedo * (1.0 - metallic) * above + fresnel * mix(sky(R, roughness), mirror.rgb, mirror.a)) * occlusion;
     color       += through * (1.0 - fresnel);
 
     vec3 L = frame.toSun.xyz;

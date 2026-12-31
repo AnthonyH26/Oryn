@@ -14,6 +14,8 @@ namespace compression {
 // Basis Universal textures (ETC1S or UASTC) in KTX2 files.
 bool  isKtx2(const uint8_t* data, size_t size);
 Image decodeKtx2(const uint8_t* data, size_t size);
+// The same with Image::blocks for the GPU instead of pixels, with the smaller sizes of the file. Empty if it doesn't have all of them.
+Image ktx2Blocks(const uint8_t* data, size_t size);
 
 // EXT_meshopt_compression and KHR_meshopt_compression: one buffer view.
 enum class MeshoptMode { Attributes, Triangles, Indices };

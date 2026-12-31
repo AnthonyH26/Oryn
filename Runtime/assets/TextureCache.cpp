@@ -1,5 +1,6 @@
 #include "assets/TextureCache.h"
 
+#include "assets/Compression.h"
 #include "assets/Files.h"
 #include "assets/Prepared.h"
 
@@ -71,6 +72,12 @@ Image decode(const uint8_t* data, size_t size, bool srgb) {
             return image;
         } catch (const std::exception&) {
             fs::remove(file, ec);  // damaged, or from another version
+        }
+    }
+    if (compression::isKtx2(data, size)) {  // these only have to be written down differently
+        if (Image image = compression::ktx2Blocks(data, size); !image.blocks.empty()) {
+            store(key, image);
+            return image;
         }
     }
     Image image = decodeImage(data, size);

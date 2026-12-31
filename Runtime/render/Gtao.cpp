@@ -101,7 +101,7 @@ Gtao::Gtao(VulkanContext& ctx, VkExtent2D size, bool half, int directions, int s
         if (i == 1) ci.stage.pSpecializationInfo = &constants;
         ci.layout      = layout_;
         VK_CHECK(vkCreateShaderModule(ctx_.device, &mi, nullptr, &ci.stage.module));
-        VK_CHECK(vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &passes_[i]));
+        VK_CHECK(vkCreateComputePipelines(ctx_.device, ctx_.pipelineCache, 1, &ci, nullptr, &passes_[i]));
         vkDestroyShaderModule(ctx_.device, ci.stage.module, nullptr);
     }
     for (VkDescriptorSet& set : sets_) {

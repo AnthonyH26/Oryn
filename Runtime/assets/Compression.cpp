@@ -27,22 +27,52 @@ bool isKtx2(const uint8_t* data, size_t size) {
     return size >= sizeof(kMagic) && std::memcmp(data, kMagic, sizeof(kMagic)) == 0;
 }
 
-Image decodeKtx2(const uint8_t* data, size_t size) {
+namespace {
+
+// Returns the largest of its sizes that can be used.
+uint32_t openKtx2(basist::ktx2_transcoder& ktx, const uint8_t* data, size_t size) {
     static std::once_flag once;
     std::call_once(once, [] { basist::basisu_transcoder_init(); });
 
     if (size > UINT32_MAX) throw std::runtime_error("the image is too large");
-    basist::ktx2_transcoder ktx;
     if (!ktx.init(data, static_cast<uint32_t>(size))) throw std::runtime_error("the KTX2 image is damaged, or not in a Basis Universal format");
     if (ktx.is_hdr()) throw std::runtime_error("HDR images are not supported");
     if (ktx.get_faces() != 1 || ktx.get_layers() > 1) throw std::runtime_error("cube maps and texture arrays are not supported");
     if (std::max(ktx.get_width(), ktx.get_height()) > 16384) throw std::runtime_error("the image is too large");
 
-    // The file has its own smaller versions: start with the largest one that can be used.
     uint32_t level = 0;
     while (level + 1 < ktx.get_levels() && static_cast<int>(std::max(ktx.get_width(), ktx.get_height()) >> level) > kMaxTextureSize) ++level;
+    if (!ktx.start_transcoding()) throw std::runtime_error("the KTX2 image is damaged");
+    return level;
+}
+
+}  // namespace
+
+Image ktx2Blocks(const uint8_t* data, size_t size) {
+    basist::ktx2_transcoder       ktx;
+    const uint32_t                first = openKtx2(ktx, data, size);
     basist::ktx2_image_level_info info{};
-    if (!ktx.start_transcoding() || !ktx.get_image_level_info(info, level, 0, 0)) throw std::runtime_error("the KTX2 image is damaged");
+    if (!ktx.get_image_level_info(info, first, 0, 0)) throw std::runtime_error("the KTX2 image is damaged");
+    Image        image{static_cast<int>(info.m_orig_width), static_cast<int>(info.m_orig_height), {}};
+    const size_t levels = Image::levels(image.width, image.height);
+    if (std::max(image.width, image.height) > kMaxTextureSize || ktx.get_levels() < first + levels) return {};
+    image.blocks.resize(Image::blockBytes(image.width, image.height));
+    size_t at = 0;
+    for (uint32_t l = 0; l < levels; ++l) {
+        const uint32_t w = std::max(image.width >> l, 1), h = std::max(image.height >> l, 1), blocks = ((w + 3) / 4) * ((h + 3) / 4);
+        if (!ktx.get_image_level_info(info, first + l, 0, 0)) throw std::runtime_error("the KTX2 image is damaged");
+        if (info.m_total_blocks != blocks) return {};
+        if (at + size_t(blocks) * 16 > image.blocks.size() || !ktx.transcode_image_level(first + l, 0, 0, &image.blocks[at], blocks, basist::transcoder_texture_format::cTFBC7_RGBA)) throw std::runtime_error("the KTX2 image is damaged");
+        at += size_t(blocks) * 16;
+    }
+    return image;
+}
+
+Image decodeKtx2(const uint8_t* data, size_t size) {
+    basist::ktx2_transcoder       ktx;
+    const uint32_t                level = openKtx2(ktx, data, size);
+    basist::ktx2_image_level_info info{};
+    if (!ktx.get_image_level_info(info, level, 0, 0)) throw std::runtime_error("the KTX2 image is damaged");
     Image image{static_cast<int>(info.m_orig_width), static_cast<int>(info.m_orig_height), {}};
     image.rgba.resize(size_t(info.m_orig_width) * info.m_orig_height * 4);
     if (image.rgba.empty() || !ktx.transcode_image_level(level, 0, 0, image.rgba.data(), info.m_orig_width * info.m_orig_height, basist::transcoder_texture_format::cTFRGBA32)) {

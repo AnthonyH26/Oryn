@@ -168,6 +168,8 @@ used, but a build points them out, because they get lost when the folder is move
   difference is below one pixel.
 - **Lights** are sorted into 16 x 9 x 24 cells of the view, so a pixel only computes those that reach it. A shadow map is drawn again only if
   something in it has changed.
+- **Memory and start**: the shadow maps of the sun have 16 bits (those of lamps 32, as they would be too rough far away), and the glow 4 bytes for each pixel. KTX2 pictures go straight to
+  what the graphics card reads, with their own smaller sizes. Compiled shaders are kept in `%LOCALAPPDATA%\Oryn`, for drivers that don't do that themselves.
 - **What is hidden behind other things is not drawn.** The compute shader compares each object with the depth of the picture before. What seems hidden is checked again with the new depth, so that nothing
   appears too late. In a street of a test town with 22,000 objects, 585 are drawn instead of 5,608. With detailed models this took the GPU from about 4 to 3 ms; with simple shapes it makes no measurable difference
   outside of rooms. Used from 200 objects on; shadows and grass are not part of it.

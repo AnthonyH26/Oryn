@@ -46,6 +46,7 @@ void main() {
     }
     // Fades where it comes close to what is behind it, instead of being cut off there.
     if (frame.screen.y > 0.5) alpha *= clamp((distanceOf(texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r) - distanceOf(gl_FragCoord.z)) / (vSize * 0.6 + 0.02), 0.0, 1.0);
+    if (alpha < 0.002) discard;  // mixing it in would cost as much as if it could be seen
     color = max(color, vec3(0.0));
     float seen = clamp(alpha, 0.0, 1.0);
     if (vLook.y > 0.5) outColor = vec4(color * pow(alpha, 1.5) * 2.0, 0.0);  // shining: adds up where it is dense

@@ -12,6 +12,11 @@
 #pragma warning(pop)
 #endif
 
+#include "assets/Compression.h"
+#include "assets/TextureCache.h"
+
+#include <bc7decomp.h>
+#include <cstring>
 #include <functional>
 #include <webp/encode.h>
 
@@ -222,6 +227,27 @@ void testCompression() {
             auto bad = bytes;
             bad[i]   = static_cast<uint8_t>(bad[i] ^ (1u << (i % 8)));
             try { decodeImage(bad.data(), bad.size()); } catch (const std::exception&) {}
+            try { compression::ktx2Blocks(bad.data(), bad.size()); } catch (const std::exception&) {}
+        }
+
+        // Straight to what the graphics card reads, if the file has all sizes. In the cache of textures the second time.
+        const Image blocks = compression::ktx2Blocks(bytes.data(), bytes.size());
+        const bool  all    = std::string(name) == "etc1s.ktx2";
+        CHECK(blocks.rgba.empty() && blocks.blocks.size() == (all ? Image::blockBytes(32, 32) : 0));
+        texturecache::open((dir / "cache").string());
+        const Image first = texturecache::decode(bytes.data(), bytes.size(), true), second = texturecache::decode(bytes.data(), bytes.size(), true);
+        texturecache::open("");
+        CHECK(first.blocks == blocks.blocks && second.blocks == blocks.blocks && first.rgba.empty() == all && first.key.empty() == all && first.file.empty() == !all);
+        if (all) {
+            CHECK(blocks.width == 32 && blocks.height == 32 && second.file == first.file);
+            Image pixels{32, 32, {}};
+            pixels.rgba.resize(32 * 32 * 4);
+            for (size_t y = 0; y < 32; ++y) for (size_t x = 0; x < 32; ++x) {
+                bc7decomp::color_rgba block[16];
+                CHECK(bc7decomp::unpack_bc7(&blocks.blocks[(y / 4 * 8 + x / 4) * 16], block));
+                std::memcpy(&pixels.rgba[(y * 32 + x) * 4], &block[y % 4 * 4 + x % 4], 4);
+            }
+            CHECK(quarters(pixels));
         }
 
         Builder b;

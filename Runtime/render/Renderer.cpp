@@ -104,6 +104,7 @@ namespace {
 constexpr size_t   kMaxLights       = 4096;  // in the picture at once
 constexpr size_t   kMaxDirectional  = 32;    // these reach everything
 constexpr VkFormat kShadowFormat    = VK_FORMAT_D32_SFLOAT;
+constexpr VkFormat kSunFormat       = VK_FORMAT_D16_UNORM;  // half as much memory. Equally exact everywhere, as its light is parallel; far away from a lamp it would be too rough
 constexpr int      kShadowPatience  = 300;  // frames until memory is given back
 constexpr float    kOcclusionReach  = 0.6f;  // metres
 constexpr uint32_t kGridX = 16, kGridY = 9, kGridZ = 24, kCellSize = 128 * 4;  // of the light lists
@@ -538,6 +539,7 @@ Renderer::~Renderer() {
     }
     ctx_.destroy(captureBuffer_);
     ctx_.destroy(particleBuffer_);
+    ctx_.destroy(bladeIndices_);
     destroy(main_);
     vkDestroyCommandPool(d, commandPool_, nullptr);
     vkDestroySampler(d, shadowSampler_, nullptr);
@@ -553,6 +555,7 @@ Renderer::~Renderer() {
 // ---------------------------------------------------------------------------
 
 bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGarbage& garbage) {
+    const VkFormat format = &m == &view_->sunMap ? kSunFormat : kShadowFormat;
     const auto     has  = static_cast<uint32_t>(m.layers.size());
     const uint32_t step = std::max(std::bit_ceil(layers) / 4, 1u), want = (layers + step - 1) / step * step;  // some to spare, so that it needn't change often
     m.unused            = has > want ? m.unused + 1 : 0;
@@ -564,7 +567,7 @@ bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGar
     if (layers == 0) return true;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType   = VK_IMAGE_TYPE_2D;
-    ii.format      = kShadowFormat;
+    ii.format      = format;
     ii.extent      = {size, size, 1};
     ii.mipLevels   = 1;
     ii.arrayLayers = want;
@@ -577,7 +580,7 @@ bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGar
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image            = m.image.image;
         vi.viewType         = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format           = kShadowFormat;
+        vi.format           = format;
         vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1};
         VK_CHECK(vkCreateImageView(ctx_.device, &vi, nullptr, &m.layers.emplace_back()));
     }
@@ -688,7 +691,7 @@ VkShaderModule Renderer::loadShader(std::span<const uint32_t> code) {
 }
 
 void Renderer::destroyPipelines() {
-    for (VkPipeline* p : {&motionPipeline_, &solidPipeline_, &cutoutPipeline_, &grassPipeline_, &terrainPipeline_, &earlyTerrainPipeline_, &shadowTerrainPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_,
+    for (VkPipeline* p : {&motionPipeline_, &solidPipeline_, &cutoutPipeline_, &grassPipeline_, &terrainPipeline_, &earlyTerrainPipeline_, &shadowTerrainPipeline_, &blendPipeline_, &skyPipeline_, &earlyPipeline_, &earlyCutoutPipeline_, &wirePipeline_, &linePipeline_, &shadowPipeline_, &shadowCutoutPipeline_, &sunPipeline_, &sunCutoutPipeline_, &sunTerrainPipeline_,
                           &cullPipeline_, &pyramidPipeline_, &lightsPipeline_, &fogPipeline_, &overlayPipeline_, &linesPipeline_, &hiddenLinesPipeline_, &moveParticlesPipeline_, &sortParticlesPipeline_, &particlesPipeline_}) {
         vkDestroyPipeline(ctx_.device, *p, nullptr);
         *p = VK_NULL_HANDLE;
@@ -724,6 +727,9 @@ void Renderer::createPipelines() {
         {&shadowPipeline_, {.shadowMap = true}, Shadow},
         {&shadowCutoutPipeline_, {.shadowMap = true}, Shadow, ShadowCutout},
         {&shadowTerrainPipeline_, {.shadowMap = true, .terrain = true}, Shadow},
+        {&sunPipeline_, {.shadowMap = true, .sun = true}, Shadow},
+        {&sunCutoutPipeline_, {.shadowMap = true, .sun = true}, Shadow, ShadowCutout},
+        {&sunTerrainPipeline_, {.shadowMap = true, .sun = true, .terrain = true}, Shadow},
         {&particlesPipeline_, {.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, .blend = true, .particles = true}, Particles, ParticlesLook},
         {&overlayPipeline_, {.blend = true, .overlay = true}, Ui, UiLook},
         {&linesPipeline_, {.blend = true, .lines = true}, Lines, LinesLook},
@@ -756,7 +762,7 @@ VkPipeline Renderer::createComputePipeline(std::span<const uint32_t> shader) {
     ci.stage.pName  = "main";
     ci.layout       = pipelineLayout_;
     VkPipeline pipeline;
-    VK_CHECK(vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline));
+    VK_CHECK(vkCreateComputePipelines(ctx_.device, ctx_.pipelineCache, 1, &ci, nullptr, &pipeline));
     vkDestroyShaderModule(ctx_.device, module, nullptr);
     return pipeline;
 }
@@ -868,7 +874,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     renderingInfo.colorAttachmentCount    = desc.shadowMap || desc.early ? 0 : 1;
     const VkFormat motionFormat           = VK_FORMAT_R16G16_SFLOAT;
     renderingInfo.pColorAttachmentFormats = desc.motion ? &motionFormat : desc.overlay ? &overlayFormat_ : &PostProcess::kColorFormat;
-    renderingInfo.depthAttachmentFormat   = desc.overlay ? VK_FORMAT_UNDEFINED : desc.shadowMap ? kShadowFormat : PostProcess::kDepthFormat;
+    renderingInfo.depthAttachmentFormat   = desc.overlay ? VK_FORMAT_UNDEFINED : desc.sun ? kSunFormat : desc.shadowMap ? kShadowFormat : PostProcess::kDepthFormat;
 
     VkGraphicsPipelineCreateInfo pci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     pci.pNext               = &renderingInfo;
@@ -885,7 +891,7 @@ VkPipeline Renderer::createPipeline(const PipelineDesc& desc, VkShaderModule ver
     pci.layout              = pipelineLayout_;
 
     VkPipeline pipeline;
-    VK_CHECK(vkCreateGraphicsPipelines(ctx_.device, VK_NULL_HANDLE, 1, &pci, nullptr, &pipeline));
+    VK_CHECK(vkCreateGraphicsPipelines(ctx_.device, ctx_.pipelineCache, 1, &pci, nullptr, &pipeline));
     return pipeline;
 }
 
@@ -1731,7 +1737,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             }
             const float part = glm::mix(1.0f, 0.3f, std::clamp(away / g.distance, 0.0f, 1.0f));
             if (!seen || away > g.distance) continue;
-            p.grass.push_back({static_cast<uint32_t>(grassSettings.size()), c->slot * GpuPlants::kTufts, c->tufts, std::min(c->tufts, static_cast<uint32_t>(std::ceil(static_cast<float>(c->tufts) * part))), away < 14.0f ? 9u : 3u});
+            p.grass.push_back({static_cast<uint32_t>(grassSettings.size()), c->slot * GpuPlants::kTufts, c->tufts, std::min(c->tufts, static_cast<uint32_t>(std::ceil(static_cast<float>(c->tufts) * part))), away < 14.0f ? 5u : 3u});
         }
         if (!grass) continue;
         Instance i{};
@@ -2094,7 +2100,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     for (size_t i = 0; i < p.blended.size(); ++i) frame.stats.drawCalls += !i || p.blended[i].drawable != p.blended[i - 1].drawable || p.blended[i].lod != p.blended[i - 1].lod;
     frame.stats.triangles   = 0;
     frame.stats.drawCalls += static_cast<uint32_t>(p.grass.size());
-    for (const Tufts& t : p.grass) frame.stats.triangles += uint64_t(t.count) * 5 * t.corners / 3;
+    for (const Tufts& t : p.grass) frame.stats.triangles += uint64_t(t.count) * 5 * (t.corners == 5 ? 3 : 1);
     for (const Direct& d : p.blended) frame.stats.triangles += drawables[d.drawable].levels[d.lod].indexCount / 3;
     return p;
 }
@@ -2227,7 +2233,8 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
         const VkViewport vp{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &area);
-        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, shadowPipeline_, shadowCutoutPipeline_, shadowTerrainPipeline_, false);
+        const bool sun = s.layer < 0;
+        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, sun ? sunPipeline_ : shadowPipeline_, sun ? sunCutoutPipeline_ : shadowCutoutPipeline_, sun ? sunTerrainPipeline_ : shadowTerrainPipeline_, false);
         vkCmdEndRendering(cmd);
     }
     addAll(false);
@@ -2590,7 +2597,7 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
         vkCmdDispatch(cmd, (p.culled + 63) / 64, 1, 1);
     }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lightsPipeline_);
-    vkCmdDispatch(cmd, 1, 1, kGridZ);
+    vkCmdDispatch(cmd, (kGridX * kGridY * kGridZ + 63) / 64, 1, 1);  // see lights.comp
     memoryBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -2692,11 +2699,19 @@ void Renderer::drawView(Frame& frame, Prepared& p, const Environment& env) {
     if (p.hides) drawIndirect(cmd, frame, p, cull.viewCount, 0, solidPipeline_, cutoutPipeline_, terrainPipeline_);
     if (!p.grass.empty()) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, grassPipeline_);
+        if (!bladeIndices_.buffer) {  // five blades with five corners each, which their three triangles share
+            bladeIndices_ = ctx_.createBuffer(5 * 9 * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, Memory::Upload);
+            auto* out     = reinterpret_cast<uint16_t*>(bladeIndices_.mapped);
+            for (int blade = 0; blade < 5; ++blade) for (const int corner : {0, 1, 2, 2, 1, 3, 2, 3, 4}) *out++ = static_cast<uint16_t>(blade * 5 + corner);
+        }
+        vkCmdBindIndexBuffer(cmd, bladeIndices_.buffer, 0, VK_INDEX_TYPE_UINT16);
         for (const Tufts& t : p.grass) {
             const PushData push{static_cast<int32_t>(t.settings), 1, t.all, t.corners, t.first};
             vkCmdPushConstants(cmd, pipelineLayout_, kPushStages, 0, sizeof(push), &push);
-            vkCmdDraw(cmd, t.corners * 5, t.count, 0, t.first);
+            if (t.corners == 5) vkCmdDrawIndexed(cmd, 5 * 9, t.count, 0, 0, t.first);
+            else vkCmdDraw(cmd, t.corners * 5, t.count, 0, t.first);
         }
+        vkCmdBindIndexBuffer(cmd, gpuScene_.indices(), 0, VK_INDEX_TYPE_UINT32);
     }
     if (sky_.ready()) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline_);

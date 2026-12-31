@@ -235,6 +235,7 @@ private:
         VkPolygonMode       polygonMode = VK_POLYGON_MODE_FILL;
         bool                depthBias   = false;
         bool                shadowMap   = false;  // depth only, no MSAA
+        bool                sun         = false;  // that of the sun
         bool                blend       = false;
         bool                cutout      = false;
         bool                terrain     = false;
@@ -360,6 +361,7 @@ private:
     VkPipeline            wirePipeline_         = VK_NULL_HANDLE;  // null if fillModeNonSolid unsupported
     VkPipeline            linePipeline_         = VK_NULL_HANDLE;
     VkPipeline            shadowPipeline_       = VK_NULL_HANDLE;
+    VkPipeline            sunPipeline_          = VK_NULL_HANDLE, sunCutoutPipeline_ = VK_NULL_HANDLE, sunTerrainPipeline_ = VK_NULL_HANDLE;
     VkPipeline            shadowCutoutPipeline_ = VK_NULL_HANDLE;
     VkPipeline            pyramidPipeline_      = VK_NULL_HANDLE;
     VkPipeline            grassPipeline_        = VK_NULL_HANDLE;
@@ -381,5 +383,6 @@ private:
 
     std::vector<Capture> captures_;
     GpuBuffer            particleBuffer_;  // shared by all frames
+    GpuBuffer            bladeIndices_;
     GpuBuffer            captureBuffer_;  // exists only while a capture is in flight
 };

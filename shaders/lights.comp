@@ -3,13 +3,20 @@
 #include "frame.glsl"
 
 // Lists the lights that reach each cell of the view.
-layout(local_size_x = 16, local_size_y = 9, local_size_z = 1) in;
+// Groups of 64 cells, one after the other: that is what graphics cards work on at once.
+layout(local_size_x = 64) in;
 
 layout(std430, set = 0, binding = 6) writeonly buffer Cells { Cell cells[]; };
 layout(std430, set = 0, binding = 26) writeonly buffer DecalCells { DecalCell decalCells[]; };
 
+// 64 lights at a time are read once for the whole group, and seen from the camera. The buffer itself is slow to read.
+const uint BATCH = 64u;
+shared vec4 some[BATCH];
+
 void main() {
-    uvec3 id   = gl_GlobalInvocationID;
+    uint  number = gl_GlobalInvocationID.x;
+    if (number >= GRID.x * GRID.y * GRID.z) number = GRID.x * GRID.y * GRID.z - 1u;  // there are none; all have to go through the same barriers
+    uvec3 id   = uvec3(number % GRID.x, number / GRID.x % GRID.y, number / (GRID.x * GRID.y));
     float n    = frame.clusters.z, f = frame.clusters.w;
     float near = id.z == 0u ? 0.0 : n * pow(f / n, float(id.z) / float(GRID.z));
     float far  = n * pow(f / n, float(id.z + 1u) / float(GRID.z));
@@ -20,13 +27,23 @@ void main() {
     vec2 wide = frame.cameraPos.w > 0.5 ? vec2(near, far) : vec2(1.0);
     vec2 lo = min(min(ra, rb) * wide.x, min(ra, rb) * wide.y), hi = max(max(ra, rb) * wide.x, max(ra, rb) * wide.y);
 
-    uint cell = id.x + GRID.x * (id.y + GRID.y * id.z), count = 0u;
+    uint cell = number, count = 0u;
     uint total = uint(frame.params.y + 0.5);
-    for (uint i = frame.counts.x; i < total && count < LIGHTS_PER_CELL; ++i) {
-        vec3 c = lights[i].bounds.xyz - frame.cameraPos.xyz;
-        vec3 p = vec3(dot(c, frame.cameraRight.xyz), dot(c, frame.cameraUp.xyz), dot(c, frame.cameraForward.xyz));
-        vec3 d = p - clamp(p, vec3(lo, near), vec3(hi, far));
-        if (dot(d, d) <= lights[i].bounds.w * lights[i].bounds.w) cells[cell].lights[count++] = i;
+    for (uint from = frame.counts.x; from < total; from += BATCH) {
+        uint mine = from + gl_LocalInvocationIndex;
+        if (mine < total) {
+            vec4 b = lights[mine].bounds;
+            vec3 c = b.xyz - frame.cameraPos.xyz;
+            some[gl_LocalInvocationIndex] = vec4(dot(c, frame.cameraRight.xyz), dot(c, frame.cameraUp.xyz), dot(c, frame.cameraForward.xyz), b.w * b.w);
+        }
+        memoryBarrierShared();
+        barrier();
+        uint many = min(total - from, BATCH);
+        for (uint i = 0u; i < many && count < LIGHTS_PER_CELL; ++i) {
+            vec3 d = some[i].xyz - clamp(some[i].xyz, vec3(lo, near), vec3(hi, far));
+            if (dot(d, d) <= some[i].w) cells[cell].lights[count++] = from + i;
+        }
+        barrier();
     }
     cells[cell].count = count;
 

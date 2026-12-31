@@ -52,8 +52,9 @@ Ground groundAt(uint t, vec2 at, vec3 local) {
     }
     for (int k = 0; k < count; ++k) {
         float w = weights[k];
-        weights[k] = max(w + w * (1.0 - w) * 2.4 * (terrainNoise(local.xz * 1.3 + float(k) * 31.7) * 0.5 + fine * 0.5 - 0.5), 0.0);
-        weights[k] *= weights[k];
+        if (w <= 0.0) { weights[k] = 0.0; continue; }
+        if (w < 1.0) w = max(w + w * (1.0 - w) * 2.4 * (terrainNoise(local.xz * 1.3 + float(k) * 31.7) * 0.5 + fine * 0.5 - 0.5), 0.0);
+        weights[k] = w * w;
         sum += weights[k];
     }
     vec3 bent = vec3(0.0);

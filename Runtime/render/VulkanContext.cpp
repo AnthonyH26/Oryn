@@ -1,9 +1,12 @@
 #include "render/VulkanContext.h"
 
+#include "assets/Files.h"
 #include "core/Window.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <vector>
 
@@ -68,14 +71,77 @@ VulkanContext::VulkanContext(Window& window) {
     pickPhysicalDevice();
     createDevice();
     createAllocator();
+    openPipelineCache();
 }
 
 VulkanContext::~VulkanContext() {
+    keepPipelineCache();
+    if (pipelineCache) vkDestroyPipelineCache(device, pipelineCache, nullptr);
     destroyAllocator();
     if (device) vkDestroyDevice(device, nullptr);
     if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
     if (debugMessenger_) vkDestroyDebugUtilsMessengerEXT(instance, debugMessenger_, nullptr);
     if (instance) vkDestroyInstance(instance, nullptr);
+}
+
+// Editor and finished games have the same shaders, and share the file. Each graphics card has its own.
+namespace {
+constexpr size_t kMostCache = size_t(64) << 20;
+
+std::string cacheFile(VkPhysicalDevice device) {
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(device, &p);
+    char name[48];
+    std::snprintf(name, sizeof(name), "pipelines-%08x-%08x.cache", p.vendorID, p.deviceID);
+    return files::toUtf8(files::toPath(files::userFolder("Oryn")) / name);
+}
+uint64_t sumOf(const uint8_t* data, size_t size) {
+    uint64_t h = 14695981039346656037ull;
+    for (size_t i = 0; i < size; ++i) h = (h ^ data[i]) * 1099511628211ull;
+    return h;
+}
+}  // namespace
+
+void VulkanContext::openPipelineCache() {
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    std::vector<uint8_t>      data;
+    try {
+        const std::string file = cacheFile(physicalDevice);
+        std::error_code   ec;
+        if (std::filesystem::exists(files::toPath(file), ec)) data = files::read(file);
+        // Drivers check from which version of them it is, but not all of them whether it is damaged.
+        uint64_t sum = 0;
+        if (data.size() > sizeof(sum) && data.size() < kMostCache) std::memcpy(&sum, data.data(), sizeof(sum));
+        if (sum != 0 && sum == sumOf(data.data() + sizeof(sum), data.size() - sizeof(sum))) {
+            ci.pInitialData    = data.data() + sizeof(sum);
+            ci.initialDataSize = data.size() - sizeof(sum);
+        }
+    } catch (const std::exception&) {  // it is only made again
+    }
+    if (vkCreatePipelineCache(device, &ci, nullptr, &pipelineCache) == VK_SUCCESS) return;
+    ci.pInitialData    = nullptr;
+    ci.initialDataSize = 0;
+    if (vkCreatePipelineCache(device, &ci, nullptr, &pipelineCache) != VK_SUCCESS) pipelineCache = VK_NULL_HANDLE;
+}
+
+void VulkanContext::keepPipelineCache() const {
+    size_t size = 0;
+    if (!pipelineCache || vkGetPipelineCacheData(device, pipelineCache, &size, nullptr) != VK_SUCCESS || size == 0 || size >= kMostCache) return;
+    std::string  data(sizeof(uint64_t) + size, '\0');
+    if (vkGetPipelineCacheData(device, pipelineCache, &size, data.data() + sizeof(uint64_t)) != VK_SUCCESS) return;
+    data.resize(sizeof(uint64_t) + size);
+    const uint64_t sum = sumOf(reinterpret_cast<const uint8_t*>(data.data()) + sizeof(sum), size);
+    std::memcpy(data.data(), &sum, sizeof(sum));
+    try {
+        const std::string file = cacheFile(physicalDevice);
+        std::error_code   ec;
+        if (std::filesystem::file_size(files::toPath(file), ec) == data.size() && !ec) {  // most of the time there is nothing new
+            const std::vector<uint8_t> was = files::read(file);
+            if (std::memcmp(was.data(), data.data(), data.size()) == 0) return;
+        }
+        files::write(file, data);
+    } catch (const std::exception&) {
+    }
 }
 
 void VulkanContext::createInstance() {
@@ -197,6 +263,12 @@ void VulkanContext::pickPhysicalDevice() {
     wireframeSupported = features.fillModeNonSolid == VK_TRUE;
     bc7Supported       = features.textureCompressionBC == VK_TRUE;
     dualBlendSupported = features.dualSrcBlend == VK_TRUE;
+    VkFormatProperties3 format{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
+    VkFormatProperties2 about{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2};
+    about.pNext = &format;
+    vkGetPhysicalDeviceFormatProperties2(physicalDevice, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &about);
+    constexpr VkFormatFeatureFlags2 needed = VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT | VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    smallLight = (format.optimalTilingFeatures & needed) == needed;
     if (features.samplerAnisotropy) {
         VkPhysicalDeviceProperties limits;
         vkGetPhysicalDeviceProperties(physicalDevice, &limits);
@@ -251,6 +323,7 @@ void VulkanContext::createDevice() {
     f2.features.multiDrawIndirect         = VK_TRUE;
     f2.features.drawIndirectFirstInstance = VK_TRUE;
     f2.features.shaderClipDistance        = VK_TRUE;  // what is behind a mirror isn't in it
+    f2.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;  // graphics cards of computers all can
     f2.features.fillModeNonSolid  = wireframeSupported ? VK_TRUE : VK_FALSE;
     f2.features.textureCompressionBC = bc7Supported ? VK_TRUE : VK_FALSE;
     f2.features.dualSrcBlend         = dualBlendSupported ? VK_TRUE : VK_FALSE;

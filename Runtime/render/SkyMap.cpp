@@ -114,7 +114,7 @@ void SkyMap::prepare() {
         ci.layout      = layout_;
         VkPipeline pipeline;
         VK_CHECK(vkCreateShaderModule(ctx_.device, &mi, nullptr, &ci.stage.module));
-        VK_CHECK(vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline));
+        VK_CHECK(vkCreateComputePipelines(ctx_.device, ctx_.pipelineCache, 1, &ci, nullptr, &pipeline));
         vkDestroyShaderModule(ctx_.device, ci.stage.module, nullptr);
         return pipeline;
     };
