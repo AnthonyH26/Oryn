@@ -551,7 +551,7 @@ their way and moves them, 60 times per second. All of it can be set in the Inspe
 
 In first and third person, *Sensitivity* and *Invert* set how the mouse and the stick turn the view. Third-person cameras come closer while
 something that doesn't move is in between (*Avoid walls*), and hide the player when they get too close. With a *Focus*, they turn by themselves to keep it in
-sight, such as an enemy that is locked on; a script sets `camera.focus`. So does the view without a camera, which stays
+sight, such as an enemy that is locked on; a script sets `camera.focus`. `game.turn_view(direction)` turns the player's view once, as the mouse would. So does the view without a camera, which stays
 in front of walls as well. This only works with objects that have a *Physics* component.
 
 While playing, the camera that *started last* is used. Each has a start time, how long it lasts (0 = until another one starts), and
