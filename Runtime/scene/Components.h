@@ -72,6 +72,7 @@ struct MeshRenderer {
     std::string   modelPath;     // absolute, UTF-8; empty for primitives
     int           modelId = -1;  // MeshLibrary id of modelPath; -1 draws `shape` instead
     std::optional<BuildingBlock> block;  // made from numbers, with a modelId but without a file
+    bool          shadows = true;  // it casts them
 
     const MeshData& mesh() const;
     void            setShape(PrimitiveType type);
@@ -162,7 +163,7 @@ struct Light {
 // and leaves. Shaped like the MeshRenderer, unless it has a shape of its own; without either, a box of the entity's scale.
 struct RigidBody {
     enum class Type : int { Static, Dynamic, Trigger, Count };
-    // Mesh: exactly like the mesh, or its convex hull if it moves. Hull: always the latter, as if wrapped in paper.
+    // Mesh: like the mesh (within a centimetre if it is detailed), or its convex hull if it moves. Hull: always the latter, as if wrapped in paper.
     enum class Shape : int { Mesh, Box, Sphere, Capsule, Cylinder, Hull, Count };
 
     Type  type       = Type::Dynamic;

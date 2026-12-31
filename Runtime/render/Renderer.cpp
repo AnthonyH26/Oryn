@@ -22,6 +22,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -110,6 +111,9 @@ constexpr float    kOcclusionReach  = 0.6f;  // metres
 constexpr uint32_t kGridX = 16, kGridY = 9, kGridZ = 24, kCellSize = 128 * 4;  // of the light lists
 constexpr uint32_t kDecalCellSize   = 64 * 4;
 constexpr size_t   kMaxDecals       = 1024;  // in the picture at once
+constexpr uint32_t kRestless        = 0x08000000u, kNoShadow = 0x04000000u;  // must match frame.glsl
+constexpr uint32_t kStirs           = 60;  // frames for which something still counts as moving after it did
+constexpr uint32_t kDetailTurn      = 12;  // one shadow map in so many frames is drawn again only because levels of detail changed
 constexpr uint32_t kMoving          = 0x80000000u, kDecalStill = 0xffffffffu, kDecalAll = 0xfffffffeu;
 constexpr uint32_t kNobody          = 0xffffffffu;
 constexpr uint32_t kNoPose          = 0xffffffffu;
@@ -192,7 +196,8 @@ struct CullView {
     glm::vec4 eye;
     uint32_t  excluded;
     uint32_t  flat;  // without perspective
-    uint32_t  pad[2];
+    uint32_t  part;  // ShadowView::Part
+    uint32_t  pad;
 };
 
 struct PushData {
@@ -390,7 +395,7 @@ public:
         i.radius     = radius(t, mesh, pose);
         i.pose       = pose ? palette : kNoPose;
         i.skinOffset = pose ? scene_.skinOffset(mesh.modelId) : 0;
-        const uint32_t  moving = movers_ && decals::moves(*movers_, e) ? kMoving : 0u;
+        const uint32_t  flags = (movers_ && decals::moves(*movers_, e) ? kMoving : 0u) | (mesh.shadows ? 0u : kNoShadow);
         const glm::vec4 color(toLinear(s.color), 1.0f);
         const uint32_t  look = s.special() ? looks_.of(s) << 16 : 0u;
         if (s.pattern != Surface::Pattern::None) i.clear.w = static_cast<float>(all_.id(e) % 997) * 3.7f;  // looks different on each, but always the same
@@ -400,7 +405,7 @@ public:
             i.extra       = {s.tiling, 0.0f, s.emissive, 0.0f};
             i.maps        = {scene_.textureSlot(s.colorMap.id), scene_.textureSlot(s.metallicRoughnessMap.id),
                              scene_.textureSlot(s.normalMap.id, GpuScene::kFlatNormal), scene_.textureSlot(s.occlusionMap.id) | look};
-            i.emissiveMap = scene_.textureSlot(s.emissiveMap.id) | moving;
+            i.emissiveMap = scene_.textureSlot(s.emissiveMap.id) | flags;
             if (s.occlusionMap.id >= 0) i.extra.y = 1.0f;
             if (s.emissiveMap.id >= 0) i.emissive = glm::vec4(glm::vec3(s.emissive), 0.0f), i.extra.z = 0.0f;
             i.clear.z = s.waves;
@@ -426,7 +431,7 @@ public:
             i.extra       = {1.0f, m.occlusionMap >= 0 ? m.occlusionStrength : 0.0f, s.emissive, m.alphaMode == AlphaMode::Blend ? 1.0f : 0.0f};
             i.maps        = {scene_.textureSlot(m.baseColorMap), scene_.textureSlot(m.metallicRoughnessMap),
                              scene_.textureSlot(m.normalMap, GpuScene::kFlatNormal), scene_.textureSlot(m.occlusionMap) | look};
-            i.emissiveMap = scene_.textureSlot(m.emissiveMap) | moving;
+            i.emissiveMap = scene_.textureSlot(m.emissiveMap) | flags;
             f(i, drawable);
         });
     }
@@ -505,7 +510,7 @@ void destroyBuffers(VulkanContext& ctx, auto& f) {
 void Renderer::destroy(View& view) {
     ctx_.destroy(view.pyramid);
     ctx_.destroy(view.fog);
-    for (ShadowMap* m : {&view.sunMap, &view.lightMaps}) {
+    for (ShadowMap* m : {&view.sunMap, &view.lightMaps, &view.sunStill, &view.lightStill}) {
         for (VkImageView v : m->layers) vkDestroyImageView(ctx_.device, v, nullptr);
         ctx_.destroy(m->image);
     }
@@ -554,8 +559,8 @@ Renderer::~Renderer() {
 // Setup
 // ---------------------------------------------------------------------------
 
-bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGarbage& garbage) {
-    const VkFormat format = &m == &view_->sunMap ? kSunFormat : kShadowFormat;
+bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGarbage& garbage, bool still) {
+    const VkFormat format = &m == &view_->sunMap || &m == &view_->sunStill ? kSunFormat : kShadowFormat;
     const auto     has  = static_cast<uint32_t>(m.layers.size());
     const uint32_t step = std::max(std::bit_ceil(layers) / 4, 1u), want = (layers + step - 1) / step * step;  // some to spare, so that it needn't change often
     m.unused            = has > want ? m.unused + 1 : 0;
@@ -563,7 +568,7 @@ bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGar
     garbage.images.push_back(m.image);
     garbage.views.insert(garbage.views.end(), m.layers.begin(), m.layers.end());
     m = {};
-    ++pictures_;
+    if (!still) ++pictures_;
     if (layers == 0) return true;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType   = VK_IMAGE_TYPE_2D;
@@ -573,7 +578,7 @@ bool Renderer::fitShadowMap(ShadowMap& m, uint32_t size, uint32_t layers, GpuGar
     ii.arrayLayers = want;
     ii.samples     = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ii.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | (still ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     m.image        = ctx_.createImage(ii, VK_IMAGE_ASPECT_DEPTH_BIT, true);
     m.size         = size;
     for (uint32_t i = 0; i < want; ++i) {
@@ -1475,9 +1480,10 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         Frustum              frustum;
         uint32_t             excluded;
         std::vector<int>     layers;  // negative: the sun
+        glm::vec4            eye;     // where the light is, w = size of a texel at a distance of 1, or everywhere without perspective
     };
     std::vector<Reach> reaches;
-    for (uint32_t i = 0; i < ranges; ++i) reaches.push_back({false, {}, Frustum(ubo.sunViewProj[i]), entt::to_integral(sun), {-1 - static_cast<int>(i)}});
+    for (uint32_t i = 0; i < ranges; ++i) reaches.push_back({false, {}, Frustum(ubo.sunViewProj[i]), entt::to_integral(sun), {-1 - static_cast<int>(i)}, glm::vec4(0.0f, 0.0f, 0.0f, ubo.sunTexels[static_cast<int>(i)])});
 
     reserve(frame, frame.lights, 5, std::max<size_t>(lights.size(), 1) * sizeof(GpuLight), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
     for (size_t n = 0; n < lights.size(); ++n) {
@@ -1494,7 +1500,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         out.params        = glm::vec4(std::cos(half * (1.0f - std::clamp(light.softness, 0.01f, 1.0f))), static_cast<float>(first), 0.0f, light.type == Light::Type::Directional ? std::tan(glm::radians(light.size)) : light.size);
         out.bounds        = job.bounds;
         if (first >= 0) {
-            Reach reach{!job.directional, job.bounds, view, entt::to_integral(job.entity), {}};  // a lamp would cover its own bulb
+            Reach reach{!job.directional, job.bounds, view, entt::to_integral(job.entity), {}, {}};  // a lamp would cover its own bulb
             if (job.directional) {
                 ubo.shadowViewProj[first] = directionalViewProj(-forward, camera, layerSize, out.params.z);
                 reach.frustum             = Frustum(ubo.shadowViewProj[first]);
@@ -1512,6 +1518,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
                     reach.layers.push_back(first + i);
                 }
             }
+            reach.eye = glm::vec4(position, out.params.z);
             reaches.push_back(std::move(reach));
         }
         std::memcpy(frame.lights.mapped + n * sizeof(GpuLight), &out, sizeof(out));
@@ -1657,13 +1664,22 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         return index < posed.size() ? posed[index] : std::pair<const AnimationPose*, uint32_t>{nullptr, 0};
     };
 
+    // What casts shadows somewhere, as checksums: what stands still, what moves, and in which detail.
+    struct Casters {
+        uint64_t still = 0, restless = 0, detail = 0;
+        void     operator+=(const Casters& o) { still += o.still, restless += o.restless, detail += o.detail; }
+    };
+    if (!picture_) ++stirTurn_;
+    if (const auto* all = registry.storage<entt::entity>(); all && stirs_.size() < all->size()) stirs_.resize(all->size());
+    const auto restless = [&](entt::entity e) { return stirs_[entt::to_entity(e)].until > stirTurn_; };
+
     const size_t levels = drawables.size() * kMaxLods;
     const size_t grain  = std::max(kEntitiesPerJob, entities / (static_cast<size_t>(jobs::threads()) * 4) + 1);
     struct Chunk {
         std::vector<uint32_t> counts;  // per drawable and level
         std::vector<uint8_t>  open;    // the same: 1 if the inside of one can be seen
         uint32_t              first = 0, count = 0;
-        std::vector<uint64_t> checksums;  // per reach
+        std::vector<Casters> casters;  // per reach
         std::vector<Instance> blended;
         std::vector<Direct>   blendedDraws;
         std::vector<std::pair<entt::entity, WorldTransform>> moved;  // since the last picture, and how it was
@@ -1688,6 +1704,15 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
             const WorldTransform& t  = world_[e];
             const AnimationPose* pose = poseOf(e).first;
             const float         r    = InstanceWriter::radius(t, mesh, pose);
+            {
+                uint64_t words[5]{}, hash = pose ? pose->hash : 0;
+                const float at[10] = {t.position.x, t.position.y, t.position.z, t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w, t.scale.x, t.scale.y, t.scale.z};
+                std::memcpy(words, at, sizeof(at));
+                for (const uint64_t w : words) hash = mix(hash, w);
+                Stir& s = stirs_[entt::to_entity(e)];
+                if (s.entity != e) s = {e, hash, pose ? stirTurn_ + kStirs : 0};
+                else if (s.hash != hash) s.hash = hash, s.until = stirTurn_ + kStirs;
+            }
             if (p.steadies) {
                 const size_t index = entt::to_entity(e);
                 Before&      b     = before_[index];
@@ -1876,13 +1901,14 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
     jobs::parallelFor(entities, grain, [&](size_t begin, size_t end) {
         Chunk&   c  = chunks[begin / grain];
         uint32_t at = c.first;
-        c.checksums.assign(reaches.size(), 0);
+        c.casters.assign(reaches.size(), {});
         for (size_t k = begin; k < end; ++k) {
             const entt::entity  e    = meshes->data()[k];
             if (veiled(e)) continue;
             const MeshRenderer& mesh = meshes->get(e);
             const WorldTransform& t  = world_[e];
             const auto [pose, palette] = poseOf(e);
+            const bool  stirs = restless(e);
             writer.write(e, t, mesh, surfaceOf(e), pose, palette, [&](Instance& i, uint32_t d) {
                 const uint32_t lod = writer.lod(d, t, i.radius);
                 if (writer.blends(mesh, surfaceOf(e), d)) {
@@ -1893,48 +1919,61 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
                 }
                 const uint32_t level = d * kMaxLods + lod;
                 i.command            = commandOf[level];
+                if (stirs) i.emissiveMap |= kRestless;
                 store(at++, i);
-                if (reaches.empty()) return;
-                uint64_t checksum = shadowChecksum(i, level);
+                if (reaches.empty() || !mesh.shadows) return;
+                uint64_t checksum = shadowChecksum(i, d);
                 if (pose) checksum = mix(checksum, pose->hash);
+                const Casters casts = stirs ? Casters{0, checksum, 0} : Casters{checksum, 0, mix(checksum, lod)};
                 for (size_t r = 0; r < reaches.size(); ++r) {
                     const Reach& reach = reaches[r];
                     if (reach.excluded == i.entity) continue;
                     const glm::vec3 to     = i.position - glm::vec3(reach.bounds);
                     const float     limit  = i.radius + reach.bounds.w;
-                    if (reach.sphere ? glm::dot(to, to) <= limit * limit : reach.frustum.contains(i.position, i.radius)) c.checksums[r] += checksum;
+                    if (reach.sphere ? glm::dot(to, to) <= limit * limit : reach.frustum.contains(i.position, i.radius)) c.casters[r] += casts;
                 }
             });
         }
     });
 
-    std::vector<uint64_t> patchChecksums(reaches.size(), 0);
+    std::vector<Casters> others(reaches.size());
     {
         std::vector<uint32_t> firsts(planted.size());
         uint32_t              at = firstPlant;
         for (size_t k = 0; k < planted.size(); ++k) firsts[k] = at, at += static_cast<uint32_t>(planted[k].size());
-        std::vector<std::vector<uint64_t>> sums(planted.size());
+        std::vector<std::vector<Casters>> sums(planted.size());
         jobs::parallelFor(planted.size(), 2, [&](size_t begin, size_t end) {
             for (size_t k = begin; k < end; ++k) {
-                sums[k].assign(reaches.size(), 0);
+                sums[k].assign(reaches.size(), {});
                 for (size_t n = 0; n < planted[k].size(); ++n) {
                     Planted& x         = planted[k][n];
                     x.instance.command = commandOf[x.level];
                     store(firsts[k] + static_cast<uint32_t>(n), x.instance);
                     if (reaches.empty()) continue;
-                    const uint64_t checksum = shadowChecksum(x.instance, x.level);
+                    const uint64_t checksum = shadowChecksum(x.instance, x.level / kMaxLods);
+                    const Casters  casts{0, 0, mix(checksum, x.level)};  // see GpuPlants::changes()
                     for (size_t r = 0; r < reaches.size(); ++r) {
                         const glm::vec3 to    = x.instance.position - glm::vec3(reaches[r].bounds);
                         const float     limit = x.instance.radius + reaches[r].bounds.w;
-                        if (reaches[r].sphere ? glm::dot(to, to) <= limit * limit : reaches[r].frustum.contains(x.instance.position, x.instance.radius)) sums[k][r] += checksum;
+                        if (reaches[r].sphere ? glm::dot(to, to) <= limit * limit : reaches[r].frustum.contains(x.instance.position, x.instance.radius)) sums[k][r] += casts;
                     }
                 }
             }
         });
-        for (const auto& s : sums) for (size_t r = 0; r < s.size(); ++r) patchChecksums[r] += s[r];
+        for (const auto& s : sums) for (size_t r = 0; r < s.size(); ++r) others[r] += s[r];
     }
+    uint64_t grounds = mix(gpuPlants_.changes(), 7);  // which patches there are depends on the camera, and is a matter of detail
     for (uint32_t k = 0; k < patches.size(); ++k) {
         const GpuTerrains::Patch& patch = patches[k];
+        if (!k || patches[k - 1].entity != patch.entity) {
+            const WorldTransform& t = world_[patch.entity];
+            uint64_t              words[5]{};
+            const float           at[10] = {t.position.x, t.position.y, t.position.z, t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w, t.scale.x, t.scale.y, t.scale.z};
+            std::memcpy(words, at, sizeof(at));
+            uint64_t h = mix(patch.form, entt::to_integral(patch.entity));
+            for (const uint64_t w : words) h = mix(h, w);
+            grounds += h;
+        }
         Instance                  i{};
         i.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
         i.position = glm::vec3(patch.sphere);
@@ -1951,20 +1990,61 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         for (size_t r = 0; r < reaches.size(); ++r) {
             const glm::vec3 to    = i.position - glm::vec3(reaches[r].bounds);
             const float     limit = i.radius + reaches[r].bounds.w;
-            if (reaches[r].sphere ? glm::dot(to, to) <= limit * limit : reaches[r].frustum.contains(i.position, i.radius)) patchChecksums[r] += checksum;
+            if (reaches[r].sphere ? glm::dot(to, to) <= limit * limit : reaches[r].frustum.contains(i.position, i.radius)) others[r].detail += checksum;
         }
     }
 
     // ---- Which shadow maps are out of date ----
+    // Each of them can be kept without what moves. Then something that moves costs a copy and itself, instead of everything around it.
+    bool moves[2] = {false, false};  // in light of the sun, of others
     for (size_t r = 0; r < reaches.size(); ++r) {
-        uint64_t checksum = mix(gpuScene_.version(), 1) + patchChecksums[r];
-        for (const Chunk& c : chunks) checksum += c.checksums[r];
-        for (const int layer : reaches[r].layers) {
-            ShadowState&     state  = layer < 0 ? view_->sunShadows[static_cast<size_t>(-1 - layer)] : view_->layerShadows[static_cast<size_t>(layer)];
+        others[r].still += mix(gpuScene_.version(), 1) + grounds;
+        for (const Chunk& c : chunks) others[r] += c.casters[r];
+        moves[reaches[r].layers.front() < 0 ? 0 : 1] |= others[r].restless != 0;
+    }
+    if (fitShadowMap(view_->sunStill, static_cast<uint32_t>(quality_.sunShadows), moves[0] ? ranges : 0, frame.garbage, true)) for (ShadowState& s : view_->sunStillShadows) s.valid = false;
+    if (fitShadowMap(view_->lightStill, static_cast<uint32_t>(quality_.lightShadows), moves[1] ? layers : 0, frame.garbage, true)) for (ShadowState& s : view_->layerStillShadows) s.valid = false;
+    const auto stateOf = [&](int layer, bool still) -> ShadowState& {
+        if (layer < 0) return (still ? view_->sunStillShadows : view_->sunShadows)[static_cast<size_t>(-1 - layer)];
+        return (still ? view_->layerStillShadows : view_->layerShadows)[static_cast<size_t>(layer)];
+    };
+    // Another level of detail looks nearly the same: the map that has waited longest for it is drawn, now and then.
+    const uint32_t turn    = ++view_->shadowTurn;
+    int            refresh = INT_MIN;
+    if (turn % kDetailTurn == 0) {
+        for (size_t r = 0; r < reaches.size(); ++r) for (const int layer : reaches[r].layers) {
+            const ShadowState& s = stateOf(layer, false);
+            if (s.valid && s.detail != others[r].detail && (refresh == INT_MIN || turn - s.drawn > turn - stateOf(refresh, false).drawn)) refresh = layer;
+        }
+    }
+    for (size_t r = 0; r < reaches.size(); ++r) {
+        const Reach&   reach = reaches[r];
+        const Casters& now   = others[r];
+        for (const int layer : reach.layers) {
             const glm::mat4& matrix = layer < 0 ? ubo.sunViewProj[-1 - layer] : ubo.shadowViewProj[layer];
-            if (state.valid && state.owner == reaches[r].excluded && state.casters == checksum && state.viewProj == matrix) continue;
-            state = {matrix, checksum, reaches[r].excluded, true};
-            p.shadows.push_back({layer, matrix, reaches[r].excluded});
+            ShadowState&     state = stateOf(layer, false), &kept = stateOf(layer, true);
+            const auto       shows = [&](const ShadowState& s) { return s.valid && s.owner == reach.excluded && s.casters == now.still && s.viewProj == matrix; };
+            if (shows(state) && state.restless == now.restless && layer != refresh) continue;
+            ShadowView todo{layer, matrix, reach.excluded, reach.eye, !reach.sphere};
+            todo.eye.w *= 0.7f;  // smaller than a texel across: nothing to see
+            const bool again = !shows(kept) || (layer == refresh && kept.detail != now.detail);
+            if (!now.restless && again) {
+                p.shadows.push_back(todo);
+                state = {matrix, now.still, 0, now.detail, reach.excluded, turn, true};
+                continue;
+            }
+            if (again) {
+                todo.part = ShadowView::Still;
+                p.shadows.push_back(todo);
+                kept = {matrix, now.still, 0, now.detail, reach.excluded, turn, true};
+            }
+            p.shadowCopies.push_back(layer);
+            if (now.restless) {
+                todo.part = ShadowView::Restless;
+                p.shadows.push_back(todo);
+            }
+            state          = kept;
+            state.restless = now.restless;
         }
     }
 
@@ -2076,8 +2156,9 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
         const bool    s = v && v + 1 < viewCount;
         const Frustum f = s ? Frustum(p.shadows[v - 1].viewProj) : view;
         std::copy(f.planes.begin(), f.planes.end(), out.planes);
-        out.eye      = glm::vec4(eye, s ? 0.0f : 0.25f / pixels);  // smaller than half a pixel across: not visible
-        out.flat     = flat;
+        out.eye      = s ? p.shadows[v - 1].eye : glm::vec4(eye, 0.25f / pixels);  // smaller than half a pixel across: not visible
+        out.flat     = s ? p.shadows[v - 1].flat : flat;
+        out.part     = s ? p.shadows[v - 1].part : ShadowView::All;
         out.excluded = s ? p.shadows[v - 1].excluded : hidden;
         std::memcpy(frame.views.mapped + v * sizeof(CullView), &out, sizeof(out));
         for (uint32_t c = 0; c < p.commandCount; ++c) {
@@ -2094,7 +2175,7 @@ Renderer::Prepared Renderer::prepare(Frame& frame, const Scene& scene, const Cam
 
     frame.stats.objects     = p.culled + static_cast<uint32_t>(blendedMax);
     frame.stats.lights      = static_cast<uint32_t>(lights.size()) + (sunLight ? 1 : 0);
-    frame.stats.shadowMaps  = static_cast<uint32_t>(p.shadows.size());
+    frame.stats.shadowMaps  = static_cast<uint32_t>(std::ranges::count_if(p.shadows, [](const ShadowView& s) { return s.part != ShadowView::Restless; }));
     frame.stats.drawn       = static_cast<uint32_t>(p.blended.size());
     frame.stats.drawCalls   = static_cast<uint32_t>(p.grid.size() + p.outline.size());
     for (size_t i = 0; i < p.blended.size(); ++i) frame.stats.drawCalls += !i || p.blended[i].drawable != p.blended[i - 1].drawable || p.blended[i].lod != p.blended[i - 1].lod;
@@ -2175,20 +2256,30 @@ void Renderer::drawDirect(VkCommandBuffer cmd, VkPipeline pipeline, const std::v
     }
 }
 
-// Draws the shadow maps that are out of date. They are shared by all frames in flight and are always left readable.
+// Draws the shadow maps that are out of date. They are shared by all frames in flight and are always left readable; what is kept of them is always left to be copied.
 void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prepared& p) {
-    constexpr VkPipelineStageFlags2 kDepthStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkImageLayout kDraw = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, kRead = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, kFrom = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, kTo = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    struct Use { VkPipelineStageFlags2 stages; VkAccessFlags2 access; };
+    const auto useOf = [](VkImageLayout l) -> Use {
+        switch (l) {
+            case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
+                return {VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: return {VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
+            case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: return {VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+            case VK_IMAGE_LAYOUT_UNDEFINED: return {VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
+            default: return {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+        }
+    };
     std::vector<VkImageMemoryBarrier2> barriers;
-    auto add = [&](VkImage image, uint32_t layer, uint32_t count, bool before, VkImageLayout from, VkImageLayout to) {
+    auto add = [&](const ShadowMap& m, uint32_t layer, uint32_t count, VkImageLayout from, VkImageLayout to) {
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        constexpr VkPipelineStageFlags2 kReaders = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        b.srcStageMask     = before ? kReaders | kDepthStages : kDepthStages;
-        b.srcAccessMask    = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        b.dstStageMask     = before ? kDepthStages : kReaders;
-        b.dstAccessMask    = before ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        b.srcStageMask     = useOf(from).stages;
+        b.srcAccessMask    = useOf(from).access;
+        b.dstStageMask     = useOf(to).stages;
+        b.dstAccessMask    = useOf(to).access;
         b.oldLayout        = from;
         b.newLayout        = to;
-        b.image            = image;
+        b.image            = m.image.image;
         b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, count};
         barriers.push_back(b);
     };
@@ -2200,44 +2291,64 @@ void Renderer::recordShadows(VkCommandBuffer cmd, const Frame& frame, const Prep
         vkCmdPipelineBarrier2(cmd, &d);
         barriers.clear();
     };
-    for (ShadowMap* m : {&view_->sunMap, &view_->lightMaps}) {
+    for (ShadowMap* m : {&view_->sunMap, &view_->lightMaps, &view_->sunStill, &view_->lightStill}) {
         if (m->layers.empty() || std::exchange(m->ready, true)) continue;
-        add(m->image.image, 0, static_cast<uint32_t>(m->layers.size()), false, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        add(*m, 0, static_cast<uint32_t>(m->layers.size()), VK_IMAGE_LAYOUT_UNDEFINED, m == &view_->sunStill || m == &view_->lightStill ? kFrom : kRead);
     }
     submit();
-    const auto mapOf   = [&](const ShadowView& s) -> const ShadowMap& { return s.layer < 0 ? view_->sunMap : view_->lightMaps; };
-    const auto layerOf = [](const ShadowView& s) { return static_cast<uint32_t>(s.layer < 0 ? -1 - s.layer : s.layer); };
-    auto addAll = [&](bool before) {
-        const VkImageLayout drawing = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, reading = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        for (const ShadowView& s : p.shadows) {
-            add(mapOf(s).image.image, layerOf(s), 1, before, before ? reading : drawing, before ? drawing : reading);
+    const auto mapOf   = [&](int layer, bool still) -> const ShadowMap& { return layer < 0 ? (still ? view_->sunStill : view_->sunMap) : still ? view_->lightStill : view_->lightMaps; };
+    const auto layerOf = [](int layer) { return static_cast<uint32_t>(layer < 0 ? -1 - layer : layer); };
+    const auto draw    = [&](bool still) {
+        const auto mine = [&](const ShadowView& s) { return (s.part == ShadowView::Still) == still; };
+        const auto rest = [&](const ShadowView& s) { return still ? kFrom : s.part == ShadowView::Restless ? kTo : kRead; };
+        for (const ShadowView& s : p.shadows) if (mine(s)) add(mapOf(s.layer, still), layerOf(s.layer), 1, rest(s), kDraw);
+        submit();
+        for (size_t i = 0; i < p.shadows.size(); ++i) {
+            const ShadowView& s = p.shadows[i];
+            if (!mine(s)) continue;
+            const ShadowMap& map = mapOf(s.layer, still);
+            VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            depth.imageView               = map.layers[layerOf(s.layer)];
+            depth.imageLayout             = kDraw;
+            depth.loadOp                  = s.part == ShadowView::Restless ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
+            depth.clearValue.depthStencil = {1.0f, 0};
+            const VkRect2D  area{{0, 0}, {map.size, map.size}};
+            VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
+            pass.renderArea       = area;
+            pass.layerCount       = 1;
+            pass.pDepthAttachment = &depth;
+            vkCmdBeginRendering(cmd, &pass);
+            const VkViewport vp{0.0f, 0.0f, float(map.size), float(map.size), 0.0f, 1.0f};
+            vkCmdSetViewport(cmd, 0, 1, &vp);
+            vkCmdSetScissor(cmd, 0, 1, &area);
+            const bool sun = s.layer < 0;
+            drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, sun ? sunPipeline_ : shadowPipeline_, sun ? sunCutoutPipeline_ : shadowCutoutPipeline_, sun ? sunTerrainPipeline_ : shadowTerrainPipeline_, false);
+            vkCmdEndRendering(cmd);
         }
+        for (const ShadowView& s : p.shadows) if (mine(s)) add(mapOf(s.layer, still), layerOf(s.layer), 1, kDraw, still ? kFrom : kRead);
         submit();
     };
-    addAll(true);
-    for (size_t i = 0; i < p.shadows.size(); ++i) {
-        const ShadowView& s    = p.shadows[i];
-        const uint32_t    size = mapOf(s).size;
-        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        depth.imageView               = mapOf(s).layers[layerOf(s)];
-        depth.imageLayout             = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        depth.loadOp                  = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depth.storeOp                 = VK_ATTACHMENT_STORE_OP_STORE;
-        depth.clearValue.depthStencil = {1.0f, 0};
-        const VkRect2D  area{{0, 0}, {size, size}};
-        VkRenderingInfo pass{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        pass.renderArea       = area;
-        pass.layerCount       = 1;
-        pass.pDepthAttachment = &depth;
-        vkCmdBeginRendering(cmd, &pass);
-        const VkViewport vp{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
-        vkCmdSetViewport(cmd, 0, 1, &vp);
-        vkCmdSetScissor(cmd, 0, 1, &area);
-        const bool sun = s.layer < 0;
-        drawIndirect(cmd, frame, p, static_cast<uint32_t>(i) + 1, s.layer, sun ? sunPipeline_ : shadowPipeline_, sun ? sunCutoutPipeline_ : shadowCutoutPipeline_, sun ? sunTerrainPipeline_ : shadowTerrainPipeline_, false);
-        vkCmdEndRendering(cmd);
+    draw(true);
+    for (const int layer : p.shadowCopies) add(mapOf(layer, false), layerOf(layer), 1, kRead, kTo);
+    submit();
+    for (const int layer : p.shadowCopies) {
+        const ShadowMap& to = mapOf(layer, false);
+        VkImageCopy2     part{VK_STRUCTURE_TYPE_IMAGE_COPY_2};
+        part.srcSubresource = part.dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, layerOf(layer), 1};
+        part.extent                               = {to.size, to.size, 1};
+        VkCopyImageInfo2 copy{VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2};
+        copy.srcImage       = mapOf(layer, true).image.image;
+        copy.srcImageLayout = kFrom;
+        copy.dstImage       = to.image.image;
+        copy.dstImageLayout = kTo;
+        copy.regionCount    = 1;
+        copy.pRegions       = &part;
+        vkCmdCopyImage2(cmd, &copy);
+        if (std::ranges::none_of(p.shadows, [&](const ShadowView& s) { return s.layer == layer && s.part == ShadowView::Restless; })) add(to, layerOf(layer), 1, kTo, kRead);
     }
-    addAll(false);
+    submit();
+    draw(false);
 }
 
 // Copies the user interface of the game to the GPU, without what has no texture yet.
@@ -2466,7 +2577,7 @@ void Renderer::recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepare
         b = toRead;
         vkCmdPipelineBarrier2(cmd, &dep);
     }
-    if (env.occlusion > 0.0f && view_->post.setup().occlusion) view_->post.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach, p.flat, view_->mixed);
+    if (env.occlusion > 0.0f && view_->post.setup().occlusion) view_->post.findOcclusion(cmd, p.lens, p.depthLens, kOcclusionReach, p.flat, view_->mixed, p.steadies && p.steady.before ? &p.steady.back : nullptr);
 }
 
 // The picture goes on with the depth that is there already, while shaders read it. With several samples, it was drawn with them.

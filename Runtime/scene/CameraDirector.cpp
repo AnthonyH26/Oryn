@@ -128,7 +128,7 @@ void read(const json& j, CameraPose& p) {
 
 json CameraDirector::save(const Camera& camera) const {
     return {{"view", toJson(camera)}, {"orbit", toJson(orbit_)}, {"time", time_}, {"active", active_}, {"chosen", chosen_}, {"chosenBlend", chosenBlend_},
-            {"from", toJson(from_)}, {"last", toJson(last_)}, {"blend", blend_}, {"blended", blended_}, {"pivot", SceneJson::toJson(pivot_)}, {"arm", arm_}, {"entered", entered_}};
+            {"from", toJson(from_)}, {"last", toJson(last_)}, {"blend", blend_}, {"blended", blended_}, {"pivot", SceneJson::toJson(pivot_)}, {"arm", arm_}, {"eyes", SceneJson::toJson(eyes_)}, {"entered", entered_}};
 }
 
 void CameraDirector::restore(const json& saved, Camera& camera) {
@@ -148,6 +148,8 @@ void CameraDirector::restore(const json& saved, Camera& camera) {
     arm_         = saved.at("arm").get<float>();
     entered_     = saved.at("entered").get<std::vector<EntityId>>();
     SceneJson::read(saved, "pivot", pivot_);
+    eyes_ = {0.0f, 0.0f, pivot_.y};
+    SceneJson::read(saved, "eyes", eyes_);
 }
 
 void CameraDirector::use(EntityId camera, float blendSeconds) {
@@ -172,6 +174,21 @@ EntityId CameraDirector::scheduled(const Scene& scene) const {
         bestId = scene.id(e);
     }
     return bestId;
+}
+
+// Walking up stairs lifts a body in jerks, which is hard to look at through its eyes: they follow as if on a spring that doesn't swing.
+float CameraDirector::overSteps(float height, bool grounded, float dt) {
+    constexpr float kFirm = 20.0f, kMost = 0.35f;
+    float&          off   = eyes_.x;
+    float&          speed = eyes_.y;
+    const float     by    = height - eyes_.z;
+    eyes_.z               = height;
+    if (std::abs(by) > 0.5f) off = speed = 0.0f;  // it was put somewhere else
+    else if (grounded) off = std::clamp(off - by, -kMost, kMost);
+    const float pull = speed + kFirm * off, fade = std::exp(-kFirm * dt);
+    off   = (off + pull * dt) * fade;
+    speed = (speed - kFirm * pull * dt) * fade;
+    return height + off;
 }
 
 void CameraDirector::update(const Scene& scene, float dt, Camera& camera, const CameraSurroundings& around) {
@@ -215,11 +232,13 @@ void CameraDirector::update(const Scene& scene, float dt, Camera& camera, const 
         blended_ = 0.0f;
         active_  = want;
         pivot_   = pivot;
+        eyes_    = {0.0f, 0.0f, pivot.y};
         if (std::find(entered_.begin(), entered_.end(), want) == entered_.end()) {
             entered_.push_back(want);
             if (mouseLook(scene, want)) lookFrom(scene.world(e), camera.yaw, camera.pitch);
         }
     }
+    if (c.mode == GameCamera::Mode::FirstPerson && target != entt::null && around.grounded) pivot.y = overSteps(pivot.y, around.grounded(target), dt);
     // Eyes are fixed to the head; other cameras trail a little, which hides small bumps.
     const bool trail = c.mode == GameCamera::Mode::ThirdPerson || c.mode == GameCamera::Mode::Follow;
     pivot_           = trail ? glm::mix(pivot_, pivot, 1.0f - std::exp(-12.0f * dt)) : pivot;

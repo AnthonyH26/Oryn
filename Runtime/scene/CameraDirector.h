@@ -23,6 +23,7 @@ struct CameraPose {
 struct CameraSurroundings {
     std::function<float(const glm::vec3& from, const glm::vec3& to, float radius)> clearance;  // how far a ball gets, from 0 to 1
     std::function<float(entt::entity)>                                             lowered;    // by how much a player's head is lower than usual
+    std::function<bool(entt::entity)>                                              grounded;   // whether a player stands on something
 };
 
 // Decides through which GameCamera the game is seen while playing, and moves the view.
@@ -56,6 +57,7 @@ public:
     static CameraPose preview(const Scene& scene, entt::entity camera);
 
 private:
+    float    overSteps(float height, bool grounded, float dt);
     EntityId scheduled(const Scene& scene) const;
 
     Camera                orbit_;  // the view without cameras
@@ -65,6 +67,7 @@ private:
     CameraPose            from_, last_;
     float                 blend_   = 0.0f, blended_ = 0.0f;
     glm::vec3             pivot_{0.0f};
+    glm::vec3             eyes_{0.0f};  // first person: height of the eyes above where they belong, how fast that changes, and where they belonged
     float                 arm_ = 0.0f;  // third person: distance that there is room for
     std::vector<EntityId> entered_;  // cameras that were active before keep the direction the user looks in
 };

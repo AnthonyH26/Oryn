@@ -50,6 +50,8 @@ public:
         std::vector<const Cell*> cells;
     };
     const std::vector<Group>& groups() const { return groups_; }
+    // Goes up when trees and the like changed, but not for those that only come within reach or leave it as the camera moves.
+    uint64_t changes() const { return changes_; }
 
     static constexpr uint32_t kTufts = 4096;  // of a cell, at most
     VkBuffer                  tufts() const { return buffer_.buffer; }
@@ -66,6 +68,7 @@ private:
     VulkanContext&        ctx_;
     std::map<Key, Kind>   kinds_;
     std::vector<Group>    groups_;
+    uint64_t              changes_ = 0;
     GpuBuffer             buffer_;
     uint32_t              slots_ = 0;
     std::vector<uint32_t> free_;

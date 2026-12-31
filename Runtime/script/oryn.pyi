@@ -181,6 +181,7 @@ class Mesh(Component):
     shape: Literal["Cube", "Sphere", "Cylinder", "Cone", "Plane", "Torus"]
     model: str | None  # file; instead of a shape
     block: dict[str, Any] | None  # a building block instead, such as {"kind": "stairs", "size": (2, 2, 3.5), "steps": 8}; also ramp, arch, wall, outline
+    shadows: bool  # whether it casts them; a lampshade that the light should pass through does not
 
 class Material(Component):
     color: Vec3Like

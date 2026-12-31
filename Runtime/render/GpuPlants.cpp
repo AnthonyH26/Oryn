@@ -73,7 +73,7 @@ void GpuPlants::update(VkCommandBuffer cmd, GpuGarbage& garbage, const Scene& sc
             if (p.amount <= 0.0f || (p.kind == TerrainPlant::Kind::Model && p.modelId < 0)) continue;
             Kind& k  = kinds_[{&scene, e, n}];
             k.unused = 0;
-            if (const uint64_t form = formOf(land, p, at); k.form != form) clear(k), k.form = form;
+            if (const uint64_t form = formOf(land, p, at); k.form != form) clear(k), k.form = form, ++changes_;
             const bool  grass = p.kind == TerrainPlant::Kind::Grass;
             const float density = p.amount * 0.01f, size = grass ? std::clamp(std::sqrt(static_cast<float>(kTufts) * 0.9f / density), 1.0f, 16.0f) : std::clamp(std::sqrt(256.0f / density), 16.0f, 128.0f);
             const float distance = p.distance * reach, half = g.size() * 0.5f;
@@ -130,6 +130,7 @@ void GpuPlants::update(VkCommandBuffer cmd, GpuGarbage& garbage, const Scene& sc
             if (c->second.ready && c->second.tufts) free_.push_back(c->second.slot);
             c = it->second.cells.erase(c);
         }
+        if (it->second.unused == 1) ++changes_;
         if (it->second.unused > kPatience) clear(it->second), it = kinds_.erase(it);
         else ++it;
     }
@@ -170,6 +171,7 @@ void GpuPlants::update(VkCommandBuffer cmd, GpuGarbage& garbage, const Scene& sc
             }
         } else {
             c.places = std::move(j.places);
+            if (c.ready || j.distance < 0.6f * j.plant->distance * reach) ++changes_;  // near, and new: the camera did not come here step by step
         }
         c.ready = true;
     }

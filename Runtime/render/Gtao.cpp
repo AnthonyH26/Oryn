@@ -24,11 +24,17 @@ struct Constants {
     int        noise;
 };
 static_assert(sizeof(Constants) == 96);
+struct Before {
+    glm::mat4 back;
+    glm::vec2 pixel, depth;
+    float     known, none[3];
+};
+static_assert(sizeof(Before) == sizeof(Constants));
 
 }  // namespace
 
 Gtao::Gtao(VulkanContext& ctx, VkExtent2D size, bool half, int directions, int smoothings, VkImageView depth, VkImageView result) : ctx_(ctx), size_(size), smoothings_(smoothings) {
-    const auto picture = [&](VkFormat format, VkExtent2D large, uint32_t levels) {
+    const auto picture = [&](VkFormat format, VkExtent2D large, uint32_t levels, VkImageUsageFlags others = 0) {
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ii.imageType   = VK_IMAGE_TYPE_2D;
         ii.format      = format;
@@ -37,7 +43,7 @@ Gtao::Gtao(VulkanContext& ctx, VkExtent2D size, bool half, int directions, int s
         ii.arrayLayers = 1;
         ii.samples     = VK_SAMPLE_COUNT_1_BIT;
         ii.tiling      = VK_IMAGE_TILING_OPTIMAL;
-        ii.usage       = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+        ii.usage       = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | others;
         return ctx_.createImage(ii, VK_IMAGE_ASPECT_COLOR_BIT);
     };
     if (half) half_ = picture(VK_FORMAT_R32_SFLOAT, size, 1);
@@ -45,6 +51,7 @@ Gtao::Gtao(VulkanContext& ctx, VkExtent2D size, bool half, int directions, int s
     term_   = picture(VK_FORMAT_R8_UINT, size, 1);
     smooth_ = picture(VK_FORMAT_R8_UINT, size, 1);
     edges_  = picture(VK_FORMAT_R8_UNORM, size, 1);
+    last_   = picture(kResult, size, 1, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     for (uint32_t i = 0; i < kSizes; ++i) {
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image            = near_.image;
@@ -114,7 +121,7 @@ Gtao::Gtao(VulkanContext& ctx, VkExtent2D size, bool half, int directions, int s
     struct Use { int pass; uint32_t binding; VkImageView view; VkImageLayout layout = VK_IMAGE_LAYOUT_GENERAL; };
     const Use        whole{half ? 4 : 0, 0, depth, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     std::vector<Use> uses = {whole, {1, 9, near_.view}, {1, 4, term_.view}, {1, 5, edges_.view}, {2, 1, term_.view}, {2, 2, edges_.view}, {2, 4, smooth_.view},
-                             {3, 0, sizes_[0]}, {3, 1, smoothings > 1 ? term_.view : smooth_.view}, {5, 1, smooth_.view}, {5, 2, edges_.view}, {5, 4, term_.view}, {3, 4, result}};
+                             {3, 0, sizes_[0]}, {3, 1, smoothings > 1 ? term_.view : smooth_.view}, {5, 1, smooth_.view}, {5, 2, edges_.view}, {5, 4, term_.view}, {3, 4, result}, {3, 9, last_.view}};
     if (half) uses.insert(uses.end(), {{4, 4, half_.view}, {0, 0, half_.view}});
     for (uint32_t i = 0; i < kSizes; ++i) uses.push_back({0, 4 + i, sizes_[i]});
     for (int i = 0; i < kSets; ++i) uses.push_back({i, 3, VK_NULL_HANDLE});
@@ -137,14 +144,17 @@ Gtao::~Gtao() {
     vkDestroyDescriptorSetLayout(ctx_.device, setLayout_, nullptr);
     vkDestroySampler(ctx_.device, sampler_, nullptr);
     for (VkImageView v : sizes_) vkDestroyImageView(ctx_.device, v, nullptr);
-    for (GpuImage* i : {&half_, &near_, &term_, &smooth_, &edges_}) ctx_.destroy(*i);
+    for (GpuImage* i : {&half_, &near_, &term_, &smooth_, &edges_, &last_}) ctx_.destroy(*i);
 }
 
-void Gtao::run(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, uint32_t picture, VkImage result) {
+void Gtao::run(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, uint32_t picture, const glm::mat4* back, VkImage result) {
     // All of them start anew. Nothing else than what is written here is read.
-    std::array<VkImageMemoryBarrier2, 6> start;
-    const std::array<VkImage, 6>         images = {near_.image, term_.image, smooth_.image, edges_.image, result, half_.image};
-    const uint32_t                       count  = half_.image ? 6 : 5;
+    if (!kept_) back = nullptr;
+    std::array<VkImageMemoryBarrier2, 7> start;
+    std::array<VkImage, 7> images = {near_.image, term_.image, smooth_.image, edges_.image, result};
+    uint32_t               count  = 5;
+    if (half_.image) images[count++] = half_.image;
+    if (!back) images[count++] = last_.image;
     for (size_t i = 0; i < count; ++i) {
         start[i]                  = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         start[i].srcStageMask     = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -160,8 +170,17 @@ void Gtao::run(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, f
     written.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     written.dstStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     written.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;  // the second smoothing writes to where the first one has read
+    VkMemoryBarrier2 copied{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    copied.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+    copied.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    copied.dstStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    copied.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
     VkDependencyInfo before{VK_STRUCTURE_TYPE_DEPENDENCY_INFO}, after{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     before.imageMemoryBarrierCount = count;
+    if (back) {  // it was copied to at the end of the picture before
+        before.memoryBarrierCount = 1;
+        before.pMemoryBarriers    = &copied;
+    }
     before.pImageMemoryBarriers    = start.data();
     after.memoryBarrierCount       = 1;
     after.pMemoryBarriers          = &written;
@@ -184,11 +203,20 @@ void Gtao::run(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, f
         if ((set == 4 && !half_.image) || (set == 5 && smoothings_ < 2)) continue;
         const int i = set == 5 ? 2 : set;
         c.last      = set == 5 || smoothings_ < 2 ? 1.0f : 0.0f;
-        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        if (i == 3) {
+            const Before b{back ? *back : glm::mat4(1.0f), 1.0f / size, z, back ? 1.0f : 0.0f, {}};
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(b), &b);
+        } else vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
         const uint32_t w = i == 0 || i == 2 ? 16 : 8, h = i == 0 ? 16 : 8;  // pixels of a group: the first pass makes 2 x 2 at once, the third one 2 x 1
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[i]);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &sets_[set], 0, nullptr);
         vkCmdDispatch(cmd, (size_.width + w - 1) / w, (size_.height + h - 1) / h, 1);
+        if (i == 3) written.dstStageMask |= VK_PIPELINE_STAGE_2_COPY_BIT, written.dstAccessMask |= VK_ACCESS_2_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier2(cmd, &after);
     }
+    VkImageCopy part{};
+    part.srcSubresource = part.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    part.extent                               = {size_.width, size_.height, 1};
+    vkCmdCopyImage(cmd, result, VK_IMAGE_LAYOUT_GENERAL, last_.image, VK_IMAGE_LAYOUT_GENERAL, 1, &part);
+    kept_ = true;
 }

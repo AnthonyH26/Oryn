@@ -8,7 +8,17 @@
 #include "XeGTAO.h"
 #include "XeGTAO.hlsli"
 
+#if PASS == 3
+struct Before {
+    float4x4 back;   // from this picture to the last one, in both as x, y and depth of the projection
+    float2   pixel, depth;  // size of one; distance = depth.y / (that of the projection + depth.x)
+    float    known;  // 1 if there is a last picture
+    float3   none;
+};
+[[vk::push_constant]] ConstantBuffer<Before> consts;
+#else
 [[vk::push_constant]] ConstantBuffer<GTAOConstants> consts;
+#endif
 [[vk::binding(0)]] Texture2D<float> depths;     // of the projection; for passes 1 and 3 the first result of pass 0
 [[vk::binding(1)]] Texture2D<uint>  term;
 [[vk::binding(2)]] Texture2D<lpfloat> edges;
@@ -49,9 +59,43 @@
     small[id] = depths[min(id * 2, size - 1)];
 }
 #else
-[[vk::binding(4)]] [[vk::image_format("rg16f")]] RWTexture2D<float2> result;
+[[vk::binding(4)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> result;  // open part of the sky, distance, how many pictures are in it
+[[vk::binding(9)]] Texture2D<float4> last;
 
+// The search looks elsewhere in each picture. Its spots are so wide that the mixing of whole pictures takes them for something new, so they are averaged here.
 [numthreads(8, 8, 1)] void main(uint2 id : SV_DispatchThreadID) {
-    result[id] = float2(term[id] / 255.0, depths[id]);
+    int2 size;
+    term.GetDimensions(size.x, size.y);
+    if (any(int2(id) >= size)) return;
+    float open = term[id] / 255.0, away = depths[id], count = 0.0;
+    if (consts.known > 0.5) {
+        float4 there = mul(consts.back, float4((id + 0.5) * consts.pixel * 2.0 - 1.0, consts.depth.y / away - consts.depth.x, 1.0));
+        float2 at = (there.xy / there.w * 0.5 + 0.5) * size - 0.5;
+        if (there.w > 0.0 && all(at > -1.0) && all(at < size)) {
+            float  distance = consts.depth.y / (there.z / there.w + consts.depth.x), total = 0.0;
+            int2   first = int2(floor(at));
+            float2 f = at - first, old = 0.0;
+            for (int i = 0; i < 4; ++i) {
+                int2   to = int2(i & 1, i >> 1);
+                float4 h  = last[clamp(first + to, 0, size - 1)];
+                float  w  = (to.x ? f.x : 1.0 - f.x) * (to.y ? f.y : 1.0 - f.y) * saturate(2.0 - abs(h.g - distance) / (0.02 * distance + 0.005));
+                old += h.rb * w, total += w;
+            }
+            if (total > 0.05) {
+                old /= total;
+                // Something may have moved: it has to be about what is found around it now.
+                float mean = 0.0, square = 0.0;
+                for (int y = -2; y <= 2; y += 2) for (int x = -2; x <= 2; x += 2) {
+                    float v = term[clamp(int2(id) + int2(x, y), 0, size - 1)] / 255.0;
+                    mean += v, square += v * v;
+                }
+                mean /= 9.0;
+                float spread = 2.0 * sqrt(max(square / 9.0 - mean * mean, 0.0)) + 0.06, kept = clamp(old.x, mean - spread, mean + spread);
+                count = min(old.y * (1.0 - saturate(abs(kept - old.x) * 8.0)) + 1.0, 24.0);
+                open  = lerp(kept, open, 1.0 / (count + 1.0));
+            }
+        }
+    }
+    result[id] = float4(open, away, count, 0.0);
 }
 #endif

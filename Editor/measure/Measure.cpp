@@ -36,6 +36,12 @@ double usual(std::vector<double>& v) {
     return std::accumulate(v.begin() + cut, v.end() - cut, 0.0) / static_cast<double>(static_cast<ptrdiff_t>(v.size()) - 2 * cut);
 }
 
+// What one frame in a hundred takes longer than: this is what one feels as a hitch.
+double worst(std::vector<double>& v) {
+    std::sort(v.begin(), v.end());
+    return v[v.size() - 1 - v.size() / 100];
+}
+
 std::string processor() {
 #ifdef _WIN32
     if (const char* name = std::getenv("PROCESSOR_IDENTIFIER")) return std::string(name) + ", " + std::to_string(std::thread::hardware_concurrency()) + " threads";
@@ -100,6 +106,8 @@ public:
             all["graphicsPictures"].push_back(r.gpuPicturesMs);
         }
         for (auto& [name, values] : all) numbers[name] = usual(values);
+        numbers["gameWorst"]     = worst(all["game"]);
+        numbers["graphicsWorst"] = worst(all["graphics"]);
         numbers["gpuMemory"] = static_cast<double>(renderer_.stats().gpuMemoryUsed) / 1048576.0;
         for (const oryn::Event& e : runtime.events()) if (e.type == oryn::Event::Type::Error) throw std::runtime_error(path + ": " + e.text);
         return numbers;
@@ -115,8 +123,8 @@ private:
 
 void tell(const std::string& name, const Numbers& n) {
     char line[256];
-    std::snprintf(line, sizeof(line), "%-28s game %6.2f ms   drawing %6.2f ms   graphics %6.2f ms (shadows %.2f, scene %.2f, effects %.2f)   %.0f MB   loaded in %.0f ms", name.c_str(), n.at("game"), n.at("drawing"),
-                  n.at("graphics"), n.at("graphicsShadows"), n.at("graphicsScene"), n.at("graphicsEffects"), n.at("gpuMemory"), n.at("loading"));
+    std::snprintf(line, sizeof(line), "%-28s game %6.2f ms   drawing %6.2f ms   graphics %6.2f ms (shadows %.2f, scene %.2f, effects %.2f)   worst %.1f + %.1f ms   %.0f MB   loaded in %.0f ms", name.c_str(), n.at("game"), n.at("drawing"),
+                  n.at("graphics"), n.at("graphicsShadows"), n.at("graphicsScene"), n.at("graphicsEffects"), n.at("gameWorst"), n.at("graphicsWorst"), n.at("gpuMemory"), n.at("loading"));
     std::cout << line << std::endl;
 }
 

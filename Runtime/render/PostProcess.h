@@ -62,7 +62,7 @@ public:
     VkImageView colorView() const { return color.image ? color.view : scene.view; }
 
     // `lens` and `z` are those of the projection. Reads `early`, which has to be readable for compute shaders.
-    void findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat, uint32_t picture);
+    void findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat, uint32_t picture, const glm::mat4* back);
     // Copies what has been drawn so far to `behind`. Between two rendering passes.
     void copyBehind(VkCommandBuffer cmd);
     // Copies a picture into the first level of another one, and that into the others. Afterwards, that is readable for fragment shaders,

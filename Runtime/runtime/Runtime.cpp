@@ -604,6 +604,7 @@ void Runtime::updateView(float deltaSeconds) {
     CameraSurroundings around;
     around.clearance = [this](const glm::vec3& from, const glm::vec3& to, float radius) { return physics_->clearance(from, to, radius); };
     around.lowered   = [this](entt::entity e) { return physics_->lowered(scene_, e); };
+    around.grounded  = [this](entt::entity e) { return physics_->grounded(scene_, e); };
     director_.update(scene_, deltaSeconds, camera_, around);
 }
 

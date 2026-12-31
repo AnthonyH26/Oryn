@@ -101,9 +101,9 @@ void GameCamera::setMode(Mode m) {
 
 const MeshData& MeshRenderer::mesh() const { return modelId >= 0 ? MeshLibrary::get(modelId).data : primitiveMesh(shape); }
 
-void MeshRenderer::setShape(PrimitiveType type) { *this = {type, {}, -1}; }
+void MeshRenderer::setShape(PrimitiveType type) { *this = {type, {}, -1, {}, shadows}; }
 
-void MeshRenderer::setBlock(const BuildingBlock& b) { *this = {PrimitiveType::Cube, {}, MeshLibrary::load(b), b}; }
+void MeshRenderer::setBlock(const BuildingBlock& b) { *this = {PrimitiveType::Cube, {}, MeshLibrary::load(b), b, shadows}; }
 
 bool MeshRenderer::hasMaterials() const { return modelId >= 0 && !MeshLibrary::get(modelId).materials.empty(); }
 

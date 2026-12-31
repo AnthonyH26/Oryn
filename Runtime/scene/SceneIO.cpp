@@ -249,12 +249,16 @@ void read(const json& j, BuildingBlock& b) {
 }
 
 json toJson(const MeshRenderer& c, const std::filesystem::path& dir) {
-    if (c.block) return {{"block", toJson(*c.block)}};
-    if (!c.modelPath.empty()) return {{"model", relativePath(c.modelPath, dir)}};
-    return {{"shape", primitiveName(c.shape)}};
+    json j = json::object();
+    if (c.block) j["block"] = toJson(*c.block);
+    else if (!c.modelPath.empty()) j["model"] = relativePath(c.modelPath, dir);
+    else j["shape"] = primitiveName(c.shape);
+    if (!c.shadows) j["shadows"] = false;
+    return j;
 }
 
 void read(const json& j, MeshRenderer& c, Context& ctx) {
+    read(j, "shadows", c.shadows);
     if (j.contains("shape")) {
         readEnum(j, "shape", c.shape, shapeName);
         c.setShape(c.shape);
@@ -1243,6 +1247,7 @@ json SceneJson::component(const Scene& scene, entt::entity e, const std::string&
         const C* c = scene.find<C>(e);
         if (!c) return;
         j = ::toJson(*c, dir);
+        if constexpr (std::is_same_v<C, MeshRenderer>) j["shadows"] = c->shadows;
         if constexpr (std::is_same_v<C, Surface>) {
             if (!c->file.empty()) j.update(valuesOf(*c, dir));
             j["imported"] = c->imported, j["tiling"] = c->tiling, j["mirror"] = c->mirror;

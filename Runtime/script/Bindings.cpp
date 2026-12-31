@@ -102,7 +102,7 @@ std::string snake(const std::string& s) {
 
 // What each component has, so that misspelt names are noticed. Must be the same as in oryn.pyi, which a test checks.
 const std::vector<std::pair<const char*, std::vector<const char*>>> kProperties = {
-    {"mesh", {"shape", "model", "block"}},
+    {"mesh", {"shape", "model", "block", "shadows"}},
     {"material", {"color", "gradient", "roughness", "metallic", "emissive", "imported", "color_map", "normal_map", "metallic_roughness_map", "occlusion_map", "emissive_map", "tiling", "mirror", "opacity", "refraction", "clarity", "waves",
                   "pattern", "pattern_color", "pattern_amount", "pattern_size", "pattern_sharpness", "pattern_roughness", "pattern_metallic", "pattern_height", "pattern_upward",
                   "scatter", "scatter_color", "scatter_depth", "file"}},

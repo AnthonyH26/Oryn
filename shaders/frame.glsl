@@ -1,6 +1,6 @@
 // Shared by all shaders. Must match the structures in Renderer.cpp.
 
-const int SHADOW_LAYERS = 32, SUN_RANGES = 4;
+const int SHADOW_LAYERS = 48, SUN_RANGES = 4;
 const int LIGHT_POINT = 0, LIGHT_SPOT = 1, LIGHT_DIRECTIONAL = 2;
 
 struct Light {
@@ -24,13 +24,13 @@ struct Instance {
     vec4  emissive;  // rgb = linear, w = alpha cutoff (0 = off)
     vec4  extra;     // x = texture repetitions, y = occlusion strength, z = glow (of the base colour), w = 1 if transparent
     uvec4 maps;      // base colour, metallic/roughness, normal, occlusion
-    uint  emissiveMap;   // and MOVING
+    uint  emissiveMap;   // and MOVING, RESTLESS, NO_SHADOW
     float radius;    // of the bounding sphere
     uint  pose;      // of a model that moves: where its palette is; NO_POSE = it does not
     uint  skinOffset;  // from the vertex index to the index in the skin buffer; of a plant, how the wind moves it: see mesh.vert
     vec4  clear;     // if extra.w is CLEAR: opacity, refraction, waves, metres one can see into it; emissive.w is then how thick it is, 0 = open
 };
-const uint NO_POSE = 0xffffffffu, MOVING = 0x80000000u, MAP_BITS = 0x0fffffffu;  // the 3 between: 1 + the mirror that it shows.  // decals for what stands still do not cover it
+const uint NO_POSE = 0xffffffffu, MOVING = 0x80000000u, RESTLESS = 0x08000000u, NO_SHADOW = 0x04000000u, MAP_BITS = 0x03ffffffu;  // RESTLESS: has moved lately. The 3 below MOVING: 1 + the mirror that it shows.  // decals for what stands still do not cover it
 
 layout(set = 0, binding = 0) uniform FrameUBO {
     mat4 viewProj;

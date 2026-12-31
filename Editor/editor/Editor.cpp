@@ -927,6 +927,11 @@ void Editor::drawMesh(entt::entity e) {
         ImGui::EndCombo();
     }
     if (mesh.block) drawBlock(e);
+    ui::propertyLabel("Casts shadows");
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::Checkbox("##castsShadows", &mesh.shadows);
+    ImGui::PopStyleVar();
+    ImGui::SetItemTooltip("Off for what light should pass through, such as a lampshade around its lamp");
 }
 
 void Editor::drawLight(Light& light) {
@@ -955,7 +960,7 @@ void Editor::drawLight(Light& light) {
     }
     ui::propertyLabel("Shadows");
     checkbox("##shadows", &light.shadows);
-    ImGui::SetItemTooltip("Shadows of 32 views at a time: a point light takes 6, the others 1");
+    ImGui::SetItemTooltip("Shadows of 48 views at a time: a point light takes 6, the others 1");
     if (light.shadows) {
         const bool sun = light.type == Light::Type::Directional;
         ui::propertyLabel("Size");
@@ -1298,7 +1303,7 @@ void Editor::drawPhysics(RigidBody& body, bool player) {
 
     using Shape = RigidBody::Shape;
     static const char* const kShapes[] = {"Like the mesh", "Box", "Sphere", "Capsule", "Cylinder", "Hull"};
-    static const char* const kTips[]   = {"Exactly like the mesh. Of something that moves, its convex hull; of a figure, an upright capsule", nullptr, nullptr,
+    static const char* const kTips[]   = {"Like the mesh, within a centimetre if that has many triangles. Of something that moves, its convex hull; of a figure, an upright capsule", nullptr, nullptr,
                                           "A cylinder with round ends", nullptr, "As if the mesh was wrapped in paper. Faster than the exact mesh of a static object"};
     ui::propertyLabel("Shape");
     if (ImGui::BeginCombo("##shape", kShapes[static_cast<int>(body.shape)])) {

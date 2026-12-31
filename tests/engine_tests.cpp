@@ -753,6 +753,49 @@ void testLightSize() {
     CHECK(read.get<Light>()->size == 0.4f && SceneJson::component(scene, scene.sun(), "light", {})["size"] == 1.0f && warning.empty());
 }
 
+// Whether a mesh casts shadows: only in files if it doesn't, but always there for scripts and agents.
+void testMeshShadows() {
+    Scene       scene;
+    std::string warning;
+    const auto  e = scene.add(PrimitiveType::Cube, {});
+    CHECK(!SceneJson::toJson(scene.data(e), {})["mesh"].contains("shadows") && SceneJson::component(scene, e, "mesh", {})["shadows"] == true);
+    scene.find<MeshRenderer>(e)->shadows = false;
+    scene.find<MeshRenderer>(e)->setShape(PrimitiveType::Cube);  // which keeps it
+    const auto j = SceneJson::toJson(scene.data(e), {});
+    CHECK(j["mesh"]["shadows"] == false && j["mesh"]["shape"] == "Cube");
+    EntityData read;
+    SceneJson::read(j, read, {}, warning);
+    CHECK(warning.empty());
+    CHECK(!read.get<MeshRenderer>()->shadows);
+}
+
+// Stairs lift a body in jerks. Its eyes rise evenly, end where they belong, and don't glide when it is put somewhere else.
+void testEyesOnStairs() {
+    Scene              scene;
+    Camera             camera;
+    const entt::entity player = scene.addPlayer({0, 1, 0});
+    scene.addCamera(GameCamera::Mode::FirstPerson, {});
+    CameraDirector     d;
+    CameraSurroundings around;
+    around.grounded = [](entt::entity) { return true; };
+    d.start(scene, camera);
+    const auto step = [&] { d.update(scene, 1.0f / 60.0f, camera, around); return camera.position().y; };
+    float      last = step(), fastest = 0.0f;
+    const float above = last - 1.0f;
+    for (int i = 0; i < 120; ++i) {
+        if (i % 6 == 0) scene.transform(player).position.y += 0.18f;
+        const float now = step();
+        CHECK(now >= last - 1e-4f);
+        if (i > 30) fastest = std::max(fastest, now - last);
+        last = now;
+    }
+    CHECK(fastest < 0.045f);  // 0.03 would be perfectly even, 0.18 not at all
+    for (int i = 0; i < 60; ++i) last = step();
+    CHECK(std::abs(last - above - scene.transform(player).position.y) < 1e-3f);
+    scene.transform(player).position.y += 5.0f;
+    CHECK(std::abs(step() - above - scene.transform(player).position.y) < 1e-3f);
+}
+
 // Glass, water and mirrors in files.
 void testClearMaterials() {
     const auto  dir = tempDir("clear");
@@ -888,6 +931,8 @@ void testCameras() {
     }
     testCameraPictures();
     testClearMaterials();
+    testMeshShadows();
+    testEyesOnStairs();
     testLightSize();
 }
 

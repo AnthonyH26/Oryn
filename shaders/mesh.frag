@@ -462,6 +462,14 @@ void cover(vec3 px, vec3 py, inout vec3 N, inout vec3 albedo, inout float roughn
 }
 
 // Everything that arrives at the camera from a surface.
+// Soft shadows look at different places in each pixel. The four of a block that is shaded together know of each other, which makes four times as many samples.
+vec3 inBlock(vec3 x) {
+    if (frame.counts.z == 0u || GRASS || material.emissive.w > 0.0) return x;  // where pixels can be cut out, there may be no neighbour
+    vec2 side = 0.5 - vec2(ivec2(gl_FragCoord.xy) & 1);
+    x += side.x * dFdxFine(x);
+    return clamp(x + side.y * dFdyFine(x), vec3(0.0), vec3(1.0));
+}
+
 vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, bool transparent, vec3 glow) {
     float own       = material.clear.y > 1.0 ? pow((material.clear.y - 1.0) / (material.clear.y + 1.0), 2.0) : 0.04;
     vec3  F0        = mix(vec3(own), albedo, metallic);
@@ -484,7 +492,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
     color       += through * (1.0 - fresnel);
 
     vec3 L = frame.toSun.xyz;
-    color += shade(N, V, L, albedo, F0, metallic, alpha) * frame.sunColor.rgb * sunVisibility(N, dot(N, L));
+    color += shade(N, V, L, albedo, F0, metallic, alpha) * frame.sunColor.rgb * inBlock(vec3(sunVisibility(N, dot(N, L)))).x;
     if (scatter.w > 0.0 && frame.sunColor.r + frame.sunColor.g + frame.sunColor.b > 0.0) color += passed(N, V, L, albedo) * sunLeft(dot(N, L)) * frame.sunColor.rgb;
 
     for (int i = 0; i < int(frame.counts.x); ++i) {
@@ -495,6 +503,7 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
 
     uint  cell  = cellAt(depth);
     uint  count = cells[cell].count;
+    vec3  arrives = vec3(0.0), seen = vec3(0.0);  // without shadows, and with them
     for (uint k = 0u; k < count; ++k) {
         int   i       = int(cells[cell].lights[k]);
         int   type    = int(lights[i].color.w + 0.5);
@@ -506,12 +515,15 @@ vec3 lit(vec3 N, vec3 albedo, float roughness, float metallic, float occlusion, 
         vec3  dir     = toLight / max(dist, 1e-4);
         if (type == LIGHT_SPOT) falloff *= smoothstep(lights[i].direction.w, lights[i].params.x, dot(-dir, lights[i].direction.xyz));
         if (falloff > 0.0) {
-            color += shade(N, V, dir, albedo, F0, metallic, alpha) * lights[i].color.rgb * falloff * lightVisibility(i, N, -toLight, dot(N, dir));
+            vec3 light = shade(N, V, dir, albedo, F0, metallic, alpha) * lights[i].color.rgb * falloff;
+            arrives += light;
+            seen    += light * lightVisibility(i, N, -toLight, dot(N, dir));
             if (scatter.w > 0.0) color += passed(N, V, dir, albedo) * lightLeft(i, -toLight, dot(N, dir)) * lights[i].color.rgb * falloff;
         }
     }
 
-    return finish(color + glow);
+    vec3 part = inBlock(mix(seen / max(arrives, vec3(1e-6)), vec3(1.0), lessThan(arrives, vec3(1e-6))));
+    return finish(color + arrives * part + glow);
 }
 
 void main() {

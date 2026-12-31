@@ -541,7 +541,7 @@ if(NOT EXISTS ${CMAKE_BINARY_DIR}/generated/fonts/Roboto-Medium.inc)
     file(WRITE ${CMAKE_BINARY_DIR}/generated/fonts/Roboto-Medium.inc "${FONT}")
 endif()
 target_include_directories(runtime PRIVATE ${CMAKE_BINARY_DIR}/generated)
-target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE Jolt miniaudio recast GameNetworkingSockets::static)
+target_link_libraries(runtime PUBLIC assets EnTT::EnTT glm::glm nlohmann_json::nlohmann_json PRIVATE meshoptimizer Jolt miniaudio recast GameNetworkingSockets::static)
 
 add_library(graphics STATIC
     Runtime/core/Window.cpp

@@ -83,7 +83,7 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Lighting**: every new scene has a *Sun*, a directional light that can be moved, changed and deleted like anything else (also under
   *Environment*). The ambient light of the sky comes with it: without any light, a scene is dark. Scenes from before get their sun when opened.
   Point, spot and directional lights with optional shadows; ambient light, fog and exposure.
-  With a *Size*, a light casts shadows that are sharp where things touch and get softer farther away; new suns have 1°.
+  With a *Size*, a light casts shadows that are sharp where things touch and get softer farther away; new suns have 1°. A mesh whose *Casts shadows* is off lets light through, such as a lampshade.
   The sun casts shadows in up to four ranges, sharper near the camera; how far is under *Environment*.
 - **Fog** can lie on the ground (*Fog height*) and show beams of the sun and of lamps, with shadows in them (*Light in fog*), all under *Environment*. The light is worked out in a coarse
   volume in front of the camera (`shaders/fog.comp`), so that smoke, glass and the sky fade into it, too. Lamps and shadows count up to 100 m.
@@ -93,13 +93,14 @@ the bin beside a component removes it. Panels are dockable; the layout and all o
 - **Sky pictures**: *Environment > Sky picture* takes a picture of all directions (`.hdr`, or an ordinary one). It is seen behind everything, lights the scene and is reflected by metals.
 - **Picture**: light stays in full range until one last pass, with tone mapping, contrast, colours, glow around bright things, darker corners (ambient occlusion) and reflections of what is near, all under *Environment*.
 - **Quality**: *View > Picture Quality* for the editor; players have a setting of their own, see [below](#game-settings).
-- **Many lights**: up to 4,096 lights in view (32 of them directional). Those with shadows share 32 shadow maps (a point light takes 6, the others 1),
+- **Many lights**: up to 4,096 lights in view (32 of them directional). Those with shadows share 48 shadow maps (a point light takes 6, the others 1),
   which go to the lights that look largest; lights beyond that shine without shadows.
 - **Model import**: glTF 2.0 (`.glb`, `.gltf`; preferred) and `.obj` with `.mtl`, including materials and textures. A file
   becomes one object, or with *Add to scene in parts* (or Ctrl while dragging) one object for each of its parts, placed as in the file: the door of a house turns around its hinge.
   A part can also be used by itself, as `house.glb#Door`. Models and textures are referenced by the scene, not copied.
   Compressed glTF works too: Draco and meshopt geometry, and Basis Universal (KTX2) and WebP textures.
-  Moving models collide as their convex hull in the default pose, and players with a skeleton as an upright capsule; static ones use their exact triangles.
+  Moving models collide as their convex hull in the default pose, and players with a skeleton as an upright capsule; static ones use their exact triangles,
+  or, above 2,000 of them, fewer that are right within a centimetre. Walking against a bed of 100,000 triangles took 20 to 90 ms per frame before, and single moments in a furnished house up to 590 ms; now it is about 0.4 ms, and 13 ms at worst.
 - **Animation**: skeletons, moving parts and morph targets of glTF files, with state machines, blending and IK; see [below](#animation).
 - **Scripts**: game code in Python that belongs to objects, with values in the Inspector, taking effect as soon as the file is saved; see [below](#scripts). They can also be drawn as graphs with nodes and lines, without writing code.
 - **Levels**: *Add > Building Block* has stairs, ramps, arches, walls with doors and windows, and outlines pulled up to a height, all adjustable. Prefabs are objects with everything
@@ -168,7 +169,8 @@ used, but a build points them out, because they get lost when the folder is move
   difference is below one pixel. Leaves, needles and other parts of hundreds of loose pieces cannot be simplified: there, some pieces are left out and the others
   become larger, so that a crown stays as dense as it was. Materials that call themselves transparent without any transparency are drawn as solid, which is much faster.
 - **Lights** are sorted into 16 x 9 x 24 cells of the view, so a pixel only computes those that reach it. A shadow map is drawn again only if
-  something in it has changed.
+  something in it has changed. While something moves in it, the map is kept a second time without that, so that a frame costs a copy and only what moves. In a furnished house with a player in it, this took
+  the shadows from 18.6 to 0.8 ms of each frame, and the whole picture from 27 to 10 ms (High, Full HD, RTX 3070 Ti Laptop). Another level of detail alone doesn't count as a change: one map in twelve frames catches up with that.
 - **Memory and start**: the shadow maps of the sun have 16 bits (those of lamps 32, as they would be too rough far away), and the glow 4 bytes for each pixel. KTX2 pictures go straight to
   what the graphics card reads, with their own smaller sizes. Compiled shaders are kept in `%LOCALAPPDATA%\Oryn`, for drivers that don't do that themselves.
 - **What is hidden behind other things is not drawn.** The compute shader compares each object with the depth of the picture before. What seems hidden is checked again with the new depth, so that nothing
@@ -178,6 +180,7 @@ used, but a build points them out, because they get lost when the folder is move
   (`MeshData::closed`, found when a model is read), the backs are left out, unless the camera is inside, or it is mirrored. Together that saves the graphics card between 13 and about 40 % in the scenes of `tests/speed`, except
   where people and smoke fill the picture (no difference).
 - **Shadows** are softened with four lookups per pixel that give the same as nine would. Where the sun shines on simple things, the main pass takes half as long.
+  The samples of soft ones are shared by blocks of 2 x 2 pixels, which leaves about half the grain and costs about 0.5 ms in that house.
 - **Saved games**: 5,000 moving bodies are saved in about 55 ms and loaded in 165 ms (`engine_tests benchSaves`).
 - **Making things while playing** doesn't hold up the game: physics has room for 1,024 more bodies than the scene starts with. When that is used up, it makes room for twice as many, which takes a moment.
 - **Digging while playing**: only the changed part of the ground's collision shape is made again. On 768 x 768 m with trees that takes under 2 ms, instead of 20 (`engine_tests benchPlayers`, which also shows what 1,000 shared
@@ -364,7 +367,7 @@ of groups), speed and inversion of the camera, and keys. The rest stays as it is
   camera moves, it is about as close as the engine's own way at two thirds of the resolution, and visibly sharper at half of it or less; it takes 0.5 ms more in Full HD (RTX 3070 Ti Laptop). So the engine's own way stays the
   standard. Its shaders are compiled with the engine, only in the variants that are used.
 - **Ambient occlusion** comes from Intel's XeGTAO (`shaders/gtao.hlsl`): for every fourth pixel, or for each at *Very high*. In Full HD at *High*, it takes about 0.35 ms longer than what the engine had before, but darkens places where things touch much more
-  like real light does. Cameras without perspective still use `shaders/ao.comp`.
+  like real light does. It keeps its own average over the last pictures, which follows the camera, so that dark places are even and don't flicker. Cameras without perspective still use `shaders/ao.comp`.
 - **HDR** is a switch of the project (*View > Project*), off at first. It is only used where Windows shows HDR on that screen, and players can turn it off and set the brightness.
   The editor and its screenshots always show the usual picture.
 - **The volumes** of the player multiply those of the scene, so `game.set_volume` can fade music without touching what the player wants.

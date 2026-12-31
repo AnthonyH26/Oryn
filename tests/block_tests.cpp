@@ -5,6 +5,7 @@
 #include "particles/Particles.h"
 #include "physics/BodyOutlines.h"
 #include "physics/PhysicsWorld.h"
+#include "render/MeshLibrary.h"
 #include "runtime/Runtime.h"
 #include "scene/Scene.h"
 #include "scene/SceneIO.h"
@@ -14,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 
 using oryn::Event;
@@ -301,6 +303,62 @@ void testShapeFiles() {
     SceneJson::read(j, back, std::filesystem::path(), warning);
     CHECK(back.entities.size() == 1 && back.entities[0].get<RigidBody>() == b);
     CHECK(text.find("\"lockTurn\":\"xz\"") != std::string::npos && text.find("\"shapeAxis\":\"z\"") != std::string::npos);
+}
+
+// A model of 100,000 triangles collides with far fewer, or who walks against it would stop the game. It is still where one sees it, and thin rails are still there.
+void testDetailedShapes() {
+    const auto dir = std::filesystem::temp_directory_path() / "oryn_detailed_shapes";
+    std::filesystem::create_directories(dir);
+    // Tubes along Y whose radius depends on the height, from -1 to 1.
+    const auto tubes = [&](const char* name, int count, float apart, int sides, int rings, const std::function<float(float)>& radius) {
+        std::ofstream out(dir / name);
+        for (int t = 0; t < count; ++t) for (int r = 0; r <= rings; ++r) for (int s = 0; s < sides; ++s) {
+            const float y = -1.0f + 2.0f * static_cast<float>(r) / static_cast<float>(rings), a = 6.2831853f * static_cast<float>(s) / static_cast<float>(sides);
+            out << "v " << (static_cast<float>(t) - 0.5f * static_cast<float>(count - 1)) * apart + radius(y) * std::cos(a) << ' ' << y << ' ' << radius(y) * std::sin(a) << '\n';
+        }
+        for (int t = 0; t < count; ++t) for (int r = 0; r < rings; ++r) for (int s = 0; s < sides; ++s) {
+            const int first = 1 + (t * (rings + 1) + r) * sides, a = first + s, b = first + (s + 1) % sides;
+            out << "f " << a << ' ' << a + sides << ' ' << b + sides << ' ' << b << '\n';
+        }
+        out.close();
+        std::string error;
+        const int   id = MeshLibrary::load(MeshLibrary::toUtf8(dir / name), error);
+        CHECK(id >= 0 && MeshLibrary::get(id).data.indices.size() / 3 >= 90'000);
+        return id;
+    };
+    const auto check = [&](int id, float longest, const std::function<void(Runtime&)>& rays) {
+        World              w;
+        const entt::entity e = w.scene.addModel(id, {0, 0, 0});
+        w.scene.environment.groundCollision = false;
+        w.scene.transform(e) = {};
+        w.scene.transform(e).scale = glm::vec3(longest);
+        RigidBody still;
+        still.type = RigidBody::Type::Static;
+        w.scene.registry().emplace_or_replace<RigidBody>(e, still);
+        std::vector<DebugLine> lines;
+        BodyOutlines           outlines;
+        outlines.collect(w.scene, nullptr, glm::mat4(1.0f), lines, e);
+        std::cout << "  detailed shape: " << lines.size() << " lines\n";
+        CHECK(!lines.empty() && lines.size() < 30'000);  // of 135,000 or more
+        Runtime runtime(w.scene, w.camera);
+        runtime.step(0.1f);
+        rays(runtime);
+    };
+    check(tubes("ball.obj", 1, 0.0f, 300, 160, [](float y) { return std::sqrt(std::max(1.0f - y * y, 0.0f)); }), 2.0f, [](Runtime& r) {
+        for (int i = 0; i < 100; ++i) {
+            const float     y = 1.0f - 2.0f * (static_cast<float>(i) + 0.5f) / 100.0f, a = 2.4f * static_cast<float>(i), side = std::sqrt(1.0f - y * y);
+            const glm::vec3 out(side * std::cos(a), y, side * std::sin(a));
+            const auto      hit = r.game().raycast(out * 3.0f, -out, 5.0f);
+            CHECK(hit && near1(glm::length(hit->point), 1.0f, 0.015f));
+        }
+    });
+    check(tubes("rails.obj", 40, 0.12f, 24, 60, [](float) { return 0.02f; }), 0.12f * 39.0f + 0.04f, [](Runtime& r) {
+        for (int i = 0; i < 40; ++i) for (const float y : {-0.9f, -0.3f, 0.02f, 0.5f, 0.95f}) {
+            const float x   = (static_cast<float>(i) - 19.5f) * 0.12f;
+            const auto  hit = r.game().raycast({x, y, 2}, {0, 0, -1}, 5.0f);
+            CHECK(hit && near1(hit->point.z, 0.02f, 0.015f));
+        }
+    });
 }
 
 void testOtherJoints() {
@@ -744,6 +802,7 @@ void testShapes() {
     testOutlines();
     testShapesInTheWay();
     testShapeFiles();
+    testDetailedShapes();
 }
 
 void testJoints() {

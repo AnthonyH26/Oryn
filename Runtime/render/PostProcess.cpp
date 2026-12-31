@@ -196,7 +196,7 @@ bool PostProcess::prepare(const Setup& s) {
     if (s.occlusion > 0) {
         const uint32_t part = s.fineOcclusion ? 1 : 2;
         occlusionSize_      = {std::max((s.scene.width + part - 1) / part, 1u), std::max((s.scene.height + part - 1) / part, 1u)};
-        occlusion           = target(occlusionSize_, VK_FORMAT_R16G16_SFLOAT, kRead | kWrite);
+        occlusion           = target(occlusionSize_, s.gtao ? Gtao::kResult : VK_FORMAT_R16G16_SFLOAT, kRead | kWrite | kCopy);
         if (s.gtao) gtao_ = std::make_unique<Gtao>(ctx_, occlusionSize_, !s.fineOcclusion, s.occlusion, s.fineOcclusion && s.steady ? 1 : 2, early.view, occlusion.view);
     }
     if (s.occlusion > 0 && !s.gtao) {
@@ -353,8 +353,8 @@ void PostProcess::run(VkCommandBuffer cmd, VkPipeline pipeline, VkDescriptorSet 
     vkCmdDispatch(cmd, (size.width + 7) / 8, (size.height + 7) / 8, 1);
 }
 
-void PostProcess::findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat, uint32_t picture) {
-    if (gtao_) return gtao_->run(cmd, lens, z, radius, picture, occlusion.image);
+void PostProcess::findOcclusion(VkCommandBuffer cmd, const glm::vec4& lens, const glm::vec2& z, float radius, bool flat, uint32_t picture, const glm::mat4* back) {
+    if (gtao_) return gtao_->run(cmd, lens, z, radius, picture, back, occlusion.image);
     const VkImage images[] = {rawOcclusion_.image, occlusion.image};
     discard(cmd, images);
     const Push push{lens, {z, radius, flat ? 1.0f : 0.0f},

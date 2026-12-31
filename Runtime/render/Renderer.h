@@ -100,7 +100,7 @@ public:
 private:
     static constexpr uint32_t kFramesInFlight = 2;
     static constexpr size_t   kMaxMirrors     = 4;
-    static constexpr int      kShadowLayers   = 32;  // for the lights of the scene: a point light needs 6, others 1
+    static constexpr int      kShadowLayers   = 48;  // for the lights of the scene: a point light needs 6, others 1
 
     struct Frame {
         VkCommandBuffer cmd            = VK_NULL_HANDLE;
@@ -126,17 +126,23 @@ private:
         uint32_t    commandCount = 0;  // in `drawn`
     };
 
-    // A shadow map that has to be drawn in this frame.
+    // What of a shadow map has to be drawn in this frame.
     struct ShadowView {
         int       layer = -1;  // negative: the sun, -1 for the nearest range
         glm::mat4 viewProj{1.0f};
         uint32_t  excluded = 0;
+        glm::vec4 eye{0.0f};     // see CullView
+        bool      flat = false;
+        enum Part : uint32_t { All, Still, Restless } part = All;  // Still goes into the map that is kept, Restless on top of a copy of that
     };
     // What a shadow map shows at the moment.
     struct ShadowState {
         glm::mat4 viewProj{0.0f};
-        uint64_t  casters = 0;  // checksum
+        uint64_t  casters = 0;   // checksum of what stands still
+        uint64_t  restless = 0;  // and of the rest
+        uint64_t  detail  = 0;   // and of the levels of detail that were drawn
         uint32_t  owner   = 0xffffffffu;
+        uint32_t  drawn   = 0;   // View::shadowTurn
         bool      valid   = false;
     };
 
@@ -163,6 +169,11 @@ private:
         ShadowMap  lightMaps;  // of the other lights: one layer per view
         std::array<ShadowState, Quality::kMaxSunRanges> sunShadows{};
         std::array<ShadowState, kShadowLayers>          layerShadows{};
+        // The same without what moves, so that only that has to be drawn in each frame. Only there while something moves.
+        ShadowMap                                       sunStill, lightStill;
+        std::array<ShadowState, Quality::kMaxSunRanges> sunStillShadows{};
+        std::array<ShadowState, kShadowLayers>          layerStillShadows{};
+        uint32_t                                        shadowTurn = 0;
         VkImageView behind     = VK_NULL_HANDLE;  // of `post`, that is a texture for the shaders
         uint32_t    behindSlot = 0;
         GpuImage    fog;            // light in it, as far as it is worked out
@@ -215,6 +226,7 @@ private:
         uint32_t                culled = 0;         // the first instances; the others are drawn directly
         uint32_t                commandCount = 0, closedCommands = 0, opaqueCommands = 0, cutoutCommands = 0;  // those of terrains come last
         std::vector<ShadowView> shadows;
+        std::vector<int>         shadowCopies;  // layers that begin as what is kept of them
         std::vector<Direct>     blended, grid, outline;
         std::vector<Direct>     moving;  // since the last picture; each with a second instance for how it was
         bool                    steadies = false;
@@ -252,7 +264,7 @@ private:
     void           createDescriptors();
     void           createShadowSampler();
     // Makes room for this many layers of this size, and gives back what has not been used for a while. True if the map is new.
-    bool           fitShadowMap(ShadowMap& map, uint32_t size, uint32_t layers, GpuGarbage& garbage);
+    bool           fitShadowMap(ShadowMap& map, uint32_t size, uint32_t layers, GpuGarbage& garbage, bool still = false);
     void           destroyPipelines();
     void           preparePictures(Frame& frame, const Environment& environment, Prepared& p);
     void           recordEarlyDepth(VkCommandBuffer cmd, Frame& frame, const Prepared& p, const Environment& environment);
@@ -339,6 +351,13 @@ private:
         uint64_t     hash  = 0;
     };
     std::vector<Before>      before_;
+    struct Stir {
+        entt::entity entity = entt::null;
+        uint64_t     hash   = 0;
+        uint32_t     until  = 0;  // for so long, it counts as something that moves
+    };
+    std::vector<Stir>        stirs_;  // by entity index
+    uint32_t                 stirTurn_ = 0;
     std::vector<PosedBefore> posedBefore_;
     std::vector<glm::vec4>   lastPalettes_;
     bool                     complete_ = false;  // for a picture that somebody has asked for

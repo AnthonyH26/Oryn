@@ -21,6 +21,8 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <meshoptimizer.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -65,11 +67,32 @@ JPH::Ref<JPH::Shape> convexHull(size_t count, At&& position, const glm::vec3& sc
     return result.IsValid() ? result.Get() : nullptr;
 }
 
+// Of detailed models, no more triangles than it takes to be right within a centimetre: who walks against a bed of 100,000 touches thousands of them
+// at once, which takes longer than everything else in a frame.
+constexpr size_t kExactTriangles = 2000;   // up to this many stay as they are
+constexpr float  kShapeError     = 0.01f;  // metres
+
 template <typename At>
-JPH::Ref<JPH::Shape> triangleMesh(const std::vector<uint32_t>& indices, At&& position, const glm::vec3& scale) {
-    JPH::TriangleList triangles;
+JPH::Ref<JPH::Shape> triangleMesh(size_t count, const std::vector<uint32_t>& exact, At&& position, const glm::vec3& scale) {
+    std::vector<glm::vec3> points(count);
+    for (size_t i = 0; i < count; ++i) points[i] = position(i) * scale;
+    std::vector<uint32_t> fewer;
+    if (exact.size() > 3 * kExactTriangles) {
+        // Where pictures or normals meet, corners are there several times, which would keep the triangles from being joined, even if no triangle uses the others.
+        std::vector<uint32_t> same(count), welded(exact.size());
+        const size_t          different = meshopt_generateVertexRemap(same.data(), nullptr, count, points.data(), count, sizeof(glm::vec3));
+        meshopt_remapVertexBuffer(points.data(), points.data(), count, sizeof(glm::vec3), same.data());
+        points.resize(different);
+        for (size_t i = 0; i < exact.size(); ++i) welded[i] = same[exact[i]];
+        fewer.resize(exact.size());
+        fewer.resize(meshopt_simplify(fewer.data(), welded.data(), welded.size(), &points[0].x, different, sizeof(glm::vec3), 3 * kExactTriangles, kShapeError,
+                                      meshopt_SimplifyErrorAbsolute | meshopt_SimplifyPrune, nullptr));
+        if (fewer.empty()) fewer = std::move(welded);  // all of it is smaller than that
+    }
+    const std::vector<uint32_t>& indices = fewer.empty() ? exact : fewer;
+    JPH::TriangleList            triangles;
     auto at = [&](size_t i) {
-        const glm::vec3 p = position(indices[i]) * scale;
+        const glm::vec3& p = points[indices[i]];
         return JPH::Float3(p.x, p.y, p.z);
     };
     for (size_t i = 0; i + 2 < indices.size(); i += 3) triangles.push_back(JPH::Triangle(at(i), at(i + 1), at(i + 2)));
@@ -149,7 +172,7 @@ template <typename At>
 JPH::Ref<JPH::Shape> ofMesh(size_t count, const std::vector<uint32_t>& indices, At&& position, const glm::vec3& half, const glm::vec3& s, bool moving) {
     // A hull without volume would have no inertia, which the simulation cannot handle.
     if (moving && std::min({half.x, half.y, half.z}) < 0.005f) return box(half);
-    JPH::Ref<JPH::Shape> shape = moving ? convexHull(count, position, s) : triangleMesh(indices, position, s);
+    JPH::Ref<JPH::Shape> shape = moving ? convexHull(count, position, s) : triangleMesh(count, indices, position, s);
     if (shape) return shape;
     return box(half);  // degenerate geometry
 }

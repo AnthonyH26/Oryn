@@ -188,6 +188,8 @@ needed; HDR screens; glow; pictures of the sky that light the scene; ambient occ
 - [ ] **More weather**: rain and snow that fall around the camera, wet ground, lightning, and shadows of clouds on the ground.
 - [ ] **Mirrors only where they are seen**: one behind a wall, or far away, still draws the scene once more, and always for the whole window instead of its own part of it.
 - [ ] **Reflection probes** for rooms: what is not in the picture reflects the sky, also indoors.
+- [ ] **More lamps with shadows at once**: with more than 48 shadow maps (8 point lights), the smallest lights shine through walls. Lamps in other rooms could keep an old map, or be left out.
+- [ ] **Bodies whose model is missing** collide as a block of their size, which made a test scene stutter (up to 160 ms per frame). The cause isn't known yet.
 - [ ] **Shadows of glass**, coloured by it, and bright patterns below water.
 - [ ] **Decals on glass and grass**, and on characters without sliding when they move.
 - [ ] **Try HDR on other screens**, and turning it on and off in Windows while a game runs.

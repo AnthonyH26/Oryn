@@ -206,6 +206,8 @@ static void testHierarchyTools() {
                                                     {{"name", "Roof"}, {"mesh", cube}, {"parent", "Car"}, {"space", "world"}, {"position", {10, 5, 0}}, {"scale", {1, 1, 1}}},
                                                     {{"name", "Alone"}, {"mesh", cube}, {"position", {0, 0.5, 0}}}}}});
     CHECK(!call.failed && at("Wheel", {10, 1, -2}) && at("Hub", {10, 1, -2}) && at("Roof", {10, 5, 0}));
+    call("update_entities", {{"updates", {{{"entity", "Hub"}, {"mesh", {{"shadows", false}}}}}}});
+    CHECK(!call.failed && !scene.find<MeshRenderer>(named("Hub"))->shadows);
     CHECK(r["created"][1]["parent"] == r["created"][0]["id"] && r["created"][1]["world"]["position"][2] == -2.0 && !r["created"][0].contains("world"));
     CHECK(scene.world(named("Roof")).scale.x == 1.0f && scene.transform(named("Roof")).scale.x == 0.5f);
 
