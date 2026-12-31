@@ -10,7 +10,9 @@
 #include <ctime>
 
 McpPlugin::McpPlugin(EngineHost& host)
-    : host_(host), tools_(host), server_(AgentTools::definitions(), AgentTools::instructions(), [] { glfwPostEmptyEvent(); }) {}
+    : host_(host), tools_(host), server_(AgentTools::definitions(), AgentTools::instructions(), [] { glfwPostEmptyEvent(); }) {
+    tools_.wake = [] { glfwPostEmptyEvent(); };
+}
 
 bool McpPlugin::setEnabled(bool enabled, std::string& error) {
     if (enabled) return server_.start(port_, error);

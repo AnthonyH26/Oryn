@@ -3159,6 +3159,15 @@ void AgentTools::gameTests(const json& args, const Respond& respond, const Progr
 
 void AgentTools::update() {
     if (bodies_.world && (host_.isPlaying() || std::chrono::steady_clock::now() - bodies_.used > std::chrono::seconds(10))) bodies_ = {};
+    for (size_t i = 0; i < pictures_.size();) {
+        if (pictures_[i].made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ++i;
+            continue;
+        }
+        Picture p = std::move(pictures_[i]);
+        pictures_.erase(pictures_.begin() + static_cast<std::ptrdiff_t>(i));
+        p.respond(p.made.get(), "took a screenshot");
+    }
     if (waiting_.empty()) return;
     const GameBuild      b    = host_.gameBuild();
     const TestRun        t    = host_.testRun();
@@ -3251,16 +3260,21 @@ void AgentTools::screenshot(const json& args, const Respond& respond) {
     } catch (const std::exception& e) {
         return respond(textResult(std::string("Error: ") + e.what(), true), std::string("failed: ") + e.what());
     }
-    host_.capture(picture, [respond, maxWidth](const CapturedImage& image, const std::string& error) {
+    host_.capture(picture, [this, respond, maxWidth](const CapturedImage& image, const std::string& error) {
         if (!error.empty()) return respond(textResult("Error: " + error, true), "failed: " + error);
-        const CapturedImage  small = shrink(image, maxWidth);
-        std::vector<uint8_t> jpeg;
-        stbi_write_jpg_to_func(
-            [](void* out, void* data, int size) {
-                const auto* p = static_cast<const uint8_t*>(data);
-                static_cast<std::vector<uint8_t>*>(out)->insert(static_cast<std::vector<uint8_t>*>(out)->end(), p, p + size);
-            },
-            &jpeg, small.width, small.height, 3, small.rgb.data(), 88);
-        respond({{"content", json::array({{{"type", "image"}, {"data", base64(jpeg)}, {"mimeType", "image/jpeg"}}})}}, "took a screenshot");
+        // Making the file takes longer than a frame, so the editor doesn't wait for it.
+        pictures_.push_back({std::async(std::launch::async, [image, maxWidth, wake = wake] {
+            const CapturedImage  small = shrink(image, maxWidth);
+            std::vector<uint8_t> jpeg;
+            stbi_write_jpg_to_func(
+                [](void* out, void* data, int size) {
+                    const auto* p = static_cast<const uint8_t*>(data);
+                    static_cast<std::vector<uint8_t>*>(out)->insert(static_cast<std::vector<uint8_t>*>(out)->end(), p, p + size);
+                },
+                &jpeg, small.width, small.height, 3, small.rgb.data(), 88);
+            json result = {{"content", json::array({{{"type", "image"}, {"data", base64(jpeg)}, {"mimeType", "image/jpeg"}}})}};
+            if (wake) wake();
+            return result;
+        }), respond});
     });
 }

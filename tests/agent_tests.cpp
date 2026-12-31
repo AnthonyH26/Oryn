@@ -179,7 +179,9 @@ struct Caller {
             failed = result.value("isError", false);
             CHECK(!summary.empty());
             if (result["content"][0]["type"] == "text") text = result["content"][0]["text"];
+            else CHECK(!result["content"][0]["data"].get<std::string>().empty());
         });
+        if (name == "screenshot") for (int i = 0; i < 5000 && answers == 0; ++i, std::this_thread::sleep_for(std::chrono::milliseconds(1))) tools.update();  // made on another thread
         CHECK(answers == 1);
         const json parsed = json::parse(text, nullptr, false);
         return parsed.is_discarded() ? json() : parsed;

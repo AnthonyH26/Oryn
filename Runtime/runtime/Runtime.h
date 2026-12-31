@@ -139,7 +139,7 @@ public:
         float  interval;
     };
     std::optional<TimerState> timer(oryn::TimerId id) const;
-    void                      addTimer(oryn::TimerId id, const TimerState& t, std::function<void()> f) { timers_.push_back({id, t.due, t.interval, std::move(f)}); }
+    void                      addTimer(oryn::TimerId id, const TimerState& t, std::function<void()> f) { timers_[id] = {t.due, t.interval, std::move(f)}; }
 
     void                      addListener(oryn::ListenerId id, oryn::Event::Type type, EntityId entity, std::function<void(const oryn::Event&)> f) { listeners_.push_back({id, type, entity, std::move(f)}); }
     size_t                    listeners() const { return listeners_.size(); }
@@ -191,7 +191,6 @@ private:
     friend class Areas;
 
     struct Timer {
-        oryn::TimerId         id;
         double                due;
         float                 interval;  // 0: only once
         std::function<void()> f;
@@ -255,7 +254,7 @@ private:
     oryn::Game                         game_;
     double                             time_  = 0.0;
     float                              delta_ = 0.0f;
-    std::vector<Timer>                 timers_;
+    std::unordered_map<oryn::TimerId, Timer> timers_;
     oryn::TimerId                      nextTimer_ = 1;  // also for listeners
     std::deque<std::function<void()>>  updates_, steps_;  // deques, because callbacks may add more
     std::deque<Listener>               listeners_;

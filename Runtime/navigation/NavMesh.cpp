@@ -245,6 +245,7 @@ struct NavMesh::Impl {
     dtNavMesh*                           mesh  = nullptr;
     dtNavMeshQuery*                      query = nullptr;
     dtQueryFilter                        filter;
+    std::vector<glm::ivec2>              pending;  // tiles to be made again
 
     ~Impl() {
         dtFreeNavMeshQuery(query);
@@ -267,7 +268,9 @@ struct NavMesh::Impl {
 NavMesh::NavMesh() : impl_(std::make_unique<Impl>()) {}
 NavMesh::~NavMesh() = default;
 
-bool NavMesh::update(const Scene& scene) {
+bool NavMesh::pending() const { return !impl_->pending.empty(); }
+
+bool NavMesh::update(const Scene& scene, size_t most, std::span<const glm::vec3> near) {
     Impl& w = *impl_;
     std::unordered_map<EntityId, Solid> now;
     Bounds                              all, floorArea;
@@ -378,8 +381,9 @@ bool NavMesh::update(const Scene& scene) {
         }
     }
     const float                    border = (std::ceil(w.config.settings.radius / w.config.cell) + 3.0f) * w.config.cell;
-    std::vector<glm::ivec2>        tiles;
+    std::vector<glm::ivec2>        tiles = restart ? std::vector<glm::ivec2>() : std::move(w.pending);
     std::unordered_set<int64_t>    wanted;
+    for (const glm::ivec2& t : tiles) wanted.insert(int64_t(t.x) << 32 | uint32_t(t.y));
     auto want = [&](int x, int z) { if (wanted.insert(int64_t(x) << 32 | uint32_t(z)).second) tiles.push_back({x, z}); };
     for (int z = first.y; z <= last.y; ++z) for (int x = first.x; x <= last.x; ++x) {
         const bool before = x >= w.first.x && x <= w.last.x && z >= w.first.y && z <= w.last.y;
@@ -394,7 +398,34 @@ bool NavMesh::update(const Scene& scene) {
     }
     w.solids = std::move(now);
     w.first = first, w.last = last;
-    if (tiles.empty()) return false;
+    w.pending = std::move(tiles);
+    return build(restart ? SIZE_MAX : most, near);
+}
+
+bool NavMesh::build(size_t most, std::span<const glm::vec3> near) {
+    Impl& w = *impl_;
+    if (w.pending.empty()) return false;
+    std::vector<glm::ivec2> tiles = std::move(w.pending);
+    w.pending.clear();
+    if (tiles.size() > most) {
+        const auto away = [&](const glm::ivec2& t) {
+            float least = 1e30f;
+            for (const glm::vec3& p : near) least = std::min(least, glm::distance(glm::vec2(w.tileOf(p)), glm::vec2(t)));
+            return least;
+        };
+        std::vector<std::pair<float, glm::ivec2>> order;
+        order.reserve(tiles.size());
+        for (const glm::ivec2& t : tiles) order.emplace_back(away(t), t);
+        std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (size_t i = 0; i < order.size(); ++i) tiles[i] = order[i].second;
+        w.pending.assign(tiles.begin() + static_cast<ptrdiff_t>(most), tiles.end());
+        tiles.resize(most);
+    }
+    const glm::ivec2            first = w.first, last = w.last;
+    const bool                  floor  = w.floor;
+    const float                 border = (std::ceil(w.config.settings.radius / w.config.cell) + 3.0f) * w.config.cell;
+    std::unordered_set<int64_t> wanted;
+    for (const glm::ivec2& t : tiles) wanted.insert(int64_t(t.x) << 32 | uint32_t(t.y));
 
     // What is in each one: only those need to be looked at.
     std::unordered_map<int64_t, std::vector<const Solid*>> inside;

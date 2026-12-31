@@ -8,9 +8,11 @@
 #include <entt/entity/fwd.hpp>
 #include <glm/glm.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 class Scene;
@@ -23,7 +25,11 @@ public:
     NavMesh& operator=(const NavMesh&) = delete;
 
     // Takes over what has changed since the last time, on all cores. Returns whether anything did. Cheap if not.
-    bool update(const Scene& scene);
+    // `most`: so many tiles at once, and the others with build(), so that a game doesn't stop when a lot is new; except for the first time.
+    // Those that are nearest to one of the places come first.
+    bool update(const Scene& scene, size_t most = SIZE_MAX, std::span<const glm::vec3> first = {});
+    bool build(size_t most, std::span<const glm::vec3> first = {});
+    bool pending() const;  // whether there is more to build
 
     struct Path {
         std::vector<glm::vec3> points;            // on the ground; the first is near the start. Empty if there is no ground near it

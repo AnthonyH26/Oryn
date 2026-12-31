@@ -184,6 +184,9 @@ used, but a build points them out, because they get lost when the folder is move
 - **Walkers** get past each other on all cores, and look for a way again only if something has changed: 300 of them take 1.8 ms per step with their physics (`engine_tests benchNavigation`).
 - **Big projects in the editor**: in a scene with 20,000 objects, finding out whether there is something new to undo takes 1 ms, and only happens while somebody works. Copying 10,000 objects takes 25 ms.
   Windows tells the editor when something in the assets folder changes, instead of the editor looking at all files again and again (`engine_tests benchEditing`).
+- **Movement of other players** is sent to each player by distance: up to 60 m away in every tick, up to 150 m in every second one, beyond that in every fourth. It looks equally smooth, only a little later.
+  Of shared things that change, only the components that differ are looked at.
+- **5,000 timers** that ring in the same frame take 0.4 ms (`engine_tests benchScripts`). Pictures for agents are packed on another thread, so that the editor doesn't stop for them.
 - **Dedicated servers** leave out menus, particles and what only a player would see, and keep an exact pace of 60 steps per second.
 - **Particles** are moved and drawn by the GPU: 250,000 at once take about 2 ms on a laptop RTX 3070 Ti, and the CPU next to nothing (`engine_tests benchParticles`).
 - **All CPU cores** (`Runtime/core/Jobs.h`) work on preparing frames, undo snapshots, model and texture import, levels of detail, previews
@@ -414,7 +417,7 @@ them in the depth of the last picture, so it costs next to nothing, but only wha
 
 **Finding the way**: a *Navigator* walks to where a script sends it with `entity.go_to(place)`, or follows another object. It climbs stairs, avoids others, and calls `on_arrive`.
 Walkable is what the size of a character under *Environment > Walkable Ground* allows, on the floor and on static bodies; *View > Walkable Ground* shows it in blue.
-Only the parts in which something static has changed are worked out again. `game.find_path` and `game.random_walkable` ask for ways and places.
+Only the parts in which something static has changed are worked out again, the nearest to the walkers first and only some in each frame: 1,000 new obstacles at once cost at most 5 ms per frame instead of 97 in one. `game.find_path` and `game.random_walkable` ask for ways and places.
 
 **Saved games** hold everything about a running game: objects, movement, animations, sounds, cameras, timers and the attributes of scripts. `game.save_game("Slot 1")`,
 `game.load_game` and `game.saved_games` are for scripts; *View > Saved Games* does the same by hand, which also helps to try out one place of a level again and again. Finished games keep them in

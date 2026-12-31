@@ -301,6 +301,40 @@ class Digger(Script):
 }
 
 // A platform that carries somebody, who sees it later than the server does. And something to bump into.
+// What is far away comes less often, but still moves evenly, and ends at the right place.
+void testDistance() {
+    Party p(path("players.scene"), 2);
+    Game &a = p.a(), &b = p.b();
+    CHECK(p.play([&] { return b.find("Hero 2").exists(); }));
+    const float far[] = {20.0f, 100.0f, 400.0f};
+    for (int i = 0; i < 3; ++i) {
+        EntityData d;
+        d.name               = "Thing " + std::to_string(i);
+        d.transform.position = {0, 5, -far[i]};
+        d.get<MeshRenderer>().emplace();
+        d.get<NetworkObject>().emplace();
+        a.runtime->game().spawn(d);
+    }
+    CHECK(p.play([&] { return b.find("Thing 2").exists(); }));
+    float at = 0.0f, last[3] = {}, least[3] = {1e9f, 1e9f, 1e9f}, most[3] = {}, late[3] = {};
+    int   frame = 0;
+    p.play([&] {
+        at += 6.0f * kFrame;
+        for (int i = 0; i < 3; ++i) {
+            const float x = b.find("Thing " + std::to_string(i)).position().x;
+            if (++frame > 3 * 90) least[i] = std::min(least[i], x - last[i]), most[i] = std::max(most[i], x - last[i]), late[i] = std::max(late[i], at - x);
+            last[i] = x;
+            a.find("Thing " + std::to_string(i)).setPosition({at, 5, -far[i]});
+        }
+        return false;
+    }, 4.0f);
+    for (int i = 0; i < 3; ++i) std::cout << "  " << far[i] << " m away: " << least[i] << " to " << most[i] << " m in each frame, at most " << late[i] / 6.0f << " s late\n";
+    for (int i = 0; i < 3; ++i) CHECK(least[i] > 0.02f && most[i] < 0.25f && late[i] < 6.0f * (i == 2 ? 0.6f : 0.45f));
+    CHECK(late[2] > late[0] + 0.3f);  // it does come less often
+    p.run(1.2f);
+    for (int i = 0; i < 3; ++i) CHECK(std::abs(b.find("Thing " + std::to_string(i)).position().x - at) < 0.01f);
+}
+
 void testPlatform() {
     Party p(path("players.scene"), 2);
     Game &a = p.a(), &b = p.b();
@@ -558,7 +592,7 @@ void testPlayers(const char* suite) {
     writeGame(suite);
     const std::string s = suite;
     if (s == "players") testOwn();
-    if (s == "calls") testCalls(), testPlatform(), testGround();
+    if (s == "calls") testCalls(), testDistance(), testPlatform(), testGround();
     if (s == "cheats") testCheats(), testAreasTogether();
     if (s == "party") testMultiplayerTools(path("players.scene")), testParty();
     Runtime::keepSaves("", "");

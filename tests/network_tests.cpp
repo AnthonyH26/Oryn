@@ -189,7 +189,7 @@ void testNonsense() {
     SteamNetworkingIPAddr    address;
     address.SetIPv4(0x7f000001, static_cast<uint16>(port));
     network::Writer good;
-    good << uint8_t(0) << uint32_t(6) << kRules.game << kRules.version << std::string("Mallory");
+    good << uint8_t(0) << uint32_t(7) << kRules.game << kRules.version << std::string("Mallory");
     std::mt19937                      random(5);
     std::vector<std::vector<uint8_t>> messages{{}, {9}, {0}, {1, 1, 0, 0, 0}, {4, 1, 0, 0, 0, 'x', 1, 0, 0, 0, '1'}, std::vector<uint8_t>(100000, 0xFF)};
     for (int i = 0; i < 40; ++i) {

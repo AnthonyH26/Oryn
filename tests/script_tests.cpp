@@ -655,4 +655,12 @@ void benchScripts() {
         }
         std::cout << "1000 scripts, " << name << ": " << us[1] - us[0] << " us per frame\n";
     }
+    Play p;
+    p.run(0.1f);
+    int rung = 0;
+    for (int i = 0; i < 5000; ++i) p.game->game().every(0.001f, [&] { ++rung; });
+    const auto begin = std::chrono::steady_clock::now();
+    p.run(1.0f);
+    std::cout << "5000 timers that ring in each frame: " << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count() / 60 << " ms per frame\n";
+    CHECK(rung > 5000 * 50);
 }

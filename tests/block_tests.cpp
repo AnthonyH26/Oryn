@@ -1,5 +1,6 @@
 // Tests of the building blocks of games: joints, collision layers, navigation and particles.
 #include "check.h"
+#include "core/Jobs.h"
 #include "navigation/NavMesh.h"
 #include "particles/Particles.h"
 #include "physics/BodyOutlines.h"
@@ -547,6 +548,44 @@ void testGround() {
     CHECK(!mesh.triangles({20, 2, 0}, 5.0f).empty() && mesh.triangles({200, 2, 0}, 5.0f).empty());
 }
 
+// A lot that is new comes in portions, first what is near, with the same result in the end.
+void testGroundInParts() {
+    Walk    w;
+    NavMesh parts;
+    w.box({150, 0.5f, 150}, glm::vec3(1), RigidBody::Type::Static), w.box({-150, 0.5f, -150}, glm::vec3(1), RigidBody::Type::Static);
+    CHECK(parts.update(w.scene, 4) && !parts.pending());  // all of it the first time
+    for (int i = 0; i < 200; ++i) w.box({float(i % 20) * 12.0f - 114.0f, 1, float(i / 20) * 20.0f - 90.0f}, {8, 2, 1}, RigidBody::Type::Static);
+    const glm::vec3 near[] = {{-114, 0, -90}};
+    CHECK(parts.update(w.scene, 6, near) && parts.pending());
+    CHECK(!parts.clear({-114, 0, -92}, {-114, 0, -88}) && parts.clear({114, 0, 88}, {114, 0, 92}));  // there already, and not yet
+    w.box({114, 1, 110}, {20, 2, 1}, RigidBody::Type::Static);  // something else in between
+    CHECK(parts.update(w.scene, 6, near) && parts.pending());
+    int more = 0;
+    while (parts.build(6, near)) ++more;
+    CHECK(more > 3 && !parts.pending() && !parts.update(w.scene, 6) && !parts.clear({114, 0, 88}, {114, 0, 92}) && !parts.clear({114, 0, 108}, {114, 0, 112}));
+    NavMesh whole;
+    CHECK(whole.update(w.scene) && whole.info().tiles == parts.info().tiles && whole.info().triangles == parts.info().triangles);
+    const auto a = whole.path({-120, 0, -100}, {120, 0, 100}), b = parts.path({-120, 0, -100}, {120, 0, 100});
+    CHECK(a.complete && b.complete && std::abs(length(a.points) - length(b.points)) < 1.0f);
+
+    // In a game: somebody goes to a place far away while a lot is new, and gets there.
+    const EntityId id = w.scene.id(w.walker({-120, 0, -100}));
+    Runtime        runtime(w.scene, w.camera);
+    runtime.step(0.2f);
+    for (int i = 0; i < 100; ++i) {
+        EntityData d;
+        d.transform.position = {-118.0f + float(i % 10) * 24.0f, 1.0f, -80.0f + float(i / 10) * 20.0f};
+        d.transform.scale    = {4, 2, 1};
+        d.get<MeshRenderer>().emplace();
+        d.get<RigidBody>().emplace().type = RigidBody::Type::Static;
+        runtime.game().spawn(d);
+    }
+    oryn::Entity e = runtime.game().entity(id);
+    e.goTo({-60, 0, -40});
+    runtime.step(60.0f);
+    CHECK(!e.navigating() && glm::distance(glm::vec2(e.position().x, e.position().z), glm::vec2(-60, -40)) < 1.0f);
+}
+
 void testWalking() {
     {  // Around a wall, up a ramp, with an event at the end.
         Walk w;
@@ -625,6 +664,7 @@ void testWalking() {
 
 void testNavigation() {
     testGround();
+    testGroundInParts();
     testWalking();
 }
 
@@ -662,6 +702,20 @@ void benchNavigation() {
     start = Clock::now();
     mesh.update(w.scene);
     std::cout << "one obstacle moved: " << ms(start) << " ms\n";
+    {  // like an area that arrives
+        const auto before = w.scene.state();
+        for (int i = 0; i < 1000; ++i) w.box({random(-150, 150), 1, random(-150, 150)}, {random(0.5f, 6), 2, random(0.5f, 6)}, RigidBody::Type::Static);
+        start        = Clock::now();
+        double worst = 0.0;
+        int    parts = 1;
+        mesh.update(w.scene, static_cast<size_t>(jobs::threads()));
+        for (worst = ms(start); mesh.pending(); ++parts) start = Clock::now(), mesh.build(static_cast<size_t>(jobs::threads())), worst = std::max(worst, ms(start));
+        std::cout << "1000 more obstacles at once: " << parts << " frames, at worst " << worst << " ms; ";
+        w.scene.setState(before, 0);
+        start = Clock::now();
+        mesh.update(w.scene);
+        std::cout << ms(start) << " ms if all is done in one\n";
+    }
     start = Clock::now();
     int complete = 0;
     for (int i = 0; i < 500; ++i) complete += mesh.path({random(-140, 140), 0, random(-140, 140)}, {random(-140, 140), 0, random(-140, 140)}).complete;

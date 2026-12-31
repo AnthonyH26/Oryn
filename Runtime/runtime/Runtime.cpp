@@ -454,8 +454,8 @@ std::filesystem::path Runtime::root() const {
 }
 
 std::optional<Runtime::TimerState> Runtime::timer(oryn::TimerId id) const {
-    const auto it = std::find_if(timers_.begin(), timers_.end(), [&](const Timer& t) { return t.id == id; });
-    return it == timers_.end() ? std::nullopt : std::optional(TimerState{it->due, it->interval});
+    const auto it = timers_.find(id);
+    return it == timers_.end() ? std::nullopt : std::optional(TimerState{it->second.due, it->second.interval});
 }
 
 bool Runtime::saveGame(const std::string& name, std::string& problem) {
@@ -872,13 +872,14 @@ void Runtime::runTimers() {
     const double kTolerance = 1e-5;  // time is a sum of many small steps
     // Those that are due now, in order; not those that they start.
     std::vector<std::pair<double, oryn::TimerId>> due;
-    for (const Timer& t : timers_) if (t.due <= time_ + kTolerance) due.emplace_back(t.due, t.id);
+    for (const auto& [id, t] : timers_) if (t.due <= time_ + kTolerance) due.emplace_back(t.due, id);
     std::sort(due.begin(), due.end());
     for (const auto& [when, id] : due) {
-        const auto it = std::find_if(timers_.begin(), timers_.end(), [&](const Timer& t) { return t.id == id; });
+        const auto it = timers_.find(id);
         if (it == timers_.end()) continue;  // cancelled by another one
-        const std::function<void()> f = it->f;
-        if (it->interval > 0.0f) it->due = std::max(it->due + it->interval, time_ - it->interval);  // don't pile up
+        Timer&                      t = it->second;
+        const std::function<void()> f = t.f;
+        if (t.interval > 0.0f) t.due = std::max(t.due + t.interval, time_ - t.interval);  // don't pile up
         else timers_.erase(it);
         f();
     }
@@ -1388,16 +1389,16 @@ bool  Game::click(const Entity& element) {
     return element.exists() && runtime_.click(element.id_, problem);
 }
 TimerId Game::after(float seconds, std::function<void()> f) {
-    runtime_.timers_.push_back({runtime_.nextTimer_, runtime_.time_ + std::max(seconds, 0.0f), 0.0f, std::move(f)});
+    runtime_.addTimer(runtime_.nextTimer_, {runtime_.time_ + std::max(seconds, 0.0f), 0.0f}, std::move(f));
     return runtime_.nextTimer_++;
 }
 TimerId Game::every(float seconds, std::function<void()> f) {
     const float interval = std::max(seconds, 0.001f);
-    runtime_.timers_.push_back({runtime_.nextTimer_, runtime_.time_ + interval, interval, std::move(f)});
+    runtime_.addTimer(runtime_.nextTimer_, {runtime_.time_ + interval, interval}, std::move(f));
     return runtime_.nextTimer_++;
 }
 void Game::cancel(TimerId timer) {
-    std::erase_if(runtime_.timers_, [&](const Runtime::Timer& t) { return t.id == timer; });
+    runtime_.timers_.erase(timer);
 }
 
 const Input& Game::input() const { return runtime_.input_; }

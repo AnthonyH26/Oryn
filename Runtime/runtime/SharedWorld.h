@@ -100,6 +100,8 @@ private:
         bool               made = false;  // by the server's word, so it goes when the connection ends
         std::deque<Sample> samples;
         bool               moving = false;
+        int                pace   = 1;     // ticks of the server from one sample to the next
+        float              delay  = 0.0f;  // by which it is shown later, more than usual
         std::deque<Past>   past;    // of the character of this player
     };
     // What a player does in one step.
@@ -147,7 +149,7 @@ private:
     void   abandon(const std::function<bool(uint32_t)>& gone);
     void   readCommands(uint32_t player, network::Reader& r);
     void   writePlayed(uint32_t number, size_t layer, const animation::Played& p);
-    static void writeMotion(network::Writer& w, uint32_t number, const Motion& m);
+    static void writeMotion(network::Writer& w, uint32_t number, const Motion& m, int pace = 1);
     void   remember(Ours& o, entt::entity e);
     void   flush();
 
@@ -155,7 +157,7 @@ private:
     void handle(const std::string& state);
     void readWorld(network::Reader& r);
     void readCreated(network::Reader& r);
-    void readMotion(network::Reader& r, double time);
+    void readMotion(network::Reader& r, double time, bool more = false);  // more: others follow while it moves
     void change(entt::entity e, const json& j);
     entt::entity make(EntityData data, EntityId parent);
     entt::entity makeAgain(size_t original);
@@ -190,6 +192,7 @@ private:
     std::unordered_map<EntityId, uint32_t> numbers_;       // also on the others
     uint32_t                               next_  = 1;
     float                                  until_ = 0.0f;
+    uint32_t                               ticks_ = 0;
     network::Writer                        batch_;
     uint32_t                               to_ = 0;        // whom it is for; 0 = everybody
     struct Told {

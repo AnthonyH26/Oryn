@@ -34,8 +34,18 @@ const NavMesh& Navigators::ground(const Scene& scene) {
     if (std::exchange(changed_, false)) {
         mesh_.update(scene);
         sinceUpdate_ = 0.0f;
-    }
+    } else mesh_.build(SIZE_MAX);
     return mesh_;
+}
+
+void Navigators::renew(const Scene& scene, std::span<const glm::vec3> near) {
+    // One for each core, which is about as long as one of them takes.
+    const auto most = static_cast<size_t>(jobs::threads());
+    if (changed_) {
+        changed_     = false;
+        sinceUpdate_ = 0.0f;
+        renewed_ |= mesh_.update(scene, most, near);
+    } else renewed_ |= mesh_.build(most, near);
 }
 
 bool Navigators::find(State& s, const glm::vec3& feet) {
@@ -48,7 +58,8 @@ bool Navigators::find(State& s, const glm::vec3& feet) {
 }
 
 bool Navigators::goTo(const Scene& scene, const PhysicsWorld& physics, entt::entity e, const glm::vec3& goal) {
-    ground(scene);
+    const glm::vec3 places[] = {physics.feet(scene, e), goal};
+    if (changed_) renew(scene, places);  // if a lot is new, the way is looked for again when all of it is there
     State& s = states_[scene.id(e)];
     s.goal   = goal;
     s.moving = true;
@@ -162,11 +173,14 @@ void Navigators::update(const Scene& scene, const PhysicsWorld& physics, float d
         return;
     }
     sinceUpdate_ += dt;
-    if (changed_ && sinceUpdate_ >= kRebuild) {
-        changed_     = false;
-        sinceUpdate_ = 0.0f;
-        if (mesh_.update(scene)) for (auto& [id, s] : states_) s.age = kNoPath;
+    if ((changed_ && sinceUpdate_ >= kRebuild) || mesh_.pending()) {
+        std::vector<glm::vec3> places;
+        for (const auto [e, n] : view.each()) places.push_back(physics.feet(scene, e));
+        const bool later = changed_ && sinceUpdate_ < kRebuild;
+        if (later) renewed_ |= mesh_.build(static_cast<size_t>(jobs::threads()), places);
+        else renew(scene, places);
     }
+    if (!mesh_.pending() && std::exchange(renewed_, false)) for (auto& [id, s] : states_) s.age = kNoPath;
     std::erase_if(states_, [&](const auto& s) {
         const entt::entity e = scene.findById(s.first);
         return e == entt::null || !scene.has<Navigator>(e);

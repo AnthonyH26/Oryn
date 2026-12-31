@@ -21,6 +21,8 @@ using network::Writer;
 constexpr float    kTick      = 1.0f / 20.0f;
 constexpr double   kDelay     = 0.1;    // by which the others see things later
 constexpr double   kGap       = 0.17;   // after a longer one between two places, something had been at rest
+constexpr float    kNear      = 60.0f;  // metres from a player's character: up to there they get each movement with every tick, up to kMiddle with every second, and beyond with every fourth
+constexpr float    kMiddle    = 150.0f;
 constexpr float    kJump      = 5.0f;   // metres from one place to the next: it was put there
 constexpr int      kSettle    = 4;
 constexpr size_t   kFastBytes = 1100;   // fits into one packet, so that not too much is lost at once
@@ -493,7 +495,15 @@ SharedWorld::json SharedWorld::describe(EntityData data) const {
 }
 
 SharedWorld::json SharedWorld::difference(const EntityData& before, const EntityData& now) const {
-    json a = describe(before), b = describe(now), out = json::object();
+    // Only what differs has to be written down. Whether a material says that it is imported depends on the model.
+    EntityData old, fresh;
+    old.name = before.name, fresh.name = now.name;
+    const bool look = before.get<MeshRenderer>() != now.get<MeshRenderer>() || before.get<Surface>() != now.get<Surface>();
+    Components::forEach([&]<typename C>() {
+        const bool related = look && (std::is_same_v<C, MeshRenderer> || std::is_same_v<C, Surface>);
+        if (related || !(before.get<C>() == now.get<C>())) old.get<C>() = before.get<C>(), fresh.get<C>() = now.get<C>();
+    });
+    json a = describe(std::move(old)), b = describe(std::move(fresh)), out = json::object();
     for (auto& [key, value] : b.items()) if (const auto it = a.find(key); it == a.end() || *it != value) out[key] = value;
     for (auto& [key, value] : a.items()) if (!b.contains(key)) out[key] = nullptr;
     if (before.parent != now.parent) out["parent"] = reference(now.parent);
@@ -688,10 +698,10 @@ void SharedWorld::writePlayed(uint32_t number, size_t layer, const animation::Pl
     batch_ << Thing::Played << number << static_cast<uint8_t>(std::min<size_t>(layer, 255)) << static_cast<int32_t>(p.state) << p.clip << p.phase << p.fade << p.why;
 }
 
-void SharedWorld::writeMotion(Writer& w, uint32_t number, const Motion& m) {
+void SharedWorld::writeMotion(Writer& w, uint32_t number, const Motion& m, int pace) {
     const auto count = static_cast<uint8_t>(std::min<size_t>(m.parameters.size(), 255));
     const bool scaled = m.scale != glm::vec3(1.0f);
-    w << number << count << scaled << m.position << m.rotation;
+    w << number << count << static_cast<uint8_t>((scaled ? 1 : 0) | pace << 1) << m.position << m.rotation;
     if (scaled) w << m.scale;
     for (size_t i = 0; i < count; ++i) w << m.parameters[i];
 }
@@ -809,14 +819,26 @@ void SharedWorld::send(float deltaSeconds) {
         }
     }
 
-    Writer     fast;
-    const auto sendFast = [&] {
-        if (fast.bytes().empty()) return;
+    // Everybody gets the movements of what is near them more often. Those without a character may look from anywhere.
+    struct Viewer {
+        uint32_t               player;
+        std::vector<glm::vec3> at;
+        Writer                 fast;
+    };
+    std::vector<Viewer> viewers;
+    for (const network::Player& p : players) if (p.id != runtime_.session_.me()) viewers.push_back({p.id, {}, {}});
+    for (const auto& [number, o] : ours_) {
+        const entt::entity e = scene.findById(o.id);
+        if (const NetworkObject& n = *rules(e); n.owner && scene.has<PlayerController>(e)) for (Viewer& v : viewers) if (v.player == n.owner) v.at.push_back(scene.world(e).position);
+    }
+    ++ticks_;
+    const auto sendFast = [&](Viewer& v) {
+        if (v.fast.bytes().empty()) return;
         Writer w;
         w << Kind::Motion << epoch_ << clock_;
-        w.append(fast.bytes());
-        runtime_.session_.sendState(0, true, w.bytes());
-        fast.clear();
+        w.append(v.fast.bytes());
+        runtime_.session_.sendState(v.player, true, w.bytes());
+        v.fast.clear();
     };
     for (auto& [number, o] : ours_) {
         const entt::entity   e = scene.findById(o.id);
@@ -841,8 +863,15 @@ void SharedWorld::send(float deltaSeconds) {
                     batch_ << Thing::Moved;
                     writeMotion(batch_, number, o.motion);
                 } else {
-                    writeMotion(fast, number, o.motion);
-                    if (fast.bytes().size() > kFastBytes) sendFast();
+                    const glm::vec3 at = scene.world(e).position;
+                    for (Viewer& v : viewers) {
+                        float away = v.at.empty() ? 0.0f : 1e30f;
+                        for (const glm::vec3& p : v.at) away = std::min(away, glm::distance(p, at));
+                        const int pace = away <= kNear ? 1 : away <= kMiddle ? 2 : 4;
+                        if ((ticks_ + number) % static_cast<uint32_t>(pace)) continue;  // not all of them with the same tick
+                        writeMotion(v.fast, number, o.motion, pace);
+                        if (v.fast.bytes().size() > kFastBytes) sendFast(v);
+                    }
                 }
             }
         }
@@ -866,7 +895,7 @@ void SharedWorld::send(float deltaSeconds) {
         }
         if (batch_.bytes().size() > kBatch) flush();
     }
-    sendFast();
+    for (Viewer& v : viewers) sendFast(v);
     flush();
     writeTold();
     writeAnswers();
@@ -907,7 +936,7 @@ void SharedWorld::handle(const std::string& state) {
     if (!synced_ || std::abs(error) > 0.5) clock_ = time, synced_ = true;
     else clock_ += error * 0.1;
     if (kind == static_cast<uint8_t>(Kind::Motion)) {
-        while (r.ok() && !r.finished()) readMotion(r, time);
+        while (r.ok() && !r.finished()) readMotion(r, time, true);
     }
     while (r.ok() && !r.finished()) {
         const auto thing = r.read<uint8_t>();
@@ -1235,10 +1264,11 @@ void SharedWorld::change(entt::entity e, const json& j) {
     }
 }
 
-void SharedWorld::readMotion(Reader& r, double time) {
+void SharedWorld::readMotion(Reader& r, double time, bool more) {
     const auto         number = r.read<uint32_t>();
     const auto         count  = r.read<uint8_t>();
-    const bool         scaled = r.read<bool>();
+    const auto         how    = r.read<uint8_t>();
+    const bool         scaled = how & 1;
     const glm::vec3    position = readVector(r);
     const glm::quat    rotation = readRotation(r);
     const glm::vec3    scale    = scaled ? readVector(r) : glm::vec3(1.0f);
@@ -1259,11 +1289,12 @@ void SharedWorld::readMotion(Reader& r, double time) {
         runtime_.navigators_->sceneChanged();
     }
     if (mine) return;
+    if (more) t.pace = std::clamp(how >> 1, 1, 4);
     const Sample now{time, position, rotation};
     if (t.samples.empty()) place(e, now, false);
-    else if (time - t.samples.back().time > kGap) {
+    else if (time - t.samples.back().time > kGap * t.pace) {
         Sample still = t.samples.back();
-        still.time   = time - static_cast<double>(kTick);
+        still.time   = time - static_cast<double>(kTick) * t.pace;
         t.samples.push_back(still);
     }
     t.samples.push_back(now);
@@ -1331,7 +1362,6 @@ void SharedWorld::receive(float deltaSeconds) {
     }
     if (!following() || waiting_) return;
     clock_ += deltaSeconds;
-    const double shown = clock_ - kDelay;
     for (auto& [number, t] : theirs_) {
         if (!t.moving) continue;
         const entt::entity e = runtime_.scene_.findById(t.id);
@@ -1339,6 +1369,10 @@ void SharedWorld::receive(float deltaSeconds) {
             t.moving = false;
             continue;
         }
+        // What comes less often has to be shown a little later, or it would stand between two samples. Its time never jumps because of that.
+        const float  wanted = kTick * static_cast<float>(t.pace - 1);
+        t.delay             = t.delay < wanted ? std::min(t.delay + 0.5f * deltaSeconds, wanted) : std::max(t.delay - 0.25f * deltaSeconds, wanted);
+        const double shown  = clock_ - kDelay - t.delay;
         while (t.samples.size() > 1 && t.samples[1].time <= shown) t.samples.pop_front();
         Sample at = t.samples.front();
         bool   smooth = true;

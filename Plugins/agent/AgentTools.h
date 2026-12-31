@@ -12,6 +12,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
@@ -41,6 +42,7 @@ public:
     using Progress = std::function<void(float done, const std::string& text)>;
     void call(const std::string& name, const json& args, const Respond& respond, const Progress& progress = {});
     void update();  // regularly, for the answers that come later
+    std::function<void()> wake;  // called from other threads once there is something for update()
 
     bool readOnly     = false;  // only looking is allowed
     bool writeScripts = false;  // the user allows agents to write code, which can do whatever the user can
@@ -134,4 +136,9 @@ private:
         std::chrono::steady_clock::time_point told{};
     };
     std::vector<Waiting> waiting_;
+    struct Picture {
+        std::future<json> made;  // on another thread
+        Respond           respond;
+    };
+    std::vector<Picture> pictures_;
 };

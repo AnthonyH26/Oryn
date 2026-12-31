@@ -9,6 +9,7 @@
 #include <map>
 #include <unordered_map>
 #include <memory>
+#include <span>
 #include <vector>
 
 class dtObstacleAvoidanceQuery;
@@ -56,6 +57,7 @@ private:
         const Navigator* navigator;  // null: a player
         glm::vec3        feet, velocity;
     };
+    void      renew(const Scene& scene, std::span<const glm::vec3> near);  // a part of what has changed: first what is near these places
     using Cells = std::unordered_map<int64_t, std::vector<uint32_t>>;  // of walkers, to find those who are near
     bool      find(State& s, const glm::vec3& feet);
     // Changes nothing, so that many can ask at once.
@@ -63,6 +65,7 @@ private:
 
     NavMesh                                   mesh_;
     bool                                      changed_ = true;
+    bool                                      renewed_ = false;  // since everybody has looked for a new way
     float                                     sinceUpdate_ = 1e9f;
     std::map<EntityId, State>                 states_;
 };
